@@ -164,7 +164,13 @@ export type RegisterSessionRefusal =
 
 export type RouterEndCause = { kind: "endedForGood" } | { kind: "givenUp" };
 
-export type SessionCreator = { kind: "session"; sessionId: CentralSessionId; presented: PresentedSessionSecret } | { kind: "routerOperator" };
+/**
+ *  A single-use 32-byte central grant authorizing one remote session creation
+ *  on its bound target machine and enrollment.
+ */
+export type SessionCreateGrant = string;
+
+export type SessionCreator = { kind: "session"; sessionId: CentralSessionId; presented: PresentedSessionSecret } | { kind: "routerOperator" } | { kind: "centralGrant"; grant: SessionCreateGrant };
 
 /**
  *  One agent conversation, as its provider (Claude Code, Codex) minted it:

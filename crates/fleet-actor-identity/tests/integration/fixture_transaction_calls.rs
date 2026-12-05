@@ -4,14 +4,112 @@
 use std::ops::ControlFlow;
 
 use central_engine_model::Context;
-use fleet_actor_identity::{AuthenticatedSession, SessionAvailability, SessionService};
-use fleet_identity_protocol::{EnrollmentId, PresentedSessionSecret, SessionProofRefusal};
+use fleet_actor_identity::{
+    AuthenticatedRemoteCreateParent, AuthenticatedSession, CentralCreateGrantConsumer,
+    RemoteCreateAuthorizationRefusal, SessionAvailability, SessionCallOutcome, SessionService,
+    SessionServiceError,
+};
+use fleet_identity_protocol::{
+    EnrollmentId, PresentedSessionSecret, RegisterFleetSession, RegisterFleetSessionReply,
+    SessionProofRefusal,
+};
 use fleet_machine_login::link_authority::ValidatedMachineConnection;
-use workspace_ids::{CentralSessionId, SessionRef};
+use workspace_ids::{CentralSessionId, MachineId, SessionRef, WorkspaceId};
 
 use super::{SessionStoreFixture, SqliteTransaction, time};
 
 impl SessionStoreFixture {
+    pub async fn register_with_grants_on(
+        &mut self,
+        admitted: &ValidatedMachineConnection,
+        request: RegisterFleetSession,
+        at: i64,
+        grants: &dyn CentralCreateGrantConsumer,
+    ) -> Result<SessionCallOutcome<RegisterFleetSessionReply>, SessionServiceError> {
+        let store = self.open_tokio_store().await;
+        let result = store
+            .run_transaction(async |connection| {
+                let mut lent = SqliteTransaction {
+                    connection,
+                    organization: &self.organization,
+                    reads: self.reads.clone(),
+                };
+                let mut context = Context {
+                    now: time(at),
+                    ids: &mut self.ids,
+                };
+                match SessionService::in_transaction(&mut lent)
+                    .register_with_grants_staged(
+                        admitted,
+                        request,
+                        &mut context,
+                        &mut self.secrets,
+                        grants,
+                    )
+                    .await
+                {
+                    Ok(staged) => Ok(ControlFlow::Continue(staged)),
+                    Err(error) => Ok(ControlFlow::Break(error)),
+                }
+            })
+            .await;
+        store.close().await;
+        match result {
+            Ok(ControlFlow::Continue((outcome, commit))) => {
+                if let Some(commit) = commit {
+                    commit.record_committed();
+                }
+                Ok(outcome)
+            }
+            Ok(ControlFlow::Break(error)) => Err(error),
+            Err(store_error) => Err(SessionServiceError::Store(store_error)),
+        }
+    }
+
+    pub async fn authorize_parent_remote_create_on(
+        &mut self,
+        admitted: &ValidatedMachineConnection,
+        parent_session_id: &CentralSessionId,
+        presented: &PresentedSessionSecret,
+        target_machine_id: &MachineId,
+        requested_workspace: Option<WorkspaceId>,
+        at: i64,
+    ) -> Result<
+        Result<AuthenticatedRemoteCreateParent, RemoteCreateAuthorizationRefusal>,
+        central_storage::StoreFailure,
+    > {
+        let store = self.open_tokio_store().await;
+        let result = store
+            .run_transaction(async |connection| {
+                let mut lent = SqliteTransaction {
+                    connection,
+                    organization: &self.organization,
+                    reads: self.reads.clone(),
+                };
+                let mut context = Context {
+                    now: time(at),
+                    ids: &mut self.ids,
+                };
+                let decision = SessionService::in_transaction(&mut lent)
+                    .authorize_parent_remote_create(
+                        admitted,
+                        parent_session_id,
+                        presented,
+                        target_machine_id,
+                        requested_workspace,
+                        &mut context,
+                    )
+                    .await?;
+                Ok(ControlFlow::<std::convert::Infallible, _>::Continue(
+                    decision,
+                ))
+            })
+            .await;
+        store.close().await;
+        let ControlFlow::Continue(decision) = result?;
+        Ok(decision)
+    }
+
     pub async fn authenticate_link_session(
         &mut self,
         admitted: &ValidatedMachineConnection,

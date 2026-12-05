@@ -15,12 +15,18 @@
 //! follows no redirect, and stops when the client stops reading its output.
 
 use serde_json::Value;
+use std::io::Read as _;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::{
     AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _,
 };
 use tokio::sync::{Semaphore, mpsc};
+use zeroize::Zeroizing;
+
+/// The largest bearer token file the bridge will read (prevents unbounded reads).
+const MAX_BEARER_TOKEN_FILE_BYTES: u64 = 4096;
 
 #[path = "mcp_stdio_bridge_reply.rs"]
 mod reply;
@@ -65,6 +71,10 @@ pub enum McpStdioBridgeError {
     /// repeated, in case it carries a credential.
     #[error("the MCP endpoint URL is refused: {0}")]
     InvalidEndpointUrl(&'static str),
+    /// The bearer token file could not be read or held an invalid token; the
+    /// token itself is never repeated.
+    #[error("the MCP bearer token file is refused: {0}")]
+    InvalidBearerTokenFile(&'static str),
     #[error("the HTTP client could not be built: {0}")]
     Client(#[source] reqwest::Error),
     #[error("reading the client's input failed: {0}")]
@@ -111,12 +121,98 @@ impl RouterMcpEndpointUrl {
     }
 }
 
+/// Reads a Hop 1 bearer token once from `path` into a `Zeroizing<String>`,
+/// rejecting symlinks/non-regular files, group/world-accessible permissions
+/// (`mode & 0o077 != 0` on Unix), unreadable, oversized (`> 4096` bytes), empty,
+/// or invalid header values without ever echoing the token in error text.
+pub fn load_bearer_token_file(path: &Path) -> Result<Zeroizing<String>, McpStdioBridgeError> {
+    use McpStdioBridgeError::InvalidBearerTokenFile;
+    let link_meta = std::fs::symlink_metadata(path)
+        .map_err(|_| InvalidBearerTokenFile("could not inspect bearer token file"))?;
+    if !link_meta.file_type().is_file() {
+        return Err(InvalidBearerTokenFile(
+            "bearer token path must be a regular file (symlinks and directories are rejected)",
+        ));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|_| InvalidBearerTokenFile("could not open bearer token file"))?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|_| InvalidBearerTokenFile("could not inspect opened bearer token file"))?;
+    if !opened_meta.file_type().is_file() {
+        return Err(InvalidBearerTokenFile(
+            "bearer token path must be a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if link_meta.dev() != opened_meta.dev() || link_meta.ino() != opened_meta.ino() {
+            return Err(InvalidBearerTokenFile(
+                "bearer token file changed during open",
+            ));
+        }
+        if opened_meta.permissions().mode() & 0o077 != 0 {
+            return Err(InvalidBearerTokenFile(
+                "bearer token file has insecure permissions; owner-only mode (0600) is required",
+            ));
+        }
+    }
+    let mut raw = Zeroizing::new(Vec::new());
+    file.take(MAX_BEARER_TOKEN_FILE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| InvalidBearerTokenFile("could not read bearer token file"))?;
+    if raw.len() as u64 > MAX_BEARER_TOKEN_FILE_BYTES {
+        return Err(InvalidBearerTokenFile(
+            "bearer token file exceeds 4096 bytes",
+        ));
+    }
+    let text = Zeroizing::new(
+        String::from_utf8(std::mem::take(&mut *raw))
+            .map_err(|_| InvalidBearerTokenFile("bearer token file is not valid UTF-8"))?,
+    );
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(InvalidBearerTokenFile("bearer token file is empty"));
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(InvalidBearerTokenFile(
+            "bearer token must not contain whitespace",
+        ));
+    }
+    let header_value = Zeroizing::new(format!("Bearer {trimmed}"));
+    reqwest::header::HeaderValue::from_str(header_value.as_str())
+        .map_err(|_| InvalidBearerTokenFile("bearer token is not a valid HTTP header value"))?;
+    Ok(Zeroizing::new(trimmed.to_owned()))
+}
+
 /// Carries newline-delimited JSON-RPC from `input` to `endpoint` and its
 /// replies to `output`, until `input` ends and every request is answered or
 /// `EOF_DRAIN` has passed on `clock`.
 pub async fn run_mcp_stdio_bridge(
     endpoint: RouterMcpEndpointUrl,
     tool_schema_patterns: ToolSchemaPatterns,
+    clock: Arc<dyn router_clock::RuntimeClock>,
+    input: impl AsyncRead + Unpin,
+    output: impl AsyncWrite + Unpin + Send + 'static,
+) -> Result<(), McpStdioBridgeError> {
+    run_mcp_stdio_bridge_with_bearer_token(
+        endpoint,
+        tool_schema_patterns,
+        None,
+        clock,
+        input,
+        output,
+    )
+    .await
+}
+
+/// Like [`run_mcp_stdio_bridge`], attaching `Authorization: Bearer <token>` on
+/// every HTTP POST when `bearer_token` is supplied.
+pub async fn run_mcp_stdio_bridge_with_bearer_token(
+    endpoint: RouterMcpEndpointUrl,
+    tool_schema_patterns: ToolSchemaPatterns,
+    bearer_token: Option<Zeroizing<String>>,
     clock: Arc<dyn router_clock::RuntimeClock>,
     input: impl AsyncRead + Unpin,
     output: impl AsyncWrite + Unpin + Send + 'static,
@@ -131,6 +227,7 @@ pub async fn run_mcp_stdio_bridge(
         client,
         endpoint,
         tool_schema_patterns,
+        bearer_token,
         protocol_version: Mutex::new(None),
     });
     let (lines, mut writer) = spawn_writer(output);
@@ -276,6 +373,7 @@ struct BridgeSession {
     client: reqwest::Client,
     endpoint: RouterMcpEndpointUrl,
     tool_schema_patterns: ToolSchemaPatterns,
+    bearer_token: Option<Zeroizing<String>>,
     protocol_version: Mutex<Option<reqwest::header::HeaderValue>>,
 }
 
@@ -307,6 +405,13 @@ impl BridgeSession {
             .clone();
         if let Some(version) = version {
             request = request.header("MCP-Protocol-Version", version);
+        }
+        if let Some(token) = &self.bearer_token {
+            let formatted = Zeroizing::new(format!("Bearer {}", token.as_str()));
+            if let Ok(mut value) = reqwest::header::HeaderValue::from_str(formatted.as_str()) {
+                value.set_sensitive(true);
+                request = request.header(reqwest::header::AUTHORIZATION, value);
+            }
         }
         let response = request.send().await;
         // A notification or a response the client sent is never answered.
@@ -377,3 +482,7 @@ fn spawn_writer(
 #[cfg(test)]
 #[path = "mcp_stdio_bridge_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mcp_stdio_bridge_auth_test.rs"]
+mod auth_tests;

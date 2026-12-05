@@ -47,7 +47,9 @@ pub(crate) fn configuration() -> OwnerOpenConfiguration {
     OwnerOpenConfiguration {
         behavior: Arc::new(ConnectionCatalogueBehavior),
         capabilities: Default::default(),
-        mcp_servers: Vec::new(),
+        mcp_servers: crate::mcp_http_server::RouterMcpServers::default(),
+        supports_mcp_http: false,
+        mcp_tool_schema_patterns: crate::McpToolSchemaPatterns::Ecma262,
         reasoning: Default::default(),
         auth_status: Arc::default(),
         observed_tool_calls: Arc::default(),
@@ -188,6 +190,7 @@ async fn stopped_writer_settles_each_queued_frame_once_as_unsent() {
         cwd: "/".into(),
         work_roots: Default::default(),
         scratch_folder: None,
+        mcp_session_auth: None,
     };
     let restore = |via| OpenRequest::Restore {
         provider_id: "queued-session".into(),

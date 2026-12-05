@@ -44,6 +44,8 @@ async fn create_test_session(
                 ..Default::default()
             }),
             work_roots: Vec::new(),
+
+            target_machine_id: None,
         })
         .await
         .expect("admit fixture create");

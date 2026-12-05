@@ -4,44 +4,39 @@
 use crate::{TokioWorkspaceHost, TokioWorkspaceStores, object_storage::ObjectStorage};
 use axum::{
     Router,
-    extract::{
-        Path, State, WebSocketUpgrade,
-        ws::{WebSocket, close_code, rejection::WebSocketUpgradeRejection},
-    },
-    http::{HeaderMap, Method, StatusCode, Uri},
-    response::{IntoResponse, Response},
+    extract::ws::{WebSocket, close_code},
     routing::any,
 };
 use central_link_protocol::{
-    DataFrame, FrameDirection, LinkFrame, LinkRequest, MachineLinkCloseCode, ProtocolError,
-    ReceiptResult, ReplyPayload, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult,
-    decode_text,
+    CentralCall, DataFrame, FrameDirection, LinkFrame, ProtocolError, ReceiptResult,
+    RequestStatusAnswer, decode_text,
 };
-use collaboration_central_core::ValidatedMachineConnection;
-use collaboration_central_core::central_link_gate::CentralLinkRoute;
 use collaboration_central_core::{
-    ApplyingRequestFailure, MachineLinkAdmission, MachineLinkRequestAuthority, RenewalTermination,
-    WorkspaceRuntime, project_renewal_refusal,
+    MachineLinkRequestAuthority, RenewalTermination, ValidatedMachineConnection, WorkspaceRuntime,
 };
-use fleet_contracts::EnrollmentInvalidation;
 use fleet_contracts::mail_link::MailReceiptSettlement;
-use fleet_identity_protocol::OrganizationId;
 use std::sync::Arc;
+use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[path = "workspace_link_gate.rs"]
 mod link_gate;
 #[path = "workspace_link_io.rs"]
 mod link_io;
+#[path = "workspace_link_ops.rs"]
+mod link_ops;
 #[path = "workspace_person_socket.rs"]
 mod person_socket;
 #[path = "workspace_typed_link.rs"]
 mod typed_link;
 use link_io::{
-    LinkWrites, close_link, configure_upgrade, handle_heartbeat, offer_windowed_delivery,
-    receive_text, send_authority_close, send_welcome_backlog,
+    LinkWrites, close_link, handle_heartbeat, offer_windowed_delivery, receive_text,
+    send_authority_close, send_welcome_backlog,
 };
-use typed_link::{offer_mac_call, reply_to_typed_call};
+use link_ops::{RequestOutcome, close_ended_enrollment, renew, reply_to_request, upgrade_link};
+use typed_link::{
+    finish_deferred_typed_call, offer_mac_call, reply_to_typed_call, spawn_deferred_typed_call,
+};
 
 type Runtime = WorkspaceRuntime<ObjectStorage, TokioWorkspaceStores>;
 
@@ -99,100 +94,6 @@ impl Drop for WorkspaceLink {
     fn drop(&mut self) {
         self.begin_shutdown();
     }
-}
-
-async fn upgrade_link(
-    State(state): State<Arc<LinkState>>,
-    Path(organization): Path<String>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
-) -> Response {
-    let (organization, token) = match link_gate::gate_upgrade(
-        CentralLinkRoute::Machine,
-        &method,
-        &uri,
-        &headers,
-        state.host.allowed_web_origin(),
-        organization,
-    ) {
-        Ok(admission) => admission,
-        Err(status) => return status.into_response(),
-    };
-    let token = token.as_str();
-    let Ok(upgrade) = upgrade else {
-        return StatusCode::UPGRADE_REQUIRED.into_response();
-    };
-    let upgrade = configure_upgrade(upgrade);
-    // Track admission as well as the upgraded connection, including failures.
-    let task = state.tasks.token();
-    if state.stop.is_cancelled() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    let verification = match state
-        .host
-        .verify_public_link_bearer(CentralLinkRoute::Machine, token, &organization)
-        .await
-    {
-        Ok(verification) => verification,
-        Err(status) => return status.into_response(),
-    };
-    let runtime = match state.host.central(&organization).await {
-        Ok(runtime) => runtime,
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
-    let connection = match runtime
-        .admit_machine_link_with_verifier(token, verification.as_ref())
-        .await
-    {
-        Ok(MachineLinkAdmission::Admitted(connection))
-            if connection.organization_id() == &organization =>
-        {
-            connection
-        }
-        Ok(MachineLinkAdmission::Ended(ended)) => {
-            let failed_state = state.clone();
-            let failed_org = organization.clone();
-            let failed_ended = ended.clone();
-            return upgrade
-                .on_failed_upgrade(move |_| {
-                    close_ended_enrollment(&failed_state, &failed_org, &failed_ended)
-                })
-                .on_upgrade(move |mut socket| async move {
-                    let _task = task;
-                    send_authority_close(&mut socket, state.host.link_clock(), ended.cause).await;
-                    close_ended_enrollment(&state, &organization, &ended);
-                })
-                .into_response();
-        }
-        Ok(_) => return StatusCode::UNAUTHORIZED.into_response(),
-        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    };
-    let Some(central_time) =
-        chrono::DateTime::from_timestamp_millis(state.host.current_time().unix_millis())
-    else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let Some(effective_expires_at) =
-        chrono::DateTime::from_timestamp(connection.effective_expires_at().0, 0)
-    else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let welcome = LinkFrame::Data(DataFrame::Welcome {
-        machine_id: connection.machine_id().clone(),
-        central_time,
-        effective_expires_at,
-    });
-    if state.stop.is_cancelled() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    upgrade
-        .on_upgrade(move |socket| async move {
-            let _task = task;
-            serve_link(socket, state, runtime, connection, welcome).await;
-        })
-        .into_response()
 }
 
 async fn serve_link(
@@ -262,7 +163,10 @@ async fn serve_link(
         return;
     }
     let mut retirement_observed = false;
+    let (deferred_typed_tx, mut deferred_typed_rx) = mpsc::unbounded_channel();
+    let mut deferred_typed_tasks: JoinSet<()> = JoinSet::new();
     loop {
+        while deferred_typed_tasks.try_join_next().is_some() {}
         if (offers.has_deferred() || retirement_observed)
             && !link_io::resume_deferred_mail(
                 &mut socket,
@@ -288,6 +192,19 @@ async fn serve_link(
             }
             () = registration.claim_retired.notified() => {
                 retirement_observed = true;
+                continue;
+            }
+            Some(deferred) = deferred_typed_rx.recv() => {
+                if !finish_deferred_typed_call(
+                    &mut socket,
+                    &writes,
+                    &registration.outbound_calls,
+                    deferred,
+                )
+                .await
+                {
+                    return;
+                }
                 continue;
             }
             () = registration.backlog_ready.notified() => {
@@ -423,14 +340,26 @@ async fn serve_link(
                 correlation_id,
                 request,
             }) => {
-                if !reply_to_typed_call(
+                let request = *request;
+                if matches!(request, CentralCall::CreateSession(_)) {
+                    while deferred_typed_tasks.try_join_next().is_some() {}
+                    spawn_deferred_typed_call(
+                        &mut deferred_typed_tasks,
+                        deferred_typed_tx.clone(),
+                        &writes,
+                        runtime.clone(),
+                        connection.clone(),
+                        correlation_id,
+                        request,
+                    );
+                } else if !reply_to_typed_call(
                     &mut socket,
                     &writes,
                     &runtime,
                     &connection,
                     &registration.outbound_calls,
                     correlation_id,
-                    Some(*request),
+                    Some(request),
                 )
                 .await
                 {
@@ -638,132 +567,4 @@ async fn serve_link(
             }
         }
     }
-}
-
-/// R40/V32 renewal on the open connection: a renewed connection replaces the
-/// current one; on refusal the current connection and its expiry stand.
-async fn renew(
-    runtime: &Runtime,
-    connection: &mut ValidatedMachineConnection,
-    token: &str,
-) -> (TokenRenewalResult, Option<RenewalTermination>) {
-    let refused = |reason| (TokenRenewalResult::Refused { reason }, None);
-    match runtime
-        .renew_machine_connection(connection.attachment_ref(), token)
-        .await
-    {
-        Ok(Ok(renewed)) => {
-            let Some(effective_expires_at) =
-                chrono::DateTime::from_timestamp(renewed.connection.effective_expires_at().0, 0)
-            else {
-                return refused(TokenRenewalRefusal::CentralUnavailable);
-            };
-            *connection = renewed.connection;
-            (
-                TokenRenewalResult::Renewed {
-                    effective_expires_at,
-                    central_time: renewed.central_time,
-                },
-                None,
-            )
-        }
-        Ok(Err(refusal)) => {
-            let (reason, termination) = project_renewal_refusal(refusal);
-            (TokenRenewalResult::Refused { reason }, termination)
-        }
-        Err(_) => refused(TokenRenewalRefusal::CentralUnavailable),
-    }
-}
-
-fn close_ended_enrollment(
-    state: &LinkState,
-    organization: &OrganizationId,
-    ended: &EnrollmentInvalidation,
-) {
-    state
-        .host
-        .push_registry
-        .invalidate_enrollment(organization, ended);
-}
-
-/// What became of one request frame on the link.
-enum RequestOutcome {
-    Replied,
-    /// The connection's authority expired or was revoked: the request was
-    /// answered Refused(MachineRevoked) and the link must close.
-    AuthorityLapsed(MachineLinkCloseCode),
-    /// The link stopped or failed; it is already closed or closing.
-    Stopped,
-}
-
-async fn reply_to_request(
-    socket: &mut WebSocket,
-    writes: &LinkWrites<'_>,
-    runtime: &Runtime,
-    connection: &ValidatedMachineConnection,
-    request: &LinkRequest,
-    in_batch: bool,
-) -> RequestOutcome {
-    if writes.stop.is_cancelled() {
-        return RequestOutcome::Stopped;
-    }
-    // Each request restores the connection against live rows first, as the
-    // Worker does: after the deadline or a revocation it is refused.
-    let dispatched = match runtime
-        .restore_machine_link_request(&connection.attachment())
-        .await
-    {
-        Ok(MachineLinkRequestAuthority::Admitted(active)) => {
-            dispatch_request(runtime, &active, request).await
-        }
-        Ok(MachineLinkRequestAuthority::Refused(cause)) => {
-            Err(ApplyingRequestFailure::Authority(cause))
-        }
-        Ok(MachineLinkRequestAuthority::TemporarilyUnavailable) if in_batch => {
-            Ok(ReplyPayload::central_unavailable(request.payload()))
-        }
-        Ok(MachineLinkRequestAuthority::TemporarilyUnavailable) | Err(_) => {
-            writes
-                .close(socket, close_code::ERROR, "central unavailable")
-                .await;
-            return RequestOutcome::Stopped;
-        }
-    };
-    let (result, outcome) = match dispatched {
-        Ok(result) => (result, RequestOutcome::Replied),
-        Err(ApplyingRequestFailure::Authority(cause)) => (
-            ReplyPayload::authority_refused(request.payload(), cause),
-            RequestOutcome::AuthorityLapsed(cause),
-        ),
-        Err(ApplyingRequestFailure::Store(_)) => {
-            writes
-                .close(socket, close_code::ERROR, "central unavailable")
-                .await;
-            return RequestOutcome::Stopped;
-        }
-    };
-    let sent = writes
-        .send(
-            socket,
-            &LinkFrame::Data(DataFrame::Reply {
-                correlation_id: request.correlation_id().clone(),
-                result: Box::new(result),
-            }),
-        )
-        .await;
-    if sent {
-        outcome
-    } else {
-        RequestOutcome::Stopped
-    }
-}
-
-async fn dispatch_request(
-    runtime: &Runtime,
-    connection: &ValidatedMachineConnection,
-    request: &LinkRequest,
-) -> Result<ReplyPayload, ApplyingRequestFailure> {
-    runtime
-        .dispatch_machine_link_request(connection.clone(), request)
-        .await
 }

@@ -40,7 +40,7 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
         let invoking_directory = root_path.join("different-new-default-project");
         std::fs::create_dir(&saved_directory)?;
         std::fs::create_dir(&invoking_directory)?;
-        let runtime = Box::pin(CollaborationRuntime::start_with_external_providers(
+        let runtime = Box::pin(CollaborationRuntime::start_isolated_fixture_without_central_auth(
             CollaborationRuntimeInputs {
                 directory: root_path.clone(),
                 codex_home: root_path.clone(),

@@ -243,6 +243,15 @@ impl MacCallSender {
                 .handles(MacCallKind::StartScheduleRun)
     }
 
+    pub(crate) fn supports_create_session(&self) -> bool {
+        !self.calls.ended.is_cancelled()
+            && self
+                .calls
+                .state()
+                .delivery
+                .handles(MacCallKind::CreateSession)
+    }
+
     pub(crate) fn enqueue(
         &self,
         correlation: FreshCorrelationId,

@@ -232,5 +232,6 @@ pub(super) fn create_request(
             ..Default::default()
         }),
         work_roots: vec![],
+        target_machine_id: None,
     }
 }

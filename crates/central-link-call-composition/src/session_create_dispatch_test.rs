@@ -1,0 +1,413 @@
+//! Proves Central cryptographically binds remote-create `Created` replies to the
+//! exact session committed under the single-use `CentralGrant` (H3).
+
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+};
+
+use central_link_protocol::{
+    CentralCallReply, CentralLinkRpc, MacCallAddress, MacCallDeliveryKey, TypedCallResult,
+    approval_rpc::ApprovalHolderTarget,
+    session_create_rpc::{
+        CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateRemoteSessionRequest,
+        CreateSessionTarget, ExecuteCreateSession, ExecuteCreateSessionReply,
+        RemoteProviderEndpoint, RemoteSessionAccess,
+    },
+    session_lifecycle_rpc::RegisterFleetSessionRpc,
+};
+use collaboration_central_core::{
+    CentralLinkDispatcher, LinkCallCompletion, RemoteCreateExecuteFuture, RemoteCreateLookupFuture,
+    RemoteCreateMacTransport, TypedCallCarrier, ValidatedMachineConnection,
+};
+use fleet_approvals::CommittedApprovalNotice;
+use fleet_identity_protocol::{
+    EnrollmentId, HarnessKind, OrganizationId, RegisterFleetSession, RegisterFleetSessionReply,
+    RegisterMode, SessionCreator, SessionKind,
+};
+use fleet_rpc::{CallFailure, Envelope};
+use workspace_ids::{
+    ApprovalRequestId, CentralSessionId, MachineId, SessionId, SessionRef, WorkspaceId,
+};
+
+use crate::{
+    ApprovalAlarmPublication, ApprovalDeliveryTransport, ApprovalTransactionFailure,
+    ApprovalTransactionFuture, CommittedApprovalApply, OrganizationApprovalTransactions,
+    OrganizationLinkDispatcher, OrganizationSessionTransactions, SessionApplyFuture,
+    SessionApplyResult, SessionEntropyUnavailable,
+    approval_delivery::{ApprovalMacCall, SelectedApprovalSocket},
+    composition_test_store::{CompositionStore, CountingIds, FixedClock, TestLoan, organization},
+};
+
+const WORKSPACE_ID: &str = "019ac19f-aa00-7000-8000-00000000a1f0";
+
+#[derive(Clone)]
+struct StoreTx(Arc<CompositionStore>);
+
+impl OrganizationSessionTransactions for StoreTx {
+    type Transaction<'connection> = TestLoan;
+
+    fn apply(
+        &self,
+        _admitted_organization: OrganizationId,
+        dispatch: impl for<'loan, 'connection> FnOnce(
+            &'loan mut Self::Transaction<'connection>,
+        ) -> SessionApplyFuture<'loan>
+        + Send
+        + 'static,
+    ) -> impl Future<Output = SessionApplyResult> + Send {
+        let store = Arc::clone(&self.0);
+        async move {
+            let mut loan = store.loan().await;
+            let result = dispatch(&mut loan).await;
+            if result.is_ok() {
+                loan.commit().await;
+            }
+            result
+        }
+    }
+}
+
+impl OrganizationApprovalTransactions for StoreTx {
+    type Transaction<'connection> = TestLoan;
+
+    fn apply_approval<Output: Send + 'static>(
+        &self,
+        _organization: OrganizationId,
+        _alarm: ApprovalAlarmPublication,
+        apply: impl for<'loan, 'connection> FnOnce(
+            &'loan mut Self::Transaction<'connection>,
+        ) -> ApprovalTransactionFuture<'loan, Output>
+        + Send
+        + 'static,
+    ) -> impl Future<Output = Result<CommittedApprovalApply<Output>, ApprovalTransactionFailure>> + Send
+    {
+        let store = Arc::clone(&self.0);
+        async move {
+            let mut loan = store.loan().await;
+            let output = apply(&mut loan)
+                .await
+                .map_err(ApprovalTransactionFailure::RolledBack)?;
+            loan.commit().await;
+            Ok(CommittedApprovalApply {
+                output,
+                publication_failure: None,
+            })
+        }
+    }
+}
+
+struct DummyApprovalTransport;
+
+impl ApprovalDeliveryTransport for DummyApprovalTransport {
+    fn offer_notice(
+        &self,
+        _notice: CommittedApprovalNotice,
+    ) -> Pin<Box<dyn Future<Output = Result<ApprovalMacCall<()>, CallFailure>> + Send + 'static>>
+    {
+        Box::pin(async { Err(CallFailure::NeverReached) })
+    }
+
+    fn select(
+        &self,
+        _target: ApprovalHolderTarget,
+        _request_id: ApprovalRequestId,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<ApprovalMacCall<SelectedApprovalSocket>, CallFailure>>
+                + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(async { Err(CallFailure::NeverReached) })
+    }
+
+    fn reclaim_mac_call(
+        &self,
+        _address: MacCallAddress,
+        _item: MacCallDeliveryKey,
+    ) -> LinkCallCompletion {
+        Box::pin(async {})
+    }
+}
+
+fn fill_secret(bytes: &mut [u8; 32]) -> Result<(), SessionEntropyUnavailable> {
+    static NEXT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+    let seed = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    bytes.fill(seed);
+    Ok(())
+}
+
+type ScriptedCreateFn = Box<
+    dyn Fn(CreateSessionTarget, ExecuteCreateSession) -> RemoteCreateExecuteFuture<'static>
+        + Send
+        + Sync,
+>;
+
+struct ScriptedRemoteCreateTransport {
+    enrollment: EnrollmentId,
+    on_execute: Mutex<Option<ScriptedCreateFn>>,
+}
+
+impl RemoteCreateMacTransport for ScriptedRemoteCreateTransport {
+    fn target_enrollment_for_create<'call>(
+        &'call self,
+        _organization_id: &'call OrganizationId,
+        _target_machine_id: &'call MachineId,
+    ) -> RemoteCreateLookupFuture<'call> {
+        let enrollment = self.enrollment.clone();
+        Box::pin(async move { Ok(enrollment) })
+    }
+
+    fn execute_create_session<'call>(
+        &'call self,
+        target: CreateSessionTarget,
+        request: ExecuteCreateSession,
+    ) -> RemoteCreateExecuteFuture<'call> {
+        let callback = self
+            .on_execute
+            .lock()
+            .unwrap()
+            .take()
+            .expect("scripted execute callback");
+        callback(target, request)
+    }
+}
+
+fn fixture_provider_endpoint() -> RemoteProviderEndpoint {
+    RemoteProviderEndpoint {
+        service_id: "019a0000-0000-7000-8000-00000000b101".to_owned(),
+        endpoint_id: "claude-local".to_owned(),
+    }
+}
+
+fn owner_create_request(op_id: &str, target_machine_id: MachineId) -> CreateRemoteSessionRequest {
+    CreateRemoteSessionRequest {
+        operation_id: op_id.to_owned(),
+        target_machine_id,
+        workspace_id: Some(WORKSPACE_ID.parse::<WorkspaceId>().unwrap()),
+        agent_program: HarnessKind::Claude,
+        working_directory: "/tmp/remote-create-test".to_owned(),
+        access: RemoteSessionAccess::WorkspaceWrite,
+        mode: "acceptEdits".to_owned(),
+        model: None,
+        effort: None,
+        fast: None,
+        work_roots: Vec::new(),
+        caller_session: None,
+        delegate: false,
+    }
+}
+
+async fn register_via_grant(
+    dispatcher: &OrganizationLinkDispatcher<StoreTx, StoreTx>,
+    machine: &ValidatedMachineConnection,
+    agent_session_id: &str,
+    execute: &ExecuteCreateSession,
+) -> (CentralSessionId, SessionRef) {
+    let call = RegisterFleetSessionRpc::request(Envelope {
+        target: organization(),
+        body: RegisterFleetSession {
+            agent_session_id: agent_session_id.parse().unwrap(),
+            workspace_id: Some(execute.workspace_id.clone()),
+            agent_program: execute.agent_program.clone(),
+            session_kind: SessionKind::Ordinary {},
+            creator: SessionCreator::CentralGrant {
+                grant: execute.grant.clone(),
+            },
+            mode: RegisterMode::Initial {},
+        },
+    });
+    let work = dispatcher
+        .dispatch(machine, call, TypedCallCarrier::Session)
+        .await
+        .expect("register dispatch ok");
+    let Ok(TypedCallResult::Answered {
+        reply: CentralCallReply::RegisterFleetSession(reply),
+    }) = work.result
+    else {
+        panic!("expected RegisterFleetSession reply, got {:?}", work.result);
+    };
+    let RegisterFleetSessionReply::Registered {
+        central_session_id,
+        address,
+        ..
+    } = reply.body
+    else {
+        panic!("expected Registered reply, got {:?}", reply.body);
+    };
+    (central_session_id, address)
+}
+
+#[tokio::test]
+async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accepts_exact_commit() {
+    let store = Arc::new(CompositionStore::open().await);
+    let machine = store.machine().await;
+    // Seed active workspace + machine allowance via one fixture session.
+    let (prior_central_id, _) = store
+        .register_session(&machine, "prior-session", 1, 1_000)
+        .await;
+
+    let transport = Arc::new(ScriptedRemoteCreateTransport {
+        enrollment: machine.enrollment_id().clone(),
+        on_execute: Mutex::new(None),
+    });
+    let dispatcher = Arc::new(
+        OrganizationLinkDispatcher::new(
+            StoreTx(Arc::clone(&store)),
+            StoreTx(Arc::clone(&store)),
+            Arc::new(DummyApprovalTransport),
+            Arc::new(FixedClock(2_000)),
+            Arc::new(CountingIds::default()),
+            fill_secret,
+        )
+        .with_remote_create_transport(Arc::clone(&transport) as Arc<dyn RemoteCreateMacTransport>),
+    );
+
+    // Case 1: Target Mac returns Created pointing at an older session WITHOUT consuming the grant.
+    let target_machine = machine.machine_id().clone();
+    let prior_id_for_cb = prior_central_id.clone();
+    *transport.on_execute.lock().unwrap() = Some(Box::new(move |target, _req| {
+        let prior_id = prior_id_for_cb.clone();
+        Box::pin(async move {
+            Ok(ExecuteCreateSessionReply::Created {
+                session: SessionRef {
+                    machine_id: target.machine_id,
+                    session_id: "prior-session".parse().unwrap(),
+                },
+                central_session_id: prior_id,
+                provider_endpoint: fixture_provider_endpoint(),
+            })
+        })
+    }));
+    let unconsumed = dispatcher
+        .dispatch_person_create_session(
+            &organization(),
+            owner_create_request(
+                "019a0000-0000-7000-8000-000000005001",
+                target_machine.clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            unconsumed,
+            CreateRemoteSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
+            }
+        ),
+        "unconsumed grant returning prior session must be hard refused: {unconsumed:?}"
+    );
+
+    // Case 2: Grant IS consumed & committed, but reply spoofs a different central_session_id.
+    let disp_for_cb = Arc::clone(&dispatcher);
+    let mac_for_cb = machine.clone();
+    let bogus_central_id: CentralSessionId =
+        "019a0000-0000-7000-8000-000000009999".parse().unwrap();
+    *transport.on_execute.lock().unwrap() = Some(Box::new(move |_target, req| {
+        let disp = Arc::clone(&disp_for_cb);
+        let mac = mac_for_cb.clone();
+        let bogus_id = bogus_central_id.clone();
+        Box::pin(async move {
+            let (_real_central_id, address) =
+                register_via_grant(&disp, &mac, "committed-mismatch-cid", &req).await;
+            Ok(ExecuteCreateSessionReply::Created {
+                session: address,
+                central_session_id: bogus_id,
+                provider_endpoint: fixture_provider_endpoint(),
+            })
+        })
+    }));
+    let wrong_cid = dispatcher
+        .dispatch_person_create_session(
+            &organization(),
+            owner_create_request(
+                "019a0000-0000-7000-8000-000000005002",
+                target_machine.clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            wrong_cid,
+            CreateRemoteSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
+            }
+        ),
+        "mismatched central_session_id must be hard refused: {wrong_cid:?}"
+    );
+
+    // Case 3: Grant IS consumed & committed, but reply spoofs a different agent session_id.
+    let disp_for_cb = Arc::clone(&dispatcher);
+    let mac_for_cb = machine.clone();
+    *transport.on_execute.lock().unwrap() = Some(Box::new(move |target, req| {
+        let disp = Arc::clone(&disp_for_cb);
+        let mac = mac_for_cb.clone();
+        Box::pin(async move {
+            let (real_central_id, _address) =
+                register_via_grant(&disp, &mac, "committed-mismatch-sid", &req).await;
+            Ok(ExecuteCreateSessionReply::Created {
+                session: SessionRef {
+                    machine_id: target.machine_id,
+                    session_id: "spoofed-agent-id".parse::<SessionId>().unwrap(),
+                },
+                central_session_id: real_central_id,
+                provider_endpoint: fixture_provider_endpoint(),
+            })
+        })
+    }));
+    let wrong_sid = dispatcher
+        .dispatch_person_create_session(
+            &organization(),
+            owner_create_request(
+                "019a0000-0000-7000-8000-000000005003",
+                target_machine.clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            wrong_sid,
+            CreateRemoteSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
+            }
+        ),
+        "mismatched agent session_id must be hard refused: {wrong_sid:?}"
+    );
+
+    // Case 4: Grant IS consumed & committed AND reply matches exact committed identity -> Created!
+    let disp_for_cb = Arc::clone(&dispatcher);
+    let mac_for_cb = machine.clone();
+    *transport.on_execute.lock().unwrap() = Some(Box::new(move |_target, req| {
+        let disp = Arc::clone(&disp_for_cb);
+        let mac = mac_for_cb.clone();
+        Box::pin(async move {
+            let (real_central_id, address) =
+                register_via_grant(&disp, &mac, "committed-exact-ok", &req).await;
+            Ok(ExecuteCreateSessionReply::Created {
+                session: address,
+                central_session_id: real_central_id,
+                provider_endpoint: fixture_provider_endpoint(),
+            })
+        })
+    }));
+    let exact = dispatcher
+        .dispatch_person_create_session(
+            &organization(),
+            owner_create_request("019a0000-0000-7000-8000-000000005004", target_machine),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            exact,
+            CreateRemoteSessionReply::Created { ref target, .. }
+                if target.session_id.as_str() == "committed-exact-ok"
+        ),
+        "exact committed grant settlement must succeed: {exact:?}"
+    );
+}

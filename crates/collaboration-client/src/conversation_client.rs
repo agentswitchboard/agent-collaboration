@@ -537,6 +537,8 @@ impl ConversationClient {
                     } else {
                         None
                     },
+
+                    target_machine_id: None,
                 };
                 let wait_seconds = u32::try_from(timeout.as_secs())
                     .ok()

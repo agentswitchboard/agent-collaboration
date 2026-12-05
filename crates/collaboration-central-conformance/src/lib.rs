@@ -29,6 +29,8 @@ pub mod parent_approval_scenarios;
 ))]
 pub mod portable_session_scenarios;
 #[cfg(feature = "session-link-test-support")]
+pub mod remote_create_scenarios;
+#[cfg(feature = "session-link-test-support")]
 pub mod s4a_wake_rpc_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod s4b_schedule_rpc_scenarios;

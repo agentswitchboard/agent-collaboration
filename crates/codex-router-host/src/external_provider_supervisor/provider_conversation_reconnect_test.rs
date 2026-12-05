@@ -498,6 +498,8 @@ pub(super) async fn start_admitted_fixture(
             ..Default::default()
         }),
         work_roots: Vec::new(),
+
+        target_machine_id: None,
     };
     let admitted_start = host
         .supervisor

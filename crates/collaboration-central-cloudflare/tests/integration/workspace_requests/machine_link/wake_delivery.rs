@@ -3,6 +3,8 @@ use super::fixture::Fixture;
 
 #[path = "d99_keep_warm_rpc.rs"]
 mod d99_keep_warm_rpc;
+#[path = "remote_create_rpc.rs"]
+mod remote_create_rpc;
 #[path = "s4a_wake_links.rs"]
 mod s4a_wake_links;
 #[path = "s4a_wake_rpc.rs"]

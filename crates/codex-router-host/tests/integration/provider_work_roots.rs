@@ -135,6 +135,8 @@ async fn cursor_session_directories(mode: &str, named: &[PathBuf]) -> (PathBuf, 
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
+
+            target_machine_id: None,
         },
     )
     .await
@@ -267,6 +269,8 @@ async fn claude_in_auto_is_refused_when_its_hook_cannot_be_installed() {
                 access: RouterAccess::WriteRestricted,
             },
             work_roots: Vec::new(),
+
+            target_machine_id: None,
         },
     )
     .await;

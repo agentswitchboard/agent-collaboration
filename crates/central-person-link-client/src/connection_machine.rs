@@ -15,6 +15,7 @@ use central_link_protocol::{
         WorkspaceBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
         WorkspaceCollaborationRpc,
     },
+    session_create_rpc::{CreateRemoteSessionReply, CreateRemoteSessionRequest, CreateSessionRpc},
 };
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
@@ -38,6 +39,7 @@ pub(crate) enum PersonCall {
     WorkspaceCollaboration(WorkspaceCollaborationOperation),
     WorkspaceBot(WorkspaceBotOperation),
     OwnerDecision(OwnerDecisionRequest),
+    CreateSession(Box<CreateRemoteSessionRequest>),
 }
 
 #[derive(Debug)]
@@ -52,6 +54,7 @@ pub(crate) enum PersonReply {
     WorkspaceCollaboration(Box<WorkspaceCollaborationResult>),
     WorkspaceBot(Box<WorkspaceBotResult>),
     OwnerDecision(OwnerDecisionReply),
+    SessionCreated(CreateRemoteSessionReply),
 }
 
 impl PersonCall {
@@ -79,6 +82,10 @@ impl PersonCall {
             }
             Self::WorkspaceBot(body) => WorkspaceBotRpc::request(Envelope { target, body }),
             Self::OwnerDecision(body) => RecordOwnerDecisionRpc::request(Envelope { target, body }),
+            Self::CreateSession(body) => CreateSessionRpc::request(Envelope {
+                target,
+                body: *body,
+            }),
         }
     }
 
@@ -146,6 +153,8 @@ impl PersonCall {
                 }
                 Ok(PersonReply::OwnerDecision(answer))
             }
+            Self::CreateSession(_) => take_organization_reply::<CreateSessionRpc>(target, reply)
+                .map(PersonReply::SessionCreated),
         }
     }
 }

@@ -1,8 +1,13 @@
 use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc};
 
 use crate::{
-    CentralWorkPort, approval_link::ApprovalLinkBridge, schedule_attempt_book::BoundedAttemptStore,
-    schedule_run_driver::run_schedule_calls, schedule_run_port::ScheduleRunExecutionPort,
+    CentralWorkPort,
+    approval_link::ApprovalLinkBridge,
+    mac_call_demux::{MacCallDemuxFeeders, run_mac_call_demux},
+    remote_create_port::{RemoteCreateExecutionPort, run_remote_create_calls},
+    schedule_attempt_book::BoundedAttemptStore,
+    schedule_run_driver::run_schedule_calls,
+    schedule_run_port::ScheduleRunExecutionPort,
 };
 use central_link_protocol::{HandledMacCalls, MacCallKind, schedule_rpc::ScheduleRunTarget};
 
@@ -55,6 +60,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) wake_delivery: Option<Arc<dyn WakeDeliveryPort>>,
     pub(crate) schedule_executor: Option<(Arc<dyn ScheduleRunExecutionPort>, CentralWorkPort)>,
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
+    pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
     pub(crate) link_status: watch::Sender<LinkStatus>,
 }
 
@@ -162,6 +168,7 @@ impl MessageUnit {
             wake_delivery,
             schedule_executor,
             approval_link,
+            remote_create_executor,
             link_status,
         } = inputs;
         let UnitLinkInputs {
@@ -219,6 +226,9 @@ impl MessageUnit {
         if approval_link.is_some() {
             handled_kinds.push(MacCallKind::DeliverEnding);
         }
+        if remote_create_executor.is_some() {
+            handled_kinds.push(MacCallKind::CreateSession);
+        }
         let handled = HandledMacCalls::try_from(handled_kinds).unwrap_or_default();
         let (lane, driver_lane) = link_lane_channel_with_handled_calls(handled);
         let mac_calls = lane.mac_calls();
@@ -275,6 +285,8 @@ impl MessageUnit {
         let driver_lease = lease.clone();
         let schedule_shutdown = driver_shutdown.clone();
         let approval_shutdown = driver_shutdown.clone();
+        let remote_create_shutdown = driver_shutdown.clone();
+        let demux_shutdown = driver_shutdown.clone();
         let approval_central_calls = central_calls.clone();
         let link_run = run_driver(LinkDriver {
             machine_id,
@@ -285,32 +297,60 @@ impl MessageUnit {
             status: link_status,
             lane: driver_lane,
         });
-        let (schedule_calls, approval_task) = match approval_link {
-            Some(bridge) => {
-                let (schedule_feeder, schedule_handle) = if schedule_executor.is_some() {
-                    let (feeder, handle) = mac_call_channel(
-                        HandledMacCalls::try_from(vec![MacCallKind::StartScheduleRun])
-                            .unwrap_or_default(),
-                    );
-                    (Some(feeder), Some(handle))
-                } else {
-                    (None, None)
-                };
-                let task = async move {
-                    bridge
-                        .run_generation(
-                            registered_watch,
-                            approval_central_calls,
-                            mac_calls,
-                            schedule_feeder,
-                            approval_shutdown,
-                        )
-                        .await;
-                };
-                (schedule_handle, Some(task))
-            }
-            None => (schedule_executor.as_ref().map(|_| mac_calls), None),
+        let (approval_feeder, approval_handle) = if approval_link.is_some() {
+            let (feeder, handle) = mac_call_channel(
+                HandledMacCalls::try_from(vec![MacCallKind::DeliverEnding]).unwrap_or_default(),
+            );
+            (Some(feeder), Some(handle))
+        } else {
+            (None, None)
         };
+        let (schedule_feeder, schedule_calls) = if schedule_executor.is_some() {
+            let (feeder, handle) = mac_call_channel(
+                HandledMacCalls::try_from(vec![MacCallKind::StartScheduleRun]).unwrap_or_default(),
+            );
+            (Some(feeder), Some(handle))
+        } else {
+            (None, None)
+        };
+        let (remote_create_feeder, remote_create_calls) = if remote_create_executor.is_some() {
+            let (feeder, handle) = mac_call_channel(
+                HandledMacCalls::try_from(vec![MacCallKind::CreateSession]).unwrap_or_default(),
+            );
+            (Some(feeder), Some(handle))
+        } else {
+            (None, None)
+        };
+        let needs_demux = approval_feeder.is_some()
+            || schedule_feeder.is_some()
+            || remote_create_feeder.is_some();
+        let demux_registered = registered_watch.clone();
+        let demux_task = needs_demux.then(|| {
+            run_mac_call_demux(
+                demux_registered,
+                mac_calls,
+                MacCallDemuxFeeders {
+                    approvals: approval_feeder,
+                    schedules: schedule_feeder,
+                    remote_create: remote_create_feeder,
+                },
+                demux_shutdown,
+            )
+        });
+        let approval_task = approval_link
+            .zip(approval_handle)
+            .map(|(bridge, handle)| async move {
+                bridge
+                    .run_generation(
+                        registered_watch,
+                        approval_central_calls,
+                        handle,
+                        None,
+                        approval_shutdown,
+                    )
+                    .await;
+            });
+        let remote_create_target = target.clone();
         let schedule_task =
             schedule_executor
                 .zip(schedule_calls)
@@ -325,8 +365,28 @@ impl MessageUnit {
                         schedule_shutdown,
                     )
                 });
-        let aux_task = if schedule_task.is_some() || approval_task.is_some() {
+        let remote_create_task =
+            remote_create_executor
+                .zip(remote_create_calls)
+                .map(|(executor, calls)| {
+                    run_remote_create_calls(
+                        calls,
+                        remote_create_target,
+                        executor,
+                        remote_create_shutdown,
+                    )
+                });
+        let aux_task = if demux_task.is_some()
+            || schedule_task.is_some()
+            || approval_task.is_some()
+            || remote_create_task.is_some()
+        {
             Some(async move {
+                let demux = async move {
+                    if let Some(task) = demux_task {
+                        task.await;
+                    }
+                };
                 let schedule = async move {
                     if let Some(task) = schedule_task {
                         task.await;
@@ -337,7 +397,12 @@ impl MessageUnit {
                         task.await;
                     }
                 };
-                tokio::join!(schedule, approvals);
+                let remote_create = async move {
+                    if let Some(task) = remote_create_task {
+                        task.await;
+                    }
+                };
+                tokio::join!(demux, schedule, approvals, remote_create);
             })
         } else {
             None

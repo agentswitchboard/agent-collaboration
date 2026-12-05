@@ -26,6 +26,8 @@ mod joined_keep_warm_stack;
 #[cfg(debug_assertions)]
 mod joined_provider_registration;
 #[cfg(debug_assertions)]
+mod joined_remote_create_stack;
+#[cfg(debug_assertions)]
 mod joined_schedule_stack;
 #[cfg(debug_assertions)]
 mod joined_wake_stack;

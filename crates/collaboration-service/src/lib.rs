@@ -23,6 +23,16 @@ pub use codex_session_inventory::CodexSessionInventory;
 mod native_claude_catalogue;
 mod provider_session_inventory;
 pub use provider_session_inventory::ProviderSessionInventory;
+mod session_mcp_token_custody;
+mod session_mcp_tokens;
+pub use session_mcp_token_custody::{
+    GenerationLeaseRevoker, GenerationTokenCustody, PendingCreateTokenCustody,
+    PreparedMcpCredential,
+};
+pub use session_mcp_tokens::{
+    BoundSessionMcpToken, PendingMcpTokenGuard, PendingMcpTokenHandle, PendingSessionMcpToken,
+    SessionMcpTokenLease, SessionMcpTokenRegistry,
+};
 #[cfg(test)]
 mod native_control_failure_tests;
 

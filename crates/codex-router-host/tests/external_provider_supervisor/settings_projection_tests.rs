@@ -60,6 +60,8 @@ async fn provider_create_projects_effective_partial_and_invalid_settings() -> Te
                     created_by: (creator.clone()).into(),
                     approver: (creator.clone()).into(),
                     requested_policy: policy(),
+
+                    target_machine_id: None,
                 })
                 .await,
         )?;
@@ -286,6 +288,8 @@ async fn create_failure_causes_preserve_the_partial_settlement_and_both_invalid_
                     created_by: creator.clone().into(),
                     approver: creator.into(),
                     requested_policy: policy(),
+
+                    target_machine_id: None,
                 })
                 .await,
         )?;

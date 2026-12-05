@@ -51,7 +51,7 @@ async fn composed_acp_connection_admits_provider_without_codex_generation() {
     .expect("provider fixture");
     std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700))
         .expect("provider executable");
-    let runtime = CollaborationRuntime::start_with_external_providers(
+    let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
             owner_human_id: Some(
                 message_board::HumanId::try_from("acp-owner".to_owned()).expect("owner"),
@@ -183,7 +183,7 @@ async fn app_server_socket_creates_and_prompts_with_the_owner_identity() {
     std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o700))
         .expect("provider executable");
     let owner = message_board::HumanId::try_from("tui-owner".to_owned()).expect("owner HumanId");
-    let runtime = CollaborationRuntime::start_with_external_providers(
+    let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
             owner_human_id: Some(owner),
             directory: root.path().to_owned(),

@@ -72,6 +72,8 @@ async fn check_reconcile_started_during_reservation(read_point: ReconcileReadPoi
         requested_policy: ProviderRequestedPolicy {
             access: RouterAccess::WriteRestricted,
         },
+
+        target_machine_id: None,
     });
     tokio::pin!(create);
     tokio::select! {

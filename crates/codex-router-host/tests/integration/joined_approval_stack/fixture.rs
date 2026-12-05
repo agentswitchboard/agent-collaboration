@@ -365,6 +365,8 @@ impl JoinedApprovalStack {
             },
             created_by: actor.clone(),
             approver: actor.clone(),
+
+            target_machine_id: None,
         };
         let admitted = self
             .registrar

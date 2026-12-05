@@ -207,6 +207,7 @@ async fn a_fresh_mcp_initialize_reports_an_atomically_replaced_router_as_stale()
         router_executable_check: std::sync::Arc::new(SharedRouterExecutableCheck(
             std::sync::Arc::clone(&observer),
         )),
+        mcp_token_authenticator: None,
         concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
         shutdown: shutdown.clone(),
     };

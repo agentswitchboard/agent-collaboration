@@ -113,7 +113,8 @@ async fn an_empty_bound_opening_on_a_stopped_writer_offers_only_stop_owner() {
                 setup: OpenSetup {
                     cwd: std::path::PathBuf::from("/"),
                     work_roots: Default::default(),
-                    scratch_folder: None
+                    scratch_folder: None,
+                    mcp_session_auth: None,
                 },
                 requested: Default::default(),
             },
@@ -160,6 +161,7 @@ async fn a_lost_receipt_and_a_stopped_writer_do_not_offer_same_binding_reopen() 
                     cwd: std::path::PathBuf::from("/"),
                     work_roots: Default::default(),
                     scratch_folder: None,
+                    mcp_session_auth: None,
                 },
                 requested_mode: None,
             },
@@ -258,6 +260,7 @@ async fn the_retired_task_cannot_clean_up_a_reused_opening_stamp() {
                         cwd: std::path::PathBuf::from("/"),
                         work_roots: Default::default(),
                         scratch_folder: None,
+                        mcp_session_auth: None,
                     },
                     requested_mode: None,
                 },
@@ -345,6 +348,7 @@ fn pending_load(
                     cwd: "/".into(),
                     work_roots: Default::default(),
                     scratch_folder: None,
+                    mcp_session_auth: None,
                 },
                 requested_mode: None,
             },

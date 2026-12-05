@@ -130,9 +130,9 @@ pub enum CliError {
     #[cfg(unix)]
     #[error("enrollment commands require async CLI dispatch")]
     EnrollmentRequiresAsyncDispatch,
-    /// The stdio MCP bridge was started without its one argument.
+    /// The stdio MCP bridge was started without its required arguments.
     #[error(
-        "usage: codex-router mcp-stdio-bridge [--re2-schema-patterns] --url <http://127.0.0.1:PORT/mcp/ENDPOINT>"
+        "usage: codex-router mcp-stdio-bridge [--re2-schema-patterns] --url <http://127.0.0.1:PORT/mcp/ENDPOINT> [--bearer-token-file <PATH>]"
     )]
     McpStdioBridgeUsage,
     /// The stdio MCP bridge runs only as the process, on its own stdin and stdout.

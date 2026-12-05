@@ -214,15 +214,39 @@ impl CentralObject {
         } else {
             (TypedCallCarrier::Session, authority.clone(), None)
         };
-        let dispatched = match runtime
-            .dispatch_typed_central_call(&current_authority, request, carrier, || {
-                is_current_socket(&self.state, socket, current_authority.machine_id())
-            })
-            .await
-        {
-            Ok(TypedCentralCallDispatch::Reply(dispatched)) => dispatched,
-            Ok(TypedCentralCallDispatch::RetiredCarrier) => return Ok(()),
-            Err(_) => return self.close_machine_link(socket, 1011, Some("central unavailable")),
+        let dispatched = if matches!(request, Some(CentralCall::CreateSession(_))) {
+            let Some(tag) = socket_tag(&self.state, socket) else {
+                return Ok(());
+            };
+            let stopped = self.pending_mac_calls.socket_ended(tag);
+            if !socket_open(socket) {
+                return Ok(());
+            }
+            let call =
+                runtime.dispatch_typed_central_call(&current_authority, request, carrier, || {
+                    is_current_socket(&self.state, socket, current_authority.machine_id())
+                });
+            match select(stopped, pin!(call)).await {
+                Either::Left(_) => return Ok(()),
+                Either::Right((Ok(TypedCentralCallDispatch::Reply(dispatched)), _)) => dispatched,
+                Either::Right((Ok(TypedCentralCallDispatch::RetiredCarrier), _)) => return Ok(()),
+                Either::Right((Err(_), _)) => {
+                    return self.close_machine_link(socket, 1011, Some("central unavailable"));
+                }
+            }
+        } else {
+            match runtime
+                .dispatch_typed_central_call(&current_authority, request, carrier, || {
+                    is_current_socket(&self.state, socket, current_authority.machine_id())
+                })
+                .await
+            {
+                Ok(TypedCentralCallDispatch::Reply(dispatched)) => dispatched,
+                Ok(TypedCentralCallDispatch::RetiredCarrier) => return Ok(()),
+                Err(_) => {
+                    return self.close_machine_link(socket, 1011, Some("central unavailable"));
+                }
+            }
         };
         if let Some(run) = dispatched.registered_run {
             if !socket_open(socket) {

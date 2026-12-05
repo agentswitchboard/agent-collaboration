@@ -115,6 +115,7 @@ pub(crate) fn restore_setup(
             cwd,
             work_roots: SessionWorkRoots::default(),
             scratch_folder: None,
+            mcp_session_auth: None,
         };
     };
     let auto = requested_mode == AUTO_PERMISSION_MODE;
@@ -142,6 +143,7 @@ pub(crate) fn restore_setup(
         cwd,
         scratch_folder,
         work_roots,
+        mcp_session_auth: None,
     }
 }
 

@@ -1,6 +1,11 @@
 //! Shared collaboration vocabulary and capability ports; no runtime resource ownership.
 mod machine_identity;
 pub use machine_identity::MachineIdentity;
+mod mcp_session_auth;
+pub use mcp_session_auth::{
+    AuthenticatedSessionCreator, McpAuthenticatedCaller, McpTokenAuthOutcome,
+    SessionMcpTokenAuthenticator,
+};
 mod native_delivery_result;
 mod provider_conversation_backend;
 mod settings_authority;
@@ -49,6 +54,5 @@ pub use session_model_catalog::{
     SessionModelCatalog, SessionModelCatalogError,
 };
 pub use session_token_at_creation::{
-    SessionTokenAtCreation, SessionTokenIssuance, SessionTokenIssuanceFuture,
-    SessionTokenNotIssued, V0SessionTokenIssuer,
+    SessionTokenAtCreation, SessionTokenIssuance, SessionTokenIssuanceFuture, SessionTokenNotIssued,
 };

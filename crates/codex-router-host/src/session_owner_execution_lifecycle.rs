@@ -1,15 +1,18 @@
 //! Open and activate a session through its owner binding.
 
-use super::{OwnerRun, SessionOwnerExecution};
+use super::{ActiveTurnApproval, ApprovalLeaseMoment, OwnerRun, SessionOwnerExecution};
 use crate::session_owner_lifecycle_reports::LifecycleObservationScope;
+#[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
+use crate::session_owner_work_observation::WorkObservationSink;
 use acp_client_runtime::session_owner_task::{OwnerCompletionPort, OwnerTaskError};
 use provider_session_machines::{
     ProviderSettingsCatalog,
     harness_lifecycle::{
         AUTO_PERMISSION_MODE, AcceptedRunSettings, ActivationRefusal, ActivationSetup,
-        CreateAttempt, HarnessSessionId, LifecycleRefusal, LifecycleReply, OpenAttempt,
-        OpenRequest, OpeningFact, OpeningFailure, RestoreSettingRefusal, RestoredOpening,
-        RunRetirement, SessionCreatedSetupFact, SettingAttempt, owner_event_for_restore_setting,
+        ApprovalLeaseRefusalReason, CreateAttempt, ExactTurn, HarnessSessionId, LifecycleRefusal,
+        LifecycleReply, McpSessionAuth, OpenAttempt, OpenRequest, OpeningFact, OpeningFailure,
+        RestoreSettingRefusal, RestoredOpening, RunRetirement, SessionCreatedSetupFact,
+        SettingAttempt, TransportRun, owner_event_for_restore_setting,
         owner_event_for_unsent_restore_setting,
     },
     session_lifecycle_machine::{LoadAttempt, RestoreVia},
@@ -23,6 +26,45 @@ use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 impl SessionOwnerExecution {
+    pub(crate) fn target(&self) -> &collaboration_protocol::SessionRef {
+        &self.target
+    }
+
+    pub(crate) fn adopt_active_lease(
+        &mut self,
+        generation: u64,
+        lease: collaboration_service::SessionMcpTokenLease,
+    ) {
+        self.mcp_token_custody.adopt_active_lease(generation, lease);
+    }
+
+    pub(crate) fn with_mcp_tokens(
+        mut self,
+        mcp_tokens: Option<Arc<collaboration_service::SessionMcpTokenRegistry>>,
+    ) -> Self {
+        self.mcp_token_custody =
+            collaboration_service::GenerationTokenCustody::new(mcp_tokens, self.target.clone());
+        self
+    }
+
+    #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
+    pub(crate) fn with_work_observer(
+        mut self,
+        observer: Option<Arc<dyn WorkObservationSink>>,
+    ) -> Self {
+        self.work_observer = observer;
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn with_preparation_fixture(
+        mut self,
+        fixture: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
+    ) -> Self {
+        self.preparation_fixture = fixture;
+        self
+    }
+
     pub(super) fn restore(
         &mut self,
         owner: OwnerAddress,
@@ -38,15 +80,37 @@ impl SessionOwnerExecution {
                 },
             )));
         };
-        let completion = completions
-            .reserve(owner)?
-            .map_if(move |fact| restore_reply(run, via, fact));
         let cwd = self
             .storage
             .explicit_working_directory(run.attempt)
             .unwrap_or_else(|| PathBuf::from(String::from(saved.working_directory.clone())));
-        let setup =
+        let mut setup =
             crate::provider_session_setup::restore_setup(&self.work_roots, cwd, &saved.resume);
+        let lease_revoker = match self
+            .mcp_token_custody
+            .mint_for_restore(run.generation.number())
+        {
+            Ok(Some((credential, revoker))) => {
+                setup.mcp_session_auth = Some(McpSessionAuth::new(
+                    credential.bearer_token.as_str(),
+                    credential.stdio_token_file,
+                ));
+                Some(revoker)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(%error, "failed to mint per-session Hop 1 MCP token for restore");
+                return Ok(Some(restore_failed(
+                    run,
+                    RestoreFailure::LocalPrerequisite {
+                        stage: PreparationStage::HostSetup,
+                    },
+                )));
+            }
+        };
+        let completion = completions
+            .reserve(owner)?
+            .map_if(move |fact| restore_reply(run, via, fact, lease_revoker));
         let requested_mode = saved.resume.requested_mode;
         let router_auto_requested = requested_mode.as_deref() == Some(AUTO_PERMISSION_MODE);
         let cancel = CancellationToken::new();
@@ -70,6 +134,8 @@ impl SessionOwnerExecution {
             )
             .is_err()
         {
+            self.mcp_token_custody
+                .revoke_generation(run.generation.number());
             return Ok(Some(restore_failed(run, RestoreFailure::NotEnqueued)));
         }
         self.routes.insert(
@@ -230,6 +296,49 @@ impl SessionOwnerExecution {
         }
         Ok(Some(OwnerEvent::Prepare(preparation)))
     }
+
+    pub(super) fn install_approval_for(
+        &self,
+        owner: OwnerAddress,
+        input: &provider_session_machines::session_owner::OwnerInput,
+        moment: ApprovalLeaseMoment,
+    ) -> Result<Option<ActiveTurnApproval>, ApprovalLeaseRefusalReason> {
+        let Some(context) = self.calls.take_approval(&input.input) else {
+            return Ok(None);
+        };
+        let approver = context.approver.clone();
+        let turn = ExactTurn {
+            run: TransportRun {
+                incarnation: owner.incarnation,
+                generation: input.generation,
+            },
+            turn: input.turn,
+        };
+        let lease = match moment {
+            ApprovalLeaseMoment::BeforeOffer => self
+                .binding
+                .install_approval_lease_before_offer(turn, context)
+                .map_err(|refusal| refusal.0),
+            ApprovalLeaseMoment::ObservedTurn => self
+                .binding
+                .install_approval_lease_for_observed_turn(turn, context)
+                .map_err(|refusal| refusal.0),
+        }?;
+        Ok(Some(ActiveTurnApproval {
+            turn: input.turn,
+            approver,
+            _lease: lease,
+        }))
+    }
+}
+
+impl Drop for SessionOwnerExecution {
+    fn drop(&mut self) {
+        self.storage.stop_dispatch_waits();
+        for route in self.routes.values() {
+            route.cancel.cancel();
+        }
+    }
 }
 
 pub(super) fn lifecycle_settings(
@@ -245,6 +354,7 @@ fn restore_reply(
     expected: RunAttempt<LoadAttempt>,
     via: RestoreVia,
     fact: OpeningFact,
+    lease_revoker: Option<collaboration_service::GenerationLeaseRevoker>,
 ) -> Option<OwnerEvent> {
     match fact {
         OpeningFact::Restored { run, opening } if expected == run => {
@@ -256,7 +366,12 @@ fn restore_reply(
                     },
                 ) => (readback, Some(replay)),
                 (RestoreVia::Resume, RestoredOpening::Resumed { readback, .. }) => (readback, None),
-                _ => return None,
+                _ => {
+                    if let Some(revoker) = lease_revoker {
+                        revoker.revoke();
+                    }
+                    return None;
+                }
             };
             Some(OwnerEvent::Wire(SessionWireResult::Restore {
                 run,
@@ -273,23 +388,30 @@ fn restore_reply(
                 ),
             }))
         }
-        OpeningFact::RestoreFailed { run, failure } if expected == run => Some(restore_failed(
-            run,
-            match failure {
-                OpeningFailure::Lost { reported } => RestoreFailure::Lost { reported },
-                OpeningFailure::Refused(failure) => RestoreFailure::Refused(failure),
-                OpeningFailure::ProviderError(failure) => RestoreFailure::ProviderError(failure),
-                OpeningFailure::NoAnswer => RestoreFailure::NoAnswer,
-                OpeningFailure::Closed => RestoreFailure::Closed,
-                OpeningFailure::ReplayNotKnown => RestoreFailure::LocalPrerequisite {
-                    stage: PreparationStage::Route,
+        OpeningFact::RestoreFailed { run, failure } if expected == run => {
+            if let Some(revoker) = lease_revoker {
+                revoker.revoke();
+            }
+            Some(restore_failed(
+                run,
+                match failure {
+                    OpeningFailure::Lost { reported } => RestoreFailure::Lost { reported },
+                    OpeningFailure::Refused(failure) => RestoreFailure::Refused(failure),
+                    OpeningFailure::ProviderError(failure) => {
+                        RestoreFailure::ProviderError(failure)
+                    }
+                    OpeningFailure::NoAnswer => RestoreFailure::NoAnswer,
+                    OpeningFailure::Closed => RestoreFailure::Closed,
+                    OpeningFailure::ReplayNotKnown => RestoreFailure::LocalPrerequisite {
+                        stage: PreparationStage::Route,
+                    },
+                    OpeningFailure::Disconnected => RestoreFailure::Disconnected,
+                    OpeningFailure::OutcomeUnknown | OpeningFailure::Unavailable { .. } => {
+                        RestoreFailure::OutcomeUnknown
+                    }
                 },
-                OpeningFailure::Disconnected => RestoreFailure::Disconnected,
-                OpeningFailure::OutcomeUnknown | OpeningFailure::Unavailable { .. } => {
-                    RestoreFailure::OutcomeUnknown
-                }
-            },
-        )),
+            ))
+        }
         _ => None,
     }
 }

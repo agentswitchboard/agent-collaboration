@@ -193,6 +193,14 @@ impl CollaborationClient {
         Self::connect_with_clock(directory, name, "1", clock).await
     }
 
+    /// Attaches a Hop 1 session bearer token to a fixture client's API calls.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_fixture_bearer_token(mut self, bearer_token: String) -> Self {
+        self.connection.set_bearer_token(bearer_token);
+        self
+    }
+
     pub(crate) async fn connect_with_clock(
         directory: &Path,
         name: &str,

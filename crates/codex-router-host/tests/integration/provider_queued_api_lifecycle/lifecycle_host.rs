@@ -157,7 +157,8 @@ impl LifecycleHost {
             CollaborationRuntime::runtime_test_start_with_provider_clock(inputs, providers, clock)
                 .await
         } else {
-            CollaborationRuntime::start_with_external_providers(inputs, providers).await
+            CollaborationRuntime::start_isolated_fixture_without_central_auth(inputs, providers)
+                .await
         }
         .unwrap_or_else(|error| panic!("collaboration runtime: {error}"));
         let client = CollaborationClient::connect(root.path(), "queued-api-lifecycle", "1")
@@ -214,6 +215,8 @@ impl LifecycleHost {
                 requested_policy: ProviderRequestedPolicy {
                     access: RouterAccess::WriteRestricted,
                 },
+
+                target_machine_id: None,
             },
         )
         .await

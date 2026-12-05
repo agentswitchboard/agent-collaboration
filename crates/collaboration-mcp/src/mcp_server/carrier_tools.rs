@@ -28,17 +28,57 @@ impl CollaborationMcpServer {
         let operation_id = request.create.operation_id.clone();
         let endpoint = request.create.endpoint.clone();
         let timeout_seconds = request.timeout_seconds.map_or(300, u32::from);
-        if let Err(error) = ConversationClient::validate_create_input(
-            &request.create,
-            Duration::from_secs(u64::from(timeout_seconds)),
-        ) {
+        let timeout = Duration::from_secs(u64::from(timeout_seconds));
+        let is_remote = request.target_machine_id.is_some();
+        if !is_remote && endpoint.service_id != *self.application.service_id() {
+            return conversation_create_tool_result(
+                Err(ConversationClientError::InvalidInput(
+                    "cross-Mac session creation requires an explicit targetMachineId",
+                )),
+                operation_id,
+            );
+        }
+        if is_remote {
+            if timeout.is_zero() || !request.create.working_directory.is_absolute() {
+                return conversation_create_tool_result(
+                    Err(ConversationClientError::InvalidInput(
+                        "create requires a positive timeout and absolute working directory",
+                    )),
+                    operation_id,
+                );
+            }
+        } else if let Err(error) =
+            ConversationClient::validate_create_input(&request.create, timeout)
+        {
             return conversation_create_tool_result(Err(error), operation_id);
         }
+        let authenticated = super::caller_auth::authenticated_caller(&context);
+        let creator = match super::caller_auth::resolve_authenticated_create_caller(
+            &authenticated,
+            &request.create.created_by,
+            operation_id.clone(),
+        ) {
+            Ok(creator) => creator,
+            Err(refused) => return *refused,
+        };
+        if is_remote {
+            return self
+                .conversation_create_remote(request, creator, context)
+                .await;
+        }
+        if self.mcp_token_authenticator.is_some()
+            && creator.is_none()
+            && is_managed_provider_endpoint(&endpoint)
+        {
+            return unproven_managed_create_error(operation_id);
+        }
+        let access =
+            self.create_carrier_access(creator.map(|creator| (creator, request.workspace_id)));
         let connected = tokio::select! {
             _ = context.ct.cancelled() => {
                 return conversation_call_cancelled(OperationEffect::None, Some(&operation_id));
             }
-            connected = ConversationClient::connect(&self.carrier_access, &endpoint) => connected,
+            connected = ConversationClient::connect(&access, &endpoint) => connected,
         };
         let result = match connected {
             Ok(client) => {
@@ -191,15 +231,28 @@ impl CollaborationMcpServer {
     ) -> CallToolResult {
         request.input.create.default_approver();
         let operation_id = request.input.create.operation_id.clone();
+        let authenticated = super::caller_auth::authenticated_caller(&context);
+        let creator = match super::caller_auth::resolve_authenticated_create_caller(
+            &authenticated,
+            &request.input.create.created_by,
+            operation_id.clone(),
+        ) {
+            Ok(creator) => creator,
+            Err(refused) => return *refused,
+        };
+        if self.mcp_token_authenticator.is_some()
+            && creator.is_none()
+            && is_managed_provider_endpoint(&request.input.create.endpoint)
+        {
+            return unproven_managed_create_error(operation_id);
+        }
+        let access =
+            self.create_carrier_access(creator.map(|creator| (creator, request.workspace_id)));
         let timeout =
             Duration::from_secs(u64::from(request.timeout_seconds.map_or(300, u32::from)));
-        let result = ConversationClient::create_and_prompt(
-            &self.carrier_access,
-            request.input,
-            timeout,
-            context.ct,
-        )
-        .await;
+        let result =
+            ConversationClient::create_and_prompt(&access, request.input, timeout, context.ct)
+                .await;
         conversation_tool_result(result, Some(operation_id))
     }
 
@@ -274,6 +327,178 @@ where
         let _unsent_after_the_bound = router_clock::timeout_at(clock, deadline, delivery).await;
     }
     result
+}
+
+impl CollaborationMcpServer {
+    async fn conversation_create_remote(
+        &self,
+        request: ConversationCreateToolRequest,
+        creator: Option<collaboration_contracts::AuthenticatedSessionCreator>,
+        context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
+    ) -> CallToolResult {
+        use collaboration_client::ConversationActor;
+        use collaboration_protocol::{
+            ConversationCreateRequest, ProviderIdentity, ProviderRequestedPolicy,
+            ProviderRequestedSettings, ProviderWorkingDirectory,
+        };
+        use collaboration_service::collaboration_rejection::CollaborationRejection as _;
+
+        let operation_id = request.create.operation_id.clone();
+        let Some(creator) = creator else {
+            return super::structured_tool_error(serde_json::json!({
+                "kind": "authenticationRequired",
+                "stage": "validation",
+                "effect": "none",
+                "message": "cross-Mac conversation creation requires an authenticated Hop 1 MCP session",
+                "operationId": operation_id,
+            }));
+        };
+        if request.create.fork.is_some() || request.create.root_message_id.is_some() {
+            return conversation_create_tool_result(
+                Err(ConversationClientError::InvalidInput(
+                    "fork and rootMessageId are not supported for remote provider session creation",
+                )),
+                operation_id,
+            );
+        }
+        let working_directory = match request
+            .create
+            .working_directory
+            .to_str()
+            .map(str::to_owned)
+            .and_then(|path| ProviderWorkingDirectory::try_from(path).ok())
+        {
+            Some(path) => path,
+            None => {
+                return conversation_create_tool_result(
+                    Err(ConversationClientError::InvalidInput(
+                        "working directory must be an absolute UTF-8 path",
+                    )),
+                    operation_id,
+                );
+            }
+        };
+        let work_roots = match request
+            .create
+            .work_roots
+            .iter()
+            .map(|root| {
+                root.to_str()
+                    .map(str::to_owned)
+                    .and_then(|path| ProviderWorkingDirectory::try_from(path).ok())
+                    .ok_or(ConversationClientError::InvalidInput(
+                        "a work root must be an absolute UTF-8 path",
+                    ))
+            })
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(roots) => roots,
+            Err(error) => return conversation_create_tool_result(Err(error), operation_id),
+        };
+        let to_provider_identity = |actor: &ConversationActor| match actor {
+            ConversationActor::Session(session) => Ok(ProviderIdentity::Session(session.clone())),
+            ConversationActor::Typed(identity) => ProviderIdentity::from_board_identity(identity)
+                .map_err(ConversationClientError::InvalidInput),
+        };
+        let created_by = match to_provider_identity(&request.create.created_by) {
+            Ok(identity) => identity,
+            Err(error) => return conversation_create_tool_result(Err(error), operation_id),
+        };
+        let approver = match to_provider_identity(
+            request
+                .create
+                .approver
+                .as_ref()
+                .unwrap_or(&request.create.created_by),
+        ) {
+            Ok(identity) => identity,
+            Err(error) => return conversation_create_tool_result(Err(error), operation_id),
+        };
+        let settings = if request.create.mode.is_some()
+            || request.create.model.is_some()
+            || request.create.effort.is_some()
+            || request.create.fast.is_some()
+        {
+            Some(ProviderRequestedSettings {
+                mode: request.create.mode,
+                model: request.create.model,
+                effort: request.create.effort,
+                fast: request.create.fast,
+            })
+        } else {
+            None
+        };
+        let provider_request = ConversationCreateRequest {
+            operation_id: operation_id.clone(),
+            endpoint: request.create.endpoint,
+            generation: request.create.generation,
+            working_directory,
+            created_by,
+            approver,
+            requested_policy: ProviderRequestedPolicy {
+                access: request.create.access,
+            },
+            settings,
+            work_roots,
+            target_machine_id: request.target_machine_id,
+        };
+        let timeout =
+            Duration::from_secs(u64::from(request.timeout_seconds.map_or(300, u32::from)));
+        let result = tokio::select! {
+            _ = context.ct.cancelled() => {
+                return conversation_call_cancelled(OperationEffect::Unknown, Some(&operation_id));
+            }
+            result = self.application.conversations().conversation_create_remote_from_authenticated_session(
+                provider_request,
+                creator,
+                request.workspace_id,
+                timeout,
+            ) => result,
+        };
+        match result {
+            Ok(outcome) => conversation_create_tool_result(Ok(outcome), operation_id),
+            Err(error) => {
+                let published = error.published_rejection();
+                if let Some(data) = published.data.clone()
+                    && let Ok(operation_failure) = serde_json::from_value::<
+                        collaboration_protocol::ConversationOperationFailure,
+                    >(data)
+                {
+                    conversation_create_tool_result(
+                        Err(ConversationClientError::OperationFailure(Box::new(
+                            operation_failure,
+                        ))),
+                        operation_id,
+                    )
+                } else {
+                    failure(
+                        collaboration_client::ClientError::Rejected {
+                            code: published.code,
+                            data: published.data,
+                        },
+                        OperationEffect::Unknown,
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn is_managed_provider_endpoint(endpoint: &collaboration_protocol::EndpointRef) -> bool {
+    let endpoint_id = String::from(endpoint.endpoint_id.clone());
+    collaboration_protocol::ProviderKind::from_canonical_endpoint_id(&endpoint_id).is_some()
+}
+
+fn unproven_managed_create_error(
+    operation_id: collaboration_protocol::OperationId,
+) -> CallToolResult {
+    super::structured_tool_error(serde_json::json!({
+        "kind": "authenticationRequired",
+        "stage": "validation",
+        "effect": "none",
+        "message": "managed provider conversation creation requires Hop 1 MCP session authentication",
+        "operationId": operation_id,
+    }))
 }
 
 async fn notify_observed_event(

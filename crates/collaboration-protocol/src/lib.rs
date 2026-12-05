@@ -132,6 +132,7 @@ pub use backend_generation::{CodexGeneration, GenerationNumber};
 pub use endpoint_identity::{
     EndpointId, EndpointRef, IdentityError, SessionId, SessionRef, UuidIdentity,
 };
+pub use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 mod message_frame_limit;
 pub use message_frame_limit::MAX_CONTROL_FRAME_BYTES;
 mod router_executable_relation;

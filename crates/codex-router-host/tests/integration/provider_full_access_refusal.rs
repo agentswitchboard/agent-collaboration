@@ -66,6 +66,8 @@ async fn a_start_in_bypass_permissions_is_refused_and_nothing_starts() {
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
+
+            target_machine_id: None,
         },
     )
     .await;
@@ -120,21 +122,24 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
     )
     .expect("declare test-owned global Claude executable");
 
-    let runtime = Box::pin(CollaborationRuntime::start_with_external_providers(
-        CollaborationRuntimeInputs {
-            directory: root.path().to_owned(),
-            codex_home: root.path().to_owned(),
-            backend_socket: root.path().join("backend.sock"),
-            mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-            native_schema: None,
-            peer_registry_directory: None,
-            remote_control_server_name: None,
-            owner_human_id: Some(
-                message_board::HumanId::try_from("d76-owner".to_owned()).expect("owner human id"),
-            ),
-        },
-        vec![ExternalProviderStartup::Launch(binding)],
-    ))
+    let runtime = Box::pin(
+        CollaborationRuntime::start_isolated_fixture_without_central_auth(
+            CollaborationRuntimeInputs {
+                directory: root.path().to_owned(),
+                codex_home: root.path().to_owned(),
+                backend_socket: root.path().join("backend.sock"),
+                mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                native_schema: None,
+                peer_registry_directory: None,
+                remote_control_server_name: None,
+                owner_human_id: Some(
+                    message_board::HumanId::try_from("d76-owner".to_owned())
+                        .expect("owner human id"),
+                ),
+            },
+            vec![ExternalProviderStartup::Launch(binding)],
+        ),
+    )
     .await
     .expect("collaboration runtime");
     let client = CollaborationClient::connect(root.path(), "d76-authority", "1")
@@ -184,6 +189,8 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
+
+            target_machine_id: None,
         },
     )
     .await
@@ -402,6 +409,8 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
+
+            target_machine_id: None,
         },
     )
     .await

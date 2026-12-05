@@ -14,6 +14,7 @@ use central_link_protocol::{
         WorkspaceBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
         WorkspaceCollaborationRpc, WorkspaceCreateDescription, WorkspaceCreateName,
     },
+    session_create_rpc::{CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateSessionRpc},
 };
 use hegel::generators as gs;
 use state_machine_core::{
@@ -167,6 +168,12 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
         PersonCall::WorkspaceBot(_) => WorkspaceBotRpc::reply(Envelope {
             target,
             body: Box::new(WorkspaceBotResult::Conflict {}),
+        }),
+        PersonCall::CreateSession(_) => CreateSessionRpc::reply(Envelope {
+            target,
+            body: CreateRemoteSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::MachineOffline {},
+            },
         }),
     };
     Event::Reply {

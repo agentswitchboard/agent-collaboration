@@ -20,6 +20,8 @@ mod shutdown_drain_tests;
 
 #[path = "restore_recovery/recovered_admission_test.rs"]
 mod recovered_admission_tests;
+#[path = "restore_recovery/recovered_create_wake_test.rs"]
+mod recovered_create_wake_tests;
 
 #[path = "restore_recovery/writer_admission_test.rs"]
 mod writer_admission_tests;

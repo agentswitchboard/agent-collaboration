@@ -97,6 +97,7 @@ impl ServedCollaborationApi {
             router_executable_check: Arc::new(crate::FixedRouterExecutableRelation(
                 RouterExecutableRelation::Match,
             )),
+            mcp_token_authenticator: None,
             concurrent_requests: options
                 .concurrent_requests
                 .unwrap_or(DEFAULT_CONCURRENT_REQUESTS),

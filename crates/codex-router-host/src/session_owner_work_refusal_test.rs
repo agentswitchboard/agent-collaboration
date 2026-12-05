@@ -1,6 +1,7 @@
 use super::*;
 use acp_client_runtime::acp_transport::{AcpTransport, TransportRefusal};
 use provider_session_machines::{
+    harness_lifecycle::TransportRun,
     session_owner::{AuthorizationTarget, OwnerIncarnation, TakeBackRefusal},
     session_turn_machine::TurnId,
 };

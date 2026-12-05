@@ -48,6 +48,13 @@ fn register_requests_cover_both_kinds_modes_creators_and_workspace_choices() {
             "initial",
             ("session/nothing", "ordinary", true, "initial"),
         ),
+        (
+            json!({"kind":"centralGrant","grant":SECRET}),
+            json!({"kind":"delegate","parent":SESSION}),
+            json!(WORKSPACE),
+            "initial",
+            ("centralGrant", "delegate", true, "initial"),
+        ),
     ] {
         let request: RegisterFleetSession =
             assert_case(register(creator, session_kind, workspace, mode));
@@ -65,6 +72,11 @@ fn register_requests_cover_both_kinds_modes_creators_and_workspace_choices() {
                     }
                     PresentedSessionSecret::Nothing {} => "session/nothing",
                 }
+            }
+            SessionCreator::CentralGrant { grant } => {
+                assert_eq!(grant.expose_secret(), SECRET);
+                assert!(!format!("{grant:?}").contains(SECRET));
+                "centralGrant"
             }
         };
         let kind = match request.session_kind {

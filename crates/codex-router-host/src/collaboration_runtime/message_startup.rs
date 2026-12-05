@@ -136,6 +136,7 @@ pub(super) async fn start_message_services(
         let wake_proof = proof_provider.clone();
         let machine_label = inventories.machine_label;
         events = events
+            .with_remote_create_executor(supervisor.remote_create_executor())
             .with_managed_notice(move |machine| {
                 Arc::new(crate::ManagedAcpNoticeAdapter::new(
                     notice_supervisor.clone(),

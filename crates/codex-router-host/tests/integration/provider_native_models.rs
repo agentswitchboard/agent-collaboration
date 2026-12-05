@@ -89,7 +89,7 @@ async fn start_model_fixture_on_clock(
         CollaborationRuntime::runtime_test_start_with_provider_clock(inputs, providers, clock)
             .await?
     } else {
-        CollaborationRuntime::start_with_external_providers(inputs, providers).await?
+        CollaborationRuntime::start_isolated_fixture_without_central_auth(inputs, providers).await?
     };
     Ok(runtime)
 }

@@ -339,6 +339,8 @@ impl CacheWarmHost {
                 requested_policy: ProviderRequestedPolicy {
                     access: RouterAccess::WriteRestricted,
                 },
+
+                target_machine_id: None,
             },
         )
         .await

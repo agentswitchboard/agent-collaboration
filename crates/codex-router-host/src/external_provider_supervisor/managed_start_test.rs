@@ -122,6 +122,8 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
             ..Default::default()
         }),
         work_roots: Vec::new(),
+
+        target_machine_id: None,
     };
     let selected = SESSION_WORKSPACE.parse().unwrap();
     let admitted = host

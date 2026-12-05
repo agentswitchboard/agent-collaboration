@@ -232,6 +232,8 @@ impl SessionCommandPort for HostSessionCommandPort {
                     // These doors carry no fast, so the default (off) applies.
                     fast: None,
                 }),
+
+                target_machine_id: None,
             };
             self.supervisor
                 .create(request)

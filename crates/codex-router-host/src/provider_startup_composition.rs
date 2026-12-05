@@ -70,6 +70,7 @@ pub(crate) async fn compose_provider_startup(
     mcp_servers: &[acp_client_runtime::McpHttpServer],
     scratch_root: Option<std::path::PathBuf>,
     hook_directory: Option<std::path::PathBuf>,
+    mcp_tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
     clock: Arc<dyn router_clock::RuntimeClock>,
 ) -> io::Result<ProviderStartupComposition> {
     let hub = store.as_ref().map(|store| {
@@ -311,7 +312,7 @@ pub(crate) async fn compose_provider_startup(
     }
     let supervisor = match store {
         Some(store) if !endpoints.is_empty() => Some(Arc::new(
-            ExternalProviderSupervisor::new_with_session_tokens(
+            ExternalProviderSupervisor::new_with_mcp_tokens(
                 bindings,
                 store,
                 hub.clone(),
@@ -319,7 +320,7 @@ pub(crate) async fn compose_provider_startup(
                     crate::provider_session_scratch::provider_scratch_preparer(root, clock.clone())
                 }),
                 clock,
-                Arc::new(collaboration_contracts::V0SessionTokenIssuer),
+                mcp_tokens,
             )
             .map_err(io::Error::other)?,
         )),

@@ -1,6 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 #[cfg(test)]
+mod central_create_grant_fencing;
+#[cfg(test)]
 mod enrollment_endings;
 #[cfg(test)]
 mod fixtures;

@@ -1,24 +1,23 @@
 //! Command-line entry points for codex-router.
 
 use std::ffi::OsString;
-use std::io::IsTerminal;
 use std::io::Write;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use codex_native_integration::DEFAULT_ROUTER_PORT;
 use codex_router_auth::live_quota::DEFAULT_CHATGPT_BACKEND_BASE_URL;
 use codex_router_core::local_auth::LocalRouterTokenRecord;
-use codex_router_proxy::server::LoopbackBindAddress;
-use codex_router_proxy::server::LoopbackRouterRuntime;
-use codex_router_proxy::server::LoopbackRouterRuntimeConfig;
+use codex_router_proxy::server::{
+    LoopbackBindAddress, LoopbackRouterRuntime, LoopbackRouterRuntimeConfig,
+};
 use codex_router_proxy::session_account_affinity_cache::DEFAULT_SESSION_PIN_IDLE_TTL;
 #[cfg(debug_assertions)]
 use codex_router_proxy::upstream::ClaudeUpstreamEndpoint;
 use codex_router_proxy::upstream::UpstreamEndpoint;
-use codex_router_secret_store::file_backend::FileSecretStore;
-use codex_router_secret_store::runtime_credential_store::RuntimeCredentialStore;
+use codex_router_secret_store::{
+    file_backend::FileSecretStore, runtime_credential_store::RuntimeCredentialStore,
+};
 
 pub mod account;
 #[cfg(unix)]
@@ -48,14 +47,9 @@ pub mod token;
 use account::AccountCommand;
 use host_command::HostCommand;
 use live::LiveCommand;
-use profile::CodexRouterProfile;
-use profile::CodexRouterProfileWriter;
-use quota::QuotaCommand;
-use quota::QuotaCommandError;
-use token::LocalRouterTokenService;
-use token::Shell;
-use token::TokenCommandError;
-use token::export_token_assignment;
+use profile::{CodexRouterProfile, CodexRouterProfileWriter};
+use quota::{QuotaCommand, QuotaCommandError};
+use token::{LocalRouterTokenService, Shell, TokenCommandError, export_token_assignment};
 
 mod profile_preview;
 mod token_reload_watcher;
@@ -70,6 +64,41 @@ use websocket_reporting::{
 
 mod cli_command_errors;
 pub use cli_command_errors::CliError;
+mod cli_context;
+pub use cli_context::CliContext;
+#[cfg(test)]
+use cli_context::validate_debug_app_server_socket;
+pub(crate) use cli_context::{DEFAULT_ROUTER_ROOT_DIR, HELP_TEXT, app_server_socket_or_default};
+
+pub(crate) fn router_root_or_default(router_root: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    router_root.map_or_else(default_router_root, Ok)
+}
+
+pub(crate) fn router_secret_root_or_default(
+    router_root: Option<PathBuf>,
+) -> Result<PathBuf, CliError> {
+    router_root.map_or_else(|| Ok(default_router_root()?.join("secrets")), Ok)
+}
+
+pub(crate) fn default_router_root() -> Result<PathBuf, CliError> {
+    cli_context::default_router_root_option().ok_or(CliError::HomeDirectoryUnavailable)
+}
+
+#[cfg(test)]
+fn default_router_root_from_environment(
+    home: Option<OsString>,
+    debug_router_root: Option<OsString>,
+    use_home_default: Option<OsString>,
+    use_debug_defaults: bool,
+) -> Result<PathBuf, CliError> {
+    cli_context::default_router_root_from_environment_option(
+        home,
+        debug_router_root,
+        use_home_default,
+        use_debug_defaults,
+    )
+    .ok_or(CliError::HomeDirectoryUnavailable)
+}
 mod cli_argument_parsing;
 pub(crate) use cli_argument_parsing::ArgumentParser;
 use cli_argument_parsing::{CliCommand, ProfileCommand, TokenCommand};
@@ -77,13 +106,6 @@ use cli_argument_parsing::{CliCommand, ProfileCommand, TokenCommand};
 const DEFAULT_MAX_SNAPSHOT_AGE_SECONDS: u64 = 300;
 const DEFAULT_SESSION_PIN_IDLE_TTL_SECONDS: u64 = DEFAULT_SESSION_PIN_IDLE_TTL.as_secs();
 const LOCAL_TOKEN_ENV_VAR: &str = "CODEX_ROUTER_TOKEN";
-const DEFAULT_ROUTER_ROOT_DIR: &str = ".codex-router";
-#[cfg(all(debug_assertions, not(test)))]
-const DEBUG_ROUTER_ROOT_ENV: &str = "CODEX_ROUTER_DEBUG_ROUTER_ROOT";
-const DEBUG_APP_SERVER_SOCKET_ENV: &str = "CODEX_ROUTER_DEBUG_APP_SERVER_SOCKET";
-#[cfg(all(debug_assertions, not(test)))]
-const USE_HOME_DEFAULT_ENV: &str = "CODEX_ROUTER_USE_HOME_DEFAULT";
-const DEFAULT_DEBUG_ROUTER_ROOT_DIR: &str = ".codex-router-debug";
 
 /// Runs the process CLI.
 pub fn run() -> i32 {
@@ -110,10 +132,15 @@ pub async fn run_async() -> i32 {
     if let Ok(CliCommand::McpStdioBridge {
         url,
         re2_schema_patterns,
+        bearer_token_file,
     }) = &parsed_command
     {
-        return mcp_stdio_bridge_command::run_mcp_stdio_bridge_process(url, *re2_schema_patterns)
-            .await;
+        return mcp_stdio_bridge_command::run_mcp_stdio_bridge_process(
+            url,
+            *re2_schema_patterns,
+            bearer_token_file.as_deref(),
+        )
+        .await;
     }
     let uses_async_dispatch = matches!(&parsed_command, Ok(CliCommand::Quota(_)))
         || matches!(&parsed_command, Ok(CliCommand::Host(_)))
@@ -151,34 +178,23 @@ pub async fn run_async() -> i32 {
     .await
     {
         #[cfg(unix)]
-        if let CliError::Central(central_command::CentralCommandError::ApprovalOutcome(status)) =
-            error
-        {
-            return status.code();
-        }
-        #[cfg(unix)]
-        if let CliError::Central(central_command::CentralCommandError::WorkspaceOutcome(status)) =
-            error
-        {
-            return status.code();
-        }
-        #[cfg(unix)]
-        if let CliError::Central(central_command::CentralCommandError::MachineAllowanceOutcome(
-            status,
-        )) = error
-        {
-            return status.code();
-        }
-        #[cfg(unix)]
-        if let CliError::Central(central_command::CentralCommandError::CollaborationOutcome(
-            status,
-        )) = error
-        {
-            return status.code();
-        }
-        #[cfg(unix)]
-        if let CliError::Central(central_command::CentralCommandError::BotOutcome(status)) = error {
-            return status.code();
+        match error {
+            CliError::Central(central_command::CentralCommandError::ApprovalOutcome(s)) => {
+                return s.code();
+            }
+            CliError::Central(central_command::CentralCommandError::WorkspaceOutcome(s)) => {
+                return s.code();
+            }
+            CliError::Central(central_command::CentralCommandError::MachineAllowanceOutcome(s)) => {
+                return s.code();
+            }
+            CliError::Central(central_command::CentralCommandError::CollaborationOutcome(s)) => {
+                return s.code();
+            }
+            CliError::Central(central_command::CentralCommandError::BotOutcome(s)) => {
+                return s.code();
+            }
+            _ => {}
         }
         let _ = writeln!(stderr, "{error}");
         return 2;
@@ -440,173 +456,8 @@ fn configure_serve_claude_edge_runtime(
 }
 
 #[cfg(test)]
-mod session_pin_idle_ttl_tests {
-    use super::*;
-    use std::ffi::OsString;
-
-    fn isolate_command(
-        mut command: cli_argument_parsing::ServeCommand,
-    ) -> (tempfile::TempDir, cli_argument_parsing::ServeCommand) {
-        let root = tempfile::tempdir().expect("root");
-        command.state_db = codex_router_state::provider_proxy_database_path(root.path());
-        command.secret_root = root.path().join("secrets");
-        (root, command)
-    }
-
-    #[test]
-    fn serve_flag_reaches_runtime_configuration() {
-        let command = match CliCommand::parse([
-            OsString::from("serve"),
-            OsString::from("--session-pin-idle-ttl-seconds"),
-            OsString::from("1800"),
-        ]) {
-            Ok(CliCommand::Serve(command)) => command,
-            Ok(_) => panic!("serve arguments should parse as a serve command"),
-            Err(error) => panic!("serve arguments should parse: {error}"),
-        };
-        let (_root, command) = isolate_command(command);
-        let runtime_config = base_serve_runtime_config(&command)
-            .unwrap_or_else(|error| panic!("serve runtime config should build: {error}"));
-        let expected_config = LoopbackRouterRuntimeConfig::new_tokenless(
-            LoopbackBindAddress::new(&command.listen_host, 19741)
-                .expect("serve bind address should be valid"),
-            UpstreamEndpoint::new(command.upstream_base_url.clone())
-                .expect("serve upstream endpoint should be valid"),
-            command.state_db,
-            command.secret_root,
-        )
-        .with_session_pin_idle_ttl(Duration::from_secs(1_800))
-        .with_claude_five_hour_reserve_percent(command.claude_five_hour_reserve_percent);
-
-        assert_eq!(runtime_config, expected_config);
-    }
-
-    #[test]
-    fn serve_quota_refresh_interval_reaches_runtime_configuration() {
-        let command = match CliCommand::parse([
-            OsString::from("serve"),
-            OsString::from("--quota-refresh-interval-seconds"),
-            OsString::from("400"),
-        ]) {
-            Ok(CliCommand::Serve(command)) => command,
-            Ok(_) => panic!("serve arguments should parse as a serve command"),
-            Err(error) => panic!("serve arguments should parse: {error}"),
-        };
-        let (_root, command) = isolate_command(command);
-        let base_config = base_serve_runtime_config(&command)
-            .unwrap_or_else(|error| panic!("serve runtime config should build: {error}"));
-        let local_token = LocalRouterTokenRecord::new(
-            codex_router_core::redaction::SecretString::new("serve-test-token"),
-            codex_router_core::ids::TokenGeneration::new(1),
-        );
-        let (runtime_config, quota_refresh_interval) =
-            configure_serve_claude_edge_runtime(base_config, &command, local_token.clone());
-        assert_eq!(quota_refresh_interval, Duration::from_secs(400));
-        let expected_config = LoopbackRouterRuntimeConfig::new_tokenless(
-            LoopbackBindAddress::new(&command.listen_host, 19741)
-                .expect("serve bind address should be valid"),
-            UpstreamEndpoint::new(command.upstream_base_url.clone())
-                .expect("serve upstream endpoint should be valid"),
-            command.state_db,
-            command.secret_root,
-        )
-        .with_session_pin_idle_ttl(Duration::from_secs(command.session_pin_idle_ttl_seconds))
-        .with_claude_edge_local_token(local_token, quota_refresh_interval)
-        .with_claude_five_hour_reserve_percent(command.claude_five_hour_reserve_percent);
-
-        assert_eq!(runtime_config, expected_config);
-    }
-
-    #[test]
-    fn claude_five_hour_reserve_percent_reaches_route_profile_configuration() {
-        let command = match CliCommand::parse([
-            OsString::from("serve"),
-            OsString::from("--claude-five-hour-reserve-percent"),
-            OsString::from("90"),
-        ]) {
-            Ok(CliCommand::Serve(command)) => command,
-            Ok(_) => panic!("serve arguments should parse as a serve command"),
-            Err(error) => panic!("serve arguments should parse: {error}"),
-        };
-        let (_root, command) = isolate_command(command);
-
-        let runtime_config = base_serve_runtime_config(&command)
-            .unwrap_or_else(|error| panic!("serve runtime config should build: {error}"));
-        let expected_config = LoopbackRouterRuntimeConfig::new_tokenless(
-            LoopbackBindAddress::new(&command.listen_host, 19741)
-                .expect("serve bind address should be valid"),
-            UpstreamEndpoint::new(command.upstream_base_url.clone())
-                .expect("serve upstream endpoint should be valid"),
-            command.state_db,
-            command.secret_root,
-        )
-        .with_session_pin_idle_ttl(Duration::from_secs(command.session_pin_idle_ttl_seconds))
-        .with_claude_five_hour_reserve_percent(command.claude_five_hour_reserve_percent);
-
-        assert_eq!(runtime_config, expected_config);
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn isolated_debug_claude_override_reaches_runtime_without_changing_codex_upstream() {
-        let command = match CliCommand::parse([
-            OsString::from("serve"),
-            OsString::from("--upstream-base-url"),
-            OsString::from("https://codex.example/v1"),
-            OsString::from("--require-debug-isolation"),
-            OsString::from("--debug-claude-upstream-base-url"),
-            OsString::from("http://127.0.0.1:19888"),
-        ]) {
-            Ok(CliCommand::Serve(command)) => command,
-            Ok(_) => panic!("serve arguments should parse as a serve command"),
-            Err(error) => panic!("serve arguments should parse: {error}"),
-        };
-        let (_root, command) = isolate_command(command);
-        let runtime_config = base_serve_runtime_config(&command)
-            .unwrap_or_else(|error| panic!("debug serve runtime config should build: {error}"));
-        let expected_config = LoopbackRouterRuntimeConfig::new_tokenless(
-            LoopbackBindAddress::new(&command.listen_host, 18787)
-                .expect("serve bind address should be valid"),
-            UpstreamEndpoint::new("https://codex.example/v1")
-                .expect("Codex upstream should remain independently configured"),
-            command.state_db,
-            command.secret_root,
-        )
-        .with_session_pin_idle_ttl(Duration::from_secs(command.session_pin_idle_ttl_seconds))
-        .with_claude_five_hour_reserve_percent(command.claude_five_hour_reserve_percent)
-        .with_debug_claude_upstream_endpoint(
-            ClaudeUpstreamEndpoint::isolated_debug_override("http://127.0.0.1:19888", true)
-                .expect("debug endpoint should be isolated and valid"),
-        );
-
-        assert_eq!(runtime_config, expected_config);
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    fn invalid_debug_claude_url_is_reported_without_echoing_the_value() {
-        let supplied_url = "http://user:token@127.0.0.1:19888?secret=value";
-        let command = match CliCommand::parse([
-            OsString::from("serve"),
-            OsString::from("--require-debug-isolation"),
-            OsString::from("--debug-claude-upstream-base-url"),
-            OsString::from(supplied_url),
-        ]) {
-            Ok(CliCommand::Serve(command)) => command,
-            Ok(_) => panic!("serve arguments should parse as a serve command"),
-            Err(error) => panic!("serve arguments should parse: {error}"),
-        };
-        let (_root, command) = isolate_command(command);
-        let error = base_serve_runtime_config(&command)
-            .expect_err("query string must not be accepted in a debug Claude base URL");
-        let message = error.to_string();
-
-        assert!(message.contains("--debug-claude-upstream-base-url"));
-        assert!(message.contains("CODEX_ROUTER_DEBUG_CLAUDE_UPSTREAM_BASE_URL"));
-        assert!(message.contains("absolute HTTP(S) base URL"));
-        assert!(!message.contains(supplied_url));
-    }
-}
+#[path = "session_pin_idle_ttl_tests.rs"]
+mod session_pin_idle_ttl_tests;
 
 /// Executes CLI args with process-independent IO.
 pub fn run_with_io<I, W, E>(
@@ -730,210 +581,11 @@ where
     Ok(())
 }
 
-pub(crate) fn router_root_or_default(router_root: Option<PathBuf>) -> Result<PathBuf, CliError> {
-    match router_root {
-        Some(router_root) => Ok(router_root),
-        None => default_router_root(),
-    }
-}
-
-pub(crate) fn router_secret_root_or_default(
-    router_root: Option<PathBuf>,
-) -> Result<PathBuf, CliError> {
-    match router_root {
-        Some(router_root) => Ok(router_root),
-        None => Ok(default_router_root()?.join("secrets")),
-    }
-}
-
-fn default_router_root() -> Result<PathBuf, CliError> {
-    let home = std::env::var_os("HOME");
-
-    #[cfg(all(debug_assertions, not(test)))]
-    {
-        default_router_root_from_environment(
-            home,
-            std::env::var_os(DEBUG_ROUTER_ROOT_ENV),
-            std::env::var_os(USE_HOME_DEFAULT_ENV),
-            true,
-        )
-    }
-
-    #[cfg(not(all(debug_assertions, not(test))))]
-    {
-        default_router_root_from_environment(home, None, None, false)
-    }
-}
-
-fn default_router_root_from_environment(
-    home: Option<OsString>,
-    debug_router_root: Option<OsString>,
-    use_home_default: Option<OsString>,
-    use_debug_defaults: bool,
-) -> Result<PathBuf, CliError> {
-    let should_use_debug_defaults = use_debug_defaults && use_home_default.is_none();
-    if should_use_debug_defaults
-        && let Some(debug_root) = debug_router_root
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    {
-        return Ok(debug_root);
-    }
-
-    let home = home
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .ok_or(CliError::HomeDirectoryUnavailable)?;
-    if should_use_debug_defaults {
-        return Ok(debug_default_router_root_for_home(&home));
-    }
-
-    Ok(home.join(DEFAULT_ROUTER_ROOT_DIR))
-}
-
-fn debug_default_router_root_for_home(home: &Path) -> PathBuf {
-    home.join(DEFAULT_DEBUG_ROUTER_ROOT_DIR)
-}
-
-pub(crate) fn app_server_socket_or_default(
-    context: &CliContext,
-    paths: &codex_native_integration::CodexPaths,
-    isolated_debug: bool,
-) -> Result<PathBuf, &'static str> {
-    codex_native_integration::select_app_server_endpoint(
-        codex_native_integration::AppServerEndpointSelection {
-            paths,
-            debug_defaults: isolated_debug,
-            requested_socket: context.env_var(DEBUG_APP_SERVER_SOCKET_ENV),
-        },
-    )
-}
-
-#[cfg(test)]
-fn validate_debug_app_server_socket(debug_socket: PathBuf) -> Result<PathBuf, &'static str> {
-    if !debug_socket.is_absolute() {
-        return Err("CODEX_ROUTER_DEBUG_APP_SERVER_SOCKET must be an absolute path");
-    }
-    let Some(parent) = debug_socket.parent() else {
-        return Err("CODEX_ROUTER_DEBUG_APP_SERVER_SOCKET must have a dedicated parent directory");
-    };
-    if parent == Path::new("/") || parent == std::env::temp_dir() {
-        return Err("CODEX_ROUTER_DEBUG_APP_SERVER_SOCKET must be inside a dedicated directory");
-    }
-
-    Ok(debug_socket)
-}
-
 /// Returns this crate's package name.
 #[must_use]
 pub const fn package_name() -> &'static str {
     "codex-router-cli"
 }
-
-/// Process-independent CLI environment.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CliContext {
-    env: Vec<(String, String)>,
-    current_dir: PathBuf,
-}
-
-impl CliContext {
-    /// Creates a context from explicit environment pairs.
-    #[must_use]
-    pub fn new(env: Vec<(String, String)>) -> Self {
-        Self {
-            env,
-            current_dir: current_dir_or_dot(),
-        }
-    }
-
-    /// Creates a context from the current process environment.
-    #[must_use]
-    pub fn from_process() -> Self {
-        Self {
-            env: std::env::vars().collect(),
-            current_dir: current_dir_or_dot(),
-        }
-    }
-
-    /// Sets the current directory for process-independent tests.
-    #[must_use]
-    pub fn with_current_dir(mut self, current_dir: PathBuf) -> Self {
-        self.current_dir = current_dir;
-        self
-    }
-
-    pub(crate) fn env_var(&self, name: &str) -> Option<&str> {
-        self.env
-            .iter()
-            .find(|(env_name, _)| env_name == name)
-            .map(|(_, env_value)| env_value.as_str())
-            .filter(|env_value| !env_value.is_empty())
-    }
-
-    fn stdout_is_terminal(&self) -> bool {
-        if self.env_var("CODEX_ROUTER_FORCE_TTY").is_some() {
-            return true;
-        }
-        if self.env_var("CODEX_ROUTER_FORCE_NON_TTY").is_some() {
-            return false;
-        }
-        std::io::stdout().is_terminal()
-    }
-
-    fn stdin_is_terminal(&self) -> bool {
-        if self.env_var("CODEX_ROUTER_FORCE_TTY").is_some() {
-            return true;
-        }
-        if self.env_var("CODEX_ROUTER_FORCE_NON_TTY").is_some() {
-            return false;
-        }
-        std::io::stdin().is_terminal()
-    }
-
-    fn stdout_terminal_width(&self) -> Option<usize> {
-        self.env_var("CODEX_ROUTER_FORCE_TTY_WIDTH")
-            .or_else(|| self.env_var("COLUMNS"))
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|width| *width > 0)
-    }
-}
-
-fn current_dir_or_dot() -> PathBuf {
-    std::env::current_dir().unwrap_or_else(|_error| PathBuf::from("."))
-}
-
-const HELP_TEXT: &str = "\
-codex-router
-
-commands:
-  serve                         Run the local Codex account router
-  account disable --account <name>  Stop routing to an account
-  account enable --account <name>   Resume routing to an account
-  account login --provider <openai|claude> --label <name>  Add a provider OAuth account
-  account list                  Show configured router accounts
-  account set-weekly-floor      Set or disable an account weekly quota floor
-  quota                         Show quota, refresh state, and next account
-  quota refresh                 Refresh quota data now
-  host                           Run the foreground shared Codex host
-  host status                    Show shared host status
-  host restart                   Replace the whole Host with this installed CLI
-  host stop                      Stop the Host and every agent session it manages
-  host app-server restart        Restart managed Codex without updating it
-  host app-server update         Update managed Codex and activate it if changed
-  host router restart            Restart the router when host-owned
-  central serve --config FILE   Run a self-hosted central
-  central login [--target FILE]   Sign in to Central as a person
-  central workspaces [--target FILE]   List an organization’s workspaces through Sign-in
-  central workspace create [--target FILE] --name <NAME> [--description <DESC>] [--json]  Create an organization workspace
-  central approvals             List, read or answer Central approvals
-  enroll --organization <uuid> --sign-in <https-origin>  Enroll this Mac
-  enrollment status             Show this Mac's stored enrollment
-  doctor                        Diagnose local router setup
-  profile print                 Print the Codex profile snippet
-
-Collaboration: run agent-collaboration --help.
-";
 
 #[cfg(test)]
 #[path = "cli_contract_tests.rs"]

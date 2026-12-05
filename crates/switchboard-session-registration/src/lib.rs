@@ -38,18 +38,26 @@ pub struct InvalidDefaultSessionWorkspace;
 mod approval_session_record;
 #[path = "provider_registration_calls.rs"]
 mod calls;
+pub mod create_admission_policy;
 #[path = "provider_live_save_resolution.rs"]
 mod live_save_resolution;
 mod local_approval_records;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;
 mod registration_state;
+mod remote_create_registration;
+mod remote_create_submit;
 mod wake_session_proof;
 
 pub use approval_session_record::ApprovalSessionRecord;
 use local_approval_records::LocalApprovalRecordCache;
 pub use registration_state::RegistrationFailure;
 use registration_state::{RegistrationAttempt, StartupReadCustody};
+pub use remote_create_registration::{
+    LookupRemoteCreateRuntime, RemoteCreateRefusal, RemoteCreateRuntimeTarget,
+    RunAdmittedRemoteCreate, remote_create_execution_failed, remote_create_executor,
+    remote_create_full_access_forbidden,
+};
 pub use wake_session_proof::WakeSessionProof;
 
 #[derive(Clone)]
@@ -131,6 +139,11 @@ pub enum ProviderStartAuthority<OperatorWorkspace = OperatorWorkspaceSelection> 
         workspace: Option<WorkspaceId>,
         delegate: bool,
     },
+    CentralGrant {
+        grant: fleet_identity_protocol::SessionCreateGrant,
+        workspace: WorkspaceId,
+        parent: Option<CentralSessionId>,
+    },
 }
 
 pub enum OperatorWorkspaceSelection {
@@ -203,49 +216,6 @@ impl ProviderSessionRegistration {
         self.calls.registered_link()
     }
 
-    #[cfg_attr(
-        not(any(test, feature = "test-support")),
-        expect(
-            dead_code,
-            reason = "Approvals A5 owns the future public proof intake."
-        )
-    )]
-    fn admit_exact_start(
-        &self,
-        request: ConversationCreateRequest,
-        authority: ProviderStartAuthority,
-    ) -> Result<AdmittedProviderStart, RegistrationFailure> {
-        let link = self
-            .registered_link()
-            .map_err(|_| RegistrationFailure::LinkChanged)?;
-        let authority = match authority {
-            ProviderStartAuthority::Operator { workspace } => {
-                let workspace = match workspace {
-                    OperatorWorkspaceSelection::Named(workspace) => workspace,
-                    OperatorWorkspaceSelection::RouterDefault => self
-                        .default_workspace
-                        .clone()?
-                        .ok_or(RegistrationFailure::RouterDefaultWorkspaceMissing)?,
-                };
-                ProviderStartAuthority::Operator { workspace }
-            }
-            ProviderStartAuthority::Session {
-                creator,
-                workspace,
-                delegate,
-            } => ProviderStartAuthority::Session {
-                creator,
-                workspace,
-                delegate,
-            },
-        };
-        Ok(AdmittedProviderStart {
-            request,
-            authority,
-            link,
-        })
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn admit_fixture_start(
         &self,
@@ -298,15 +268,23 @@ impl ProviderSessionRegistration {
         };
         let launch = ProviderRegistrationLaunch {
             agent_program,
-            session_kind,
-            creator: match &creator {
-                SessionCreator::RouterOperator {} => ProviderRegistrationCreator::RouterOperator,
-                SessionCreator::Session { session_id, .. } => {
+            creator: match (&creator, &session_kind) {
+                (SessionCreator::RouterOperator {}, _)
+                | (SessionCreator::CentralGrant { .. }, StoredSessionKind::Ordinary {}) => {
+                    ProviderRegistrationCreator::RouterOperator
+                }
+                (SessionCreator::Session { session_id, .. }, _) => {
                     ProviderRegistrationCreator::Session {
                         central_session_id: session_id.clone(),
                     }
                 }
+                (SessionCreator::CentralGrant { .. }, StoredSessionKind::Delegate { parent }) => {
+                    ProviderRegistrationCreator::Session {
+                        central_session_id: parent.clone(),
+                    }
+                }
             },
+            session_kind,
         };
         Ok((
             request,
@@ -338,6 +316,21 @@ impl ProviderSessionRegistration {
                 workspace,
                 delegate,
             } => (creator, workspace, delegate),
+            ProviderStartAuthority::CentralGrant {
+                grant,
+                workspace,
+                parent,
+            } => {
+                let session_kind = match parent {
+                    Some(parent) => StoredSessionKind::Delegate { parent },
+                    None => StoredSessionKind::Ordinary {},
+                };
+                return Ok(WorkStartFacts {
+                    workspace,
+                    creator: SessionCreator::CentralGrant { grant },
+                    session_kind,
+                });
+            }
         };
         let state = self
             .store

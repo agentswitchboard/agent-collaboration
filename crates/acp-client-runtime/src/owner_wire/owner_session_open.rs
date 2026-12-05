@@ -156,13 +156,25 @@ impl OwnerOpenedSession {
 pub(crate) struct OwnerOpenConfiguration {
     pub(crate) behavior: Arc<dyn ProviderBehavior>,
     pub(crate) capabilities: ProviderCapabilityReport,
-    pub(crate) mcp_servers: Vec<McpServer>,
+    pub(crate) mcp_servers: crate::mcp_http_server::RouterMcpServers,
+    pub(crate) supports_mcp_http: bool,
+    pub(crate) mcp_tool_schema_patterns: crate::McpToolSchemaPatterns,
     pub(crate) reasoning: ModelReasoningMetadata,
     pub(crate) auth_status: Arc<tokio::sync::RwLock<session_event_model::ProviderAuthStatus>>,
     #[cfg(any(test, feature = "test-observation"))]
     pub(crate) observed_tool_calls: crate::owner_session_stream::TestToolCallRecords,
     #[cfg(feature = "test-observation")]
     pub(crate) reply_test_wire: Option<Arc<crate::owner_wire::OwnerAcpWire>>,
+}
+
+impl OwnerOpenConfiguration {
+    fn mcp_servers_for_session(
+        &self,
+        auth: Option<&switchboard_harness_contracts::McpSessionAuth>,
+    ) -> Vec<McpServer> {
+        self.mcp_servers
+            .for_session(self.supports_mcp_http, self.mcp_tool_schema_patterns, auth)
+    }
 }
 
 pub(crate) enum OpenRequest {
@@ -215,8 +227,9 @@ impl OpenFrame {
                     config.behavior.as_ref(),
                     config.capabilities.supports_additional_directories,
                 );
+                let mcp_servers = config.mcp_servers_for_session(setup.mcp_session_auth.as_ref());
                 let mut request = NewSessionRequest::new(&setup.cwd)
-                    .mcp_servers(config.mcp_servers.clone())
+                    .mcp_servers(mcp_servers)
                     .additional_directories(folders.additional_directories);
                 request.meta = folders.meta;
                 let builder = connection.build_session_from(request).block_task();
@@ -301,7 +314,7 @@ impl OpenFrame {
                     config.capabilities.supports_additional_directories,
                 );
                 let connection = connection.clone();
-                let servers = config.mcp_servers.clone();
+                let servers = config.mcp_servers_for_session(setup.mcp_session_auth.as_ref());
                 let config = config.clone();
                 let reply_signals = signals.clone();
                 let start = async move {

@@ -418,6 +418,7 @@ fn take_open(
                         cwd: fixture._root.path().to_owned(),
                         work_roots: Default::default(),
                         scratch_folder: None,
+                        mcp_session_auth: None,
                     },
                 },
             )

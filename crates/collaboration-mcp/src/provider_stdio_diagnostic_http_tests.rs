@@ -125,7 +125,7 @@ async fn exercise_public_stdio(message_kind: &str, interaction_kind: &str) {
         ),
         ("CLAUDE_CODE_EXECUTABLE".to_owned(), String::new()),
     ];
-    let runtime = CollaborationRuntime::start_with_external_providers(
+    let runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
             directory: root.path().join("service"),
             codex_home: root.path().join("unused-codex-home"),

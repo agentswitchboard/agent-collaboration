@@ -25,8 +25,13 @@ pub use fleet_machine_login::link_transitions::{
 };
 mod machine_connection_admission;
 mod machine_login_plans;
+mod remote_create_transport;
 mod typed_link_application;
 mod typed_link_dispatch;
+pub use remote_create_transport::{
+    NoRemoteCreateMacTransport, REMOTE_CREATE_CALL_TIMEOUT, RemoteCreateExecuteFuture,
+    RemoteCreateLookupFuture, RemoteCreateMacTransport, RemoteCreateTransportError,
+};
 pub use typed_link_application::{
     AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
     CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog, OwnerReattachAuthority,

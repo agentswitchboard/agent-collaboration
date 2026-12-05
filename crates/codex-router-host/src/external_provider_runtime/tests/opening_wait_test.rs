@@ -41,6 +41,7 @@ async fn acp_duplicate_configure_waits_while_a_missing_hold_can_reopen() {
         cwd: fixture._root.path().to_owned(),
         work_roots: Default::default(),
         scratch_folder: None,
+        mcp_session_auth: None,
     };
     let (reply, opening) = oneshot::channel();
     binding

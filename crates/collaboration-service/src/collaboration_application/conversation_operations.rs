@@ -1,9 +1,6 @@
 //! Provider conversations: Host-owned operations on external provider sessions, plus the
 //! inspection and recovery of recorded Codex ACP operations.
-use crate::collaboration_rejection::{
-    CollaborationRejection, CollaborationRejectionReason, PublishedRejection,
-};
-use collaboration_contracts::{ProviderConversationBackend, SettingsTransportAuthority};
+use collaboration_contracts::ProviderConversationBackend;
 use collaboration_protocol::{
     CodexGeneration, ConversationAdmissionState, ConversationBindingIdentity,
     ConversationCancelRequest, ConversationCloseRequest, ConversationCreateRequest,
@@ -14,12 +11,12 @@ use collaboration_protocol::{
     ConversationOperationWaitRequest, ConversationOperationWaitResult,
     ConversationOutputUnavailableReason, ConversationPromptRequest, ConversationResumeRequest,
     EndpointAvailability, EndpointRef, NonEmptyText, OperationId, ProviderIdentity,
-    ProviderInspectFailure, ProviderInspectFailureKind, ProviderOperationEffect,
-    ProviderOperationKind, ProviderOperationStage, ProviderReconciliationState,
-    ProviderSessionInspectRequest, ProviderSessionInspectResult, ProviderSettingsAcceptRequest,
-    ProviderSettingsFailure, ProviderSettingsFailureKind, ProviderSettingsResult,
-    ProviderSettingsSetRequest, SessionRef,
+    ProviderOperationEffect, ProviderOperationKind, ProviderOperationStage,
+    ProviderReconciliationState, ProviderSettingsFailure, ProviderSettingsFailureKind, SessionRef,
 };
+
+#[path = "conversation_operations_rejections.rs"]
+mod rejections;
 
 /// Conversation operations over the Host's provider backend and Codex operation records.
 pub struct ConversationOperations {
@@ -136,72 +133,6 @@ impl ConversationOperations {
         conversation_prompt(ConversationPromptRequest) => prompt as ConversationPrompt;
         /// Cancels the provider session's running prompt.
         conversation_cancel(ConversationCancelRequest) => cancel as ConversationCancel;
-    }
-
-    /// Changes one advertised provider setting over an unauthenticated model transport.
-    #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
-    pub async fn settings_set(
-        &self,
-        request: ProviderSettingsSetRequest,
-    ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
-        self.settings_set_with_transport(request, SettingsTransportAuthority::ModelTcp)
-            .await
-    }
-
-    /// Changes one advertised provider setting with explicit transport-level caller authority.
-    #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
-    pub async fn settings_set_with_transport(
-        &self,
-        request: ProviderSettingsSetRequest,
-        transport: SettingsTransportAuthority,
-    ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
-        let Some(backend) = self.backend() else {
-            return Err(settings_unavailable(request.target));
-        };
-        backend
-            .settings_set_with_transport(request, transport)
-            .await
-    }
-
-    /// Accepts the provider's current settings over an unauthenticated model transport.
-    #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
-    pub async fn settings_accept(
-        &self,
-        request: ProviderSettingsAcceptRequest,
-    ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
-        self.settings_accept_with_transport(request, SettingsTransportAuthority::ModelTcp)
-            .await
-    }
-
-    /// Accepts the provider's current settings with explicit transport-level caller authority.
-    #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
-    pub async fn settings_accept_with_transport(
-        &self,
-        request: ProviderSettingsAcceptRequest,
-        transport: SettingsTransportAuthority,
-    ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
-        let Some(backend) = self.backend() else {
-            return Err(settings_unavailable(request.target));
-        };
-        backend
-            .settings_accept_with_transport(request, transport)
-            .await
-    }
-
-    /// Reads a provider session's live state.
-    pub async fn provider_session_inspect(
-        &self,
-        request: ProviderSessionInspectRequest,
-    ) -> Result<ProviderSessionInspectResult, ProviderInspectFailure> {
-        let Some(backend) = self.backend() else {
-            return Err(ProviderInspectFailure {
-                kind: ProviderInspectFailureKind::Unavailable,
-                stage: None,
-                target: Some(request.target),
-                message: "provider Session inspection is unavailable".into(),
-            });
-        };
-        backend.inspect_session(request).await
     }
 
     /// Shows one operation, whether a recorded Codex operation or a provider operation.
@@ -538,92 +469,6 @@ pub enum ConversationFailure {
     /// The failure's own description could not be represented.
     #[error("Internal error")]
     UndescribableFailure,
-}
-
-impl CollaborationRejection for ConversationFailure {
-    fn rejection_reason(&self) -> Option<CollaborationRejectionReason> {
-        let Self::Operation(failure) = self else {
-            return None;
-        };
-        match failure.kind {
-            ConversationOperationFailureKind::Overloaded => {
-                Some(CollaborationRejectionReason::Overloaded)
-            }
-            ConversationOperationFailureKind::InvalidRequest
-            | ConversationOperationFailureKind::InvalidSetting
-            | ConversationOperationFailureKind::SettingsUnresolved
-            | ConversationOperationFailureKind::UnsupportedCapability
-            | ConversationOperationFailureKind::AuthenticationRequired
-            | ConversationOperationFailureKind::PermissionRejected
-            | ConversationOperationFailureKind::Busy
-            | ConversationOperationFailureKind::NotFound
-            | ConversationOperationFailureKind::ProviderSessionNotFound
-            | ConversationOperationFailureKind::StaleGeneration
-            | ConversationOperationFailureKind::Unavailable
-            | ConversationOperationFailureKind::ProviderRejected
-            | ConversationOperationFailureKind::ProtocolViolation
-            | ConversationOperationFailureKind::OutcomeUnknown
-            | ConversationOperationFailureKind::NoActiveTurn
-            | ConversationOperationFailureKind::CannotSteer => None,
-        }
-    }
-
-    fn published_rejection(&self) -> PublishedRejection {
-        match self {
-            Self::Operation(failure) => PublishedRejection::typed(
-                PublishedRejection::OPERATION_FAILED,
-                String::from(failure.message.clone()),
-                failure,
-            ),
-            Self::InvalidStoredOperation | Self::UndescribableFailure => {
-                PublishedRejection::bare(PublishedRejection::INTERNAL, self.to_string())
-            }
-        }
-    }
-}
-
-impl CollaborationRejection for ProviderSettingsFailure {
-    fn rejection_reason(&self) -> Option<CollaborationRejectionReason> {
-        match self.kind {
-            ProviderSettingsFailureKind::Overloaded => {
-                Some(CollaborationRejectionReason::Overloaded)
-            }
-            ProviderSettingsFailureKind::WrongActor
-            | ProviderSettingsFailureKind::NotFound
-            | ProviderSettingsFailureKind::Busy
-            | ProviderSettingsFailureKind::InvalidSetting
-            | ProviderSettingsFailureKind::ProviderRejected
-            | ProviderSettingsFailureKind::OutcomeUnknown
-            | ProviderSettingsFailureKind::Unavailable => None,
-        }
-    }
-
-    fn published_rejection(&self) -> PublishedRejection {
-        PublishedRejection::typed(
-            PublishedRejection::OPERATION_FAILED,
-            self.message.clone(),
-            self,
-        )
-    }
-}
-
-impl CollaborationRejection for ProviderInspectFailure {
-    fn rejection_reason(&self) -> Option<CollaborationRejectionReason> {
-        match self.kind {
-            ProviderInspectFailureKind::Overloaded => {
-                Some(CollaborationRejectionReason::Overloaded)
-            }
-            ProviderInspectFailureKind::NotFound | ProviderInspectFailureKind::Unavailable => None,
-        }
-    }
-
-    fn published_rejection(&self) -> PublishedRejection {
-        PublishedRejection::typed(
-            PublishedRejection::OPERATION_FAILED,
-            self.message.clone(),
-            self,
-        )
-    }
 }
 
 enum LocalFailure {

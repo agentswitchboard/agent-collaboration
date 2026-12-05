@@ -58,6 +58,7 @@ async fn acp_invalid_create_setting_is_known_unsent_and_offers_only_correction()
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),
                     scratch_folder: None,
+                    mcp_session_auth: None,
                 },
                 requested: RequestedProviderSettings {
                     mode: Some(value.into()),
@@ -412,6 +413,7 @@ async fn load_fixture_binding(
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),
                     scratch_folder: None,
+                    mcp_session_auth: None,
                 },
                 requested_mode: None,
             },

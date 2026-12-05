@@ -1,0 +1,509 @@
+//! Shared Two-Mac + real Tokio Central + real Person WS + real ACP + real Hop 1 MCP fixture
+//! for `joined_remote_create_stack.rs`.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "Joined E2E fixture fails immediately on broken setup preconditions."
+)]
+
+#[path = "peer.rs"]
+mod peer;
+pub(super) use peer::{captured_token_for, post_mcp_http};
+
+use std::{net::SocketAddr, path::Path, sync::Arc};
+
+use acp_client_runtime::{McpHttpServer, ProviderModelPicker};
+use central_link_protocol::session_create_rpc::{
+    CreateRemoteSessionReply, CreateRemoteSessionRequest,
+};
+use central_person_link_client::test_support::{
+    fixture_authority::FixturePerson, fixture_signin::ApprovalSignIn,
+};
+use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement};
+use codex_router_host::{ExternalProviderRuntime, ExternalProviderSupervisor};
+use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
+use collaboration_central_conformance::{
+    session_link_scenarios::SESSION_WORKSPACE,
+    signin_fixtures::{
+        ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION,
+        person_link::{LinkRoute, client_link_bearer},
+    },
+};
+use collaboration_central_tokio::test_support::{MachineLinkFixture, start_session_link_fixture};
+use collaboration_contracts::ProviderConversationBackend;
+use collaboration_mcp::{
+    CollaborationApiConfig, CollaborationApiListener, FixedRouterExecutableRelation,
+    collaboration_api_router, serve_collaboration_api,
+};
+use collaboration_protocol::{
+    ConversationCreateRequest, ConversationOperationSettlement, ConversationOperationWaitOutput,
+    ConversationOperationWaitRequest, EndpointRef, OperationId, ProviderIdentity,
+    ProviderRequestedPolicy, ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess,
+    RouterExecutableRelation, SessionId, SessionRef,
+};
+use collaboration_service::{ApplicationFixture, SessionMcpTokenRegistry};
+use peer::{EnrolledFixtureKey, claude_binding, endpoint_description, peer_launch};
+use router_clock::ManualClock;
+use serde_json::json;
+use switchboard_central_link::DialAddress;
+use switchboard_message_system::{
+    CloseReport,
+    test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient, RunningFixtureMac},
+};
+use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
+use switchboard_session_store::ProviderOperationStore;
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
+
+pub(super) const MAC_B_OWNER_HUMAN_ID: &str = "mac-b-real-owner";
+
+pub(super) struct MacNode {
+    pub(super) machine_id: MachineId,
+    pub(super) endpoint: EndpointRef,
+    pub(super) mac: RunningFixtureMac,
+    pub(super) supervisor: Arc<ExternalProviderSupervisor>,
+    pub(super) store: Arc<Mutex<ProviderOperationStore>>,
+    pub(super) mcp_tokens: Arc<SessionMcpTokenRegistry>,
+    pub(super) mcp_addr: SocketAddr,
+    pub(super) capture_path: std::path::PathBuf,
+    pub(super) root: tempfile::TempDir,
+    api_shutdown: CancellationToken,
+    api_task: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl MacNode {
+    async fn start(
+        central: &MachineLinkFixture,
+        clock: Arc<ManualClock>,
+        name: &str,
+        grant_req_id: &str,
+        service_uuid: &str,
+        epoch_uuid: &str,
+    ) -> Self {
+        let enrolled = EnrolledFixtureMac::enroll(
+            central.root_path(),
+            name,
+            clock.clone(),
+            central.organization_id.as_str().parse().unwrap(),
+            |machine| async move {
+                let (enrollment, token) = central
+                    .grant_machine(machine.as_str(), grant_req_id)
+                    .await
+                    .unwrap();
+                (
+                    enrollment.parse().unwrap(),
+                    switchboard_machine_enrollment::SecretValue::new(token).unwrap(),
+                )
+            },
+        )
+        .await;
+        central
+            .allow_session_workspace(enrolled.address.machine_id.as_str())
+            .await
+            .unwrap();
+
+        let machine_id = enrolled.address.machine_id.clone();
+        let custody = KeychainDataKeyCustody::with_keychain(
+            enrolled.root().join("secrets"),
+            Arc::new(EnrolledFixtureKey),
+        );
+        let root = tempfile::tempdir().unwrap();
+        let capture_path = root.path().join("acp-capture.jsonl");
+        assert_ne!(
+            service_uuid,
+            machine_id.as_str(),
+            "Host ServiceId must be distinct from Central MachineId"
+        );
+        let binding = claude_binding(service_uuid, epoch_uuid);
+        let endpoint = binding.endpoint.clone();
+        let store = Arc::new(Mutex::new(
+            ProviderOperationStore::open(&root.path().join("provider.sqlite"))
+                .await
+                .unwrap(),
+        ));
+        let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
+            store.clone(),
+            clock.clone(),
+        ));
+        let tcp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mcp_addr = tcp_listener.local_addr().unwrap();
+        let mcp_session_url = format!("http://{mcp_addr}/mcp/session");
+        let runtime = ExternalProviderRuntime::initialize_with_mcp_http(
+            peer_launch(&capture_path),
+            ProviderModelPicker::Standard,
+            vec![McpHttpServer::new("router-session", mcp_session_url)],
+            Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
+                acp_provider_adapters::ClaudeSkillSource::Annotated,
+            )),
+            clock.clone(),
+        )
+        .await
+        .unwrap();
+
+        let mcp_tokens = Arc::new(SessionMcpTokenRegistry::new());
+        let supervisor = Arc::new(
+            ExternalProviderSupervisor::new_with_mcp_tokens_for_test(
+                vec![runtime.into_binding(binding.clone())],
+                store.clone(),
+                hub,
+                clock.clone(),
+                mcp_tokens.clone(),
+            )
+            .unwrap(),
+        );
+
+        let dial = DialAddress::test_loopback(
+            &central
+                .url(central.organization_id.as_str())
+                .replacen("http://", "ws://", 1),
+        )
+        .unwrap();
+        let remote_executor = supervisor.remote_create_executor();
+        let mac = enrolled
+            .start_with_events(
+                dial,
+                clock.clone(),
+                Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
+                move |events| events.with_remote_create_executor(remote_executor),
+            )
+            .await;
+
+        let credentials = Arc::new(tokio::sync::Mutex::new(
+            switchboard_credentials_store::CredentialsStore::open_in_directory(root.path())
+                .await
+                .unwrap(),
+        ));
+        supervisor.require_central_start_authority_for_test(
+            mac.system.central_calls(),
+            custody,
+            credentials,
+            root.path(),
+        );
+
+        let application = ApplicationFixture::new(
+            &String::from(binding.endpoint.service_id.clone()),
+            &String::from(binding.generation.service_epoch.clone()),
+        )
+        .unwrap()
+        .with_clock(clock.clone())
+        .with_provider_conversation_backend(supervisor.clone())
+        .with_endpoints(vec![endpoint_description(&binding)])
+        .unwrap()
+        .build();
+        let api_shutdown = CancellationToken::new();
+        let api_config = CollaborationApiConfig {
+            application,
+            service_directory: root.path().to_path_buf(),
+            native_definitions: None,
+            router_executable_check: Arc::new(FixedRouterExecutableRelation(
+                RouterExecutableRelation::Match,
+            )),
+            mcp_token_authenticator: Some(mcp_tokens.clone()),
+            concurrent_requests: 32,
+            shutdown: api_shutdown.clone(),
+        };
+        let router = collaboration_api_router(
+            &api_config,
+            CollaborationApiListener::LoopbackTcp {
+                address: mcp_addr,
+                proxy_authority: None,
+            },
+        );
+        let api_task = tokio::spawn(serve_collaboration_api(
+            tcp_listener,
+            router,
+            api_shutdown.clone(),
+        ));
+
+        Self {
+            machine_id,
+            endpoint,
+            mac,
+            supervisor,
+            store,
+            mcp_tokens,
+            mcp_addr,
+            capture_path,
+            root,
+            api_shutdown,
+            api_task,
+        }
+    }
+
+    pub(super) async fn start_operator_session(
+        &self,
+        operation_id: &str,
+        workspace_id: WorkspaceId,
+        work_dir: &Path,
+    ) -> (SessionRef, CentralSessionId, String) {
+        let op_id = OperationId::try_from(operation_id.to_owned()).unwrap();
+        let caller = ProviderIdentity::Session(SessionRef {
+            endpoint: self.endpoint.clone(),
+            session_id: SessionId::try_from("owner-bootstrap".to_owned()).unwrap(),
+        });
+        let request = ConversationCreateRequest {
+            operation_id: op_id.clone(),
+            endpoint: self.endpoint.clone(),
+            generation: None,
+            working_directory: ProviderWorkingDirectory::try_from(
+                work_dir.to_string_lossy().into_owned(),
+            )
+            .unwrap(),
+            created_by: caller.clone(),
+            approver: caller,
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WorkspaceWrite,
+            },
+            settings: Some(ProviderRequestedSettings {
+                mode: Some("acceptEdits".to_owned()),
+                model: None,
+                effort: None,
+                fast: None,
+            }),
+            work_roots: Vec::new(),
+
+            target_machine_id: None,
+        };
+        let admitted = self
+            .supervisor
+            .admit_fixture_start_for_test(
+                request,
+                ProviderStartAuthority::Operator {
+                    workspace: OperatorWorkspaceSelection::Named(workspace_id),
+                },
+            )
+            .unwrap_or_else(|e| panic!("admit operator session: {}", e.message()));
+        self.supervisor
+            .create_admitted_for_test(admitted)
+            .await
+            .unwrap();
+        let waited = self
+            .supervisor
+            .wait(ConversationOperationWaitRequest {
+                operation_id: op_id,
+                timeout_seconds: collaboration_protocol::PositiveSeconds::try_from(15).unwrap(),
+            })
+            .await
+            .unwrap();
+        let ConversationOperationWaitOutput::Available {
+            settlement: ConversationOperationSettlement::Created { target, .. },
+        } = waited.output
+        else {
+            panic!("expected Created settlement");
+        };
+        let state = self
+            .store
+            .lock()
+            .await
+            .provider_registration_state(&target)
+            .await
+            .unwrap();
+        let Some(switchboard_session_store::ProviderRegistrationState::Registered {
+            binding, ..
+        }) = state
+        else {
+            panic!("expected registered provider session");
+        };
+        let session_str = String::from(target.session_id.clone());
+        let token = captured_token_for(&self.capture_path, &session_str);
+        (target, binding.central_session_id, token)
+    }
+
+    async fn close(self) {
+        self.api_shutdown.cancel();
+        let _ = self.api_task.await;
+        self.supervisor.shutdown().await.unwrap();
+        assert_eq!(self.mac.system.close().await, CloseReport::Closed);
+    }
+}
+
+pub(super) struct TwoMacRemoteCreateStack {
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) central: MachineLinkFixture,
+    pub(super) signin: ApprovalSignIn,
+    pub(super) mac_a: MacNode,
+    pub(super) mac_b: MacNode,
+    pub(super) workspace_a: WorkspaceId,
+}
+
+impl TwoMacRemoteCreateStack {
+    pub(super) async fn start() -> Self {
+        let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
+        let central = start_session_link_fixture(clock.clone()).await.unwrap();
+        let runtime = central
+            .host
+            .central(&central.organization_id)
+            .await
+            .unwrap();
+        for floor in [
+            json!({"kind":"organization", "organizationId":ORGANIZATION, "revision":3,
+                "state":"active", "permissionPolicyDigest":POLICY}),
+            json!({"kind":"person", "organizationId":ORGANIZATION, "personId":OWNER,
+                "subjectId":OWNER_SUBJECT, "revision":4, "state":"active"}),
+        ] {
+            runtime
+                .deliver_authorization_revision(&serde_json::from_value(floor).unwrap())
+                .await
+                .unwrap();
+        }
+        let fixture_owner = FixturePerson {
+            organization: ORGANIZATION,
+            person: OWNER,
+            subject: OWNER_SUBJECT,
+            policy: POLICY,
+            session: SESSION,
+        };
+        let signin =
+            ApprovalSignIn::start(clock.clone(), central.origin(), fixture_owner, |now, _| {
+                let mut person = Person::owner(ORGANIZATION, now).unwrap();
+                person.second_factor_at = Some(now - 30);
+                client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
+            })
+            .await;
+        let mac_a = MacNode::start(
+            &central,
+            clock.clone(),
+            "remote-create-mac-a",
+            "019f0000-0000-7000-8000-00000000ca01",
+            "019c0000-0000-7000-8000-00000000a101",
+            "019c0000-0000-7000-8000-00000000e001",
+        )
+        .await;
+        let mac_b = MacNode::start(
+            &central,
+            clock.clone(),
+            "remote-create-mac-b",
+            "019f0000-0000-7000-8000-00000000cb01",
+            "019c0000-0000-7000-8000-00000000b202",
+            "019c0000-0000-7000-8000-00000000e002",
+        )
+        .await;
+        mac_b.supervisor.set_owner_human_id_for_test(
+            message_board::HumanId::try_from(MAC_B_OWNER_HUMAN_ID.to_owned()).unwrap(),
+        );
+        Self {
+            clock,
+            central,
+            signin,
+            mac_a,
+            mac_b,
+            workspace_a: SESSION_WORKSPACE.parse().unwrap(),
+        }
+    }
+
+    pub(super) async fn owner_create(
+        &self,
+        request: CreateRemoteSessionRequest,
+    ) -> CreateRemoteSessionReply {
+        let mut client = self.signin.client();
+        client.create_remote_session(request).await.unwrap()
+    }
+
+    pub(super) fn owner_request(
+        op_id: &str,
+        target_machine_id: MachineId,
+        workspace_id: Option<WorkspaceId>,
+        work_dir: &Path,
+        mode: &str,
+        delegate: bool,
+    ) -> CreateRemoteSessionRequest {
+        CreateRemoteSessionRequest {
+            operation_id: op_id.to_owned(),
+            target_machine_id,
+            workspace_id,
+            agent_program: fleet_identity_protocol::HarnessKind::Claude,
+            working_directory: work_dir.to_string_lossy().into_owned(),
+            access: central_link_protocol::session_create_rpc::RemoteSessionAccess::WorkspaceWrite,
+            mode: mode.to_owned(),
+            model: None,
+            effort: None,
+            fast: None,
+            work_roots: Vec::new(),
+            caller_session: None,
+            delegate,
+        }
+    }
+
+    async fn exec_central_sql(&self, sql: &'static str, args: Vec<SqlValue>) {
+        let runtime = self
+            .central
+            .host
+            .central(&self.central.organization_id)
+            .await
+            .unwrap();
+        let outcome = runtime
+            .runtime()
+            .statement_host()
+            .run_batch(central_storage::StatementBatch {
+                statements: vec![GuardedStatement {
+                    statement: Statement { sql, args },
+                    expect: RowExpectation::Exactly(1),
+                }],
+                alarm: AlarmUpdate::Unchanged,
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, central_storage::BatchOutcome::Applied { .. }),
+            "expected Applied batch outcome, got {outcome:?}"
+        );
+    }
+
+    pub(super) async fn seed_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+        allow_machine: Option<&MachineId>,
+    ) {
+        let now = "2026-11-22T10:00:00.000Z";
+        self.exec_central_sql(
+            "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,?,?,?,?)",
+            vec![
+                SqlValue::Text(workspace_id.to_string()),
+                SqlValue::Text(format!("Workspace {workspace_id}")),
+                SqlValue::Text("active".to_owned()),
+                SqlValue::Text(now.to_owned()),
+                SqlValue::Text(now.to_owned()),
+            ],
+        )
+        .await;
+        if let Some(machine_id) = allow_machine {
+            self.exec_central_sql(
+                "INSERT INTO login_machine_allowances (allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) VALUES (substr(?1,25,8)||'-'||substr(?1,33,4)||'-7000-8000-'||substr(?2,25,12),?1,?2,'active','fixture','person',?3,?3)",
+                vec![
+                    SqlValue::Text(machine_id.to_string()),
+                    SqlValue::Text(workspace_id.to_string()),
+                    SqlValue::Text(now.to_owned()),
+                ],
+            )
+            .await;
+        }
+    }
+
+    pub(super) async fn seed_collaboration(&self, ws_a: &WorkspaceId, ws_b: &WorkspaceId) {
+        let (low, high) = if ws_a.as_str() < ws_b.as_str() {
+            (ws_a.as_str(), ws_b.as_str())
+        } else {
+            (ws_b.as_str(), ws_a.as_str())
+        };
+        let now = "2026-11-22T10:00:00.000Z";
+        self.exec_central_sql(
+            "INSERT INTO workspace_collaborations (collaboration_id,workspace_a_id,workspace_b_id,state,created_at,updated_at) VALUES (?,?,?,'active',?,?)",
+            vec![
+                SqlValue::Text("019f0000-0000-7000-8000-00000000cc01".to_owned()),
+                SqlValue::Text(low.to_owned()),
+                SqlValue::Text(high.to_owned()),
+                SqlValue::Text(now.to_owned()),
+                SqlValue::Text(now.to_owned()),
+            ],
+        )
+        .await;
+    }
+
+    pub(super) async fn close(self) {
+        self.mac_a.close().await;
+        self.mac_b.close().await;
+        self.signin.close().await;
+        self.central.close().await.unwrap();
+    }
+}

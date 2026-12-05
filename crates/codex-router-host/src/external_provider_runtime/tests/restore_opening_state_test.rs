@@ -42,6 +42,7 @@ fn restore_request(
             cwd: fixture._root.path().to_owned(),
             work_roots: Default::default(),
             scratch_folder: None,
+            mcp_session_auth: None,
         },
         requested_mode: None,
     }
@@ -113,6 +114,7 @@ async fn a_pending_restore_waits_and_a_held_restore_needs_its_owner_to_continue(
             cwd: fixture._root.path().to_owned(),
             work_roots: Default::default(),
             scratch_folder: None,
+            mcp_session_auth: None,
         },
         requested_mode: None,
     };

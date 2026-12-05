@@ -6,6 +6,7 @@ mod machine_revocation;
 mod organization_workspaces;
 mod owner_decision;
 mod replies;
+mod session_create;
 mod session_reattachment;
 
 use replies::{approval_reply, committed_write_reply, organization_read_reply, person_call_reply};
@@ -220,6 +221,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .handle_person_owner_decision(connection, correlation, request)
                 .await;
         }
+        if let PersonFrame::CreateSession {
+            correlation,
+            request,
+        } = request
+        {
+            return self
+                .handle_person_create_session(connection, correlation, request)
+                .await;
+        }
         #[cfg(feature = "test-support")]
         if matches!(&request, PersonFrame::Approval { .. }) {
             self.execution
@@ -234,9 +244,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         };
         Ok(match request {
             PersonFrame::Reply(frames) => PersonLinkReply::Frames(frames),
-            PersonFrame::ProtocolViolation | PersonFrame::OwnerDecision { .. } => {
-                PersonLinkReply::ProtocolViolation
-            }
+            PersonFrame::ProtocolViolation
+            | PersonFrame::OwnerDecision { .. }
+            | PersonFrame::CreateSession { .. } => PersonLinkReply::ProtocolViolation,
             PersonFrame::CreateWorkspace {
                 correlation,
                 request,

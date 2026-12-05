@@ -16,6 +16,7 @@ pub enum MacCallKind {
     DeliverEnding,
     ApprovalNotice,
     StartScheduleRun,
+    CreateSession,
 }
 
 /// A set serialized as an array. An empty set is a normal announcement.

@@ -24,6 +24,12 @@ impl From<SessionRef> for ProviderIdentity {
 }
 
 impl ProviderIdentity {
+    pub fn try_human(human_id: String) -> Result<Self, &'static str> {
+        HumanId::try_from(human_id)
+            .map(|human_id| Self::Human { human_id })
+            .map_err(|_| "invalid human identity")
+    }
+
     #[must_use]
     pub fn session(&self) -> Option<&SessionRef> {
         match self {

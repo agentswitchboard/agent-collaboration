@@ -15,10 +15,7 @@ use collaboration_protocol::{ProviderIdentity, SessionRef};
 use lifecycle::lifecycle_settings;
 use provider_session_machines::{
     SessionGeneration,
-    harness_lifecycle::{
-        ActivationSetup, ApprovalLease, ApprovalLeaseRefusalReason, ExactTurn, Held, OpenAttempt,
-        TransportRun, owner_event_for_close,
-    },
+    harness_lifecycle::{ActivationSetup, ApprovalLease, Held, OpenAttempt, owner_event_for_close},
     session_owner::{
         AuthorizedWork, CancelDrainStart, CancelDrainWait, CancelReservationRefusal,
         DispatchAuthorization, DispatchResult, OwnerAddress, OwnerEffect, OwnerEvent,
@@ -49,6 +46,7 @@ pub struct SessionOwnerExecution {
     tasks: TaskTracker,
     routes: BTreeMap<SessionGeneration, OwnerRun>,
     work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+    mcp_token_custody: collaboration_service::GenerationTokenCustody,
     #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
     work_observer: Option<Arc<dyn WorkObservationSink>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -83,6 +81,8 @@ impl SessionOwnerExecution {
         work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
     ) -> Self {
         let tasks = storage.task_tracker();
+        let mcp_token_custody =
+            collaboration_service::GenerationTokenCustody::new(None, target.clone());
         Self {
             target,
             binding,
@@ -92,30 +92,13 @@ impl SessionOwnerExecution {
             calls,
             tasks,
             work_roots,
+            mcp_token_custody,
             routes: BTreeMap::new(),
             #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
             work_observer: None,
             #[cfg(any(test, feature = "test-support"))]
             preparation_fixture: Arc::default(),
         }
-    }
-
-    #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
-    pub(crate) fn with_work_observer(
-        mut self,
-        observer: Option<Arc<dyn WorkObservationSink>>,
-    ) -> Self {
-        self.work_observer = observer;
-        self
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn with_preparation_fixture(
-        mut self,
-        fixture: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
-    ) -> Self {
-        self.preparation_fixture = fixture;
-        self
     }
 
     fn session_id(&self) -> String {
@@ -136,40 +119,6 @@ impl SessionOwnerExecution {
                 text: Some(text),
             },
         })
-    }
-
-    fn install_approval_for(
-        &self,
-        owner: OwnerAddress,
-        input: &provider_session_machines::session_owner::OwnerInput,
-        moment: ApprovalLeaseMoment,
-    ) -> Result<Option<ActiveTurnApproval>, ApprovalLeaseRefusalReason> {
-        let Some(context) = self.calls.take_approval(&input.input) else {
-            return Ok(None);
-        };
-        let approver = context.approver.clone();
-        let turn = ExactTurn {
-            run: TransportRun {
-                incarnation: owner.incarnation,
-                generation: input.generation,
-            },
-            turn: input.turn,
-        };
-        let lease = match moment {
-            ApprovalLeaseMoment::BeforeOffer => self
-                .binding
-                .install_approval_lease_before_offer(turn, context)
-                .map_err(|refusal| refusal.0),
-            ApprovalLeaseMoment::ObservedTurn => self
-                .binding
-                .install_approval_lease_for_observed_turn(turn, context)
-                .map_err(|refusal| refusal.0),
-        }?;
-        Ok(Some(ActiveTurnApproval {
-            turn: input.turn,
-            approver,
-            _lease: lease,
-        }))
     }
 
     fn authorize(
@@ -389,6 +338,8 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                 );
                 if let Err(reason) = result {
                     tracing::debug!(?run, ?reason, "session harness refused activation");
+                    self.mcp_token_custody
+                        .revoke_generation(run.generation.number());
                 }
                 Ok(Some(OwnerEvent::Prepare(RestorePreparation::Activation {
                     run,
@@ -399,6 +350,8 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                 if self.binding.opening_is_held(OpenAttempt::Restore(run)) == Held::Held {
                     RestorePreparation::RouteReady(run)
                 } else {
+                    self.mcp_token_custody
+                        .revoke_generation(run.generation.number());
                     RestorePreparation::Failed {
                         run,
                         stage: PreparationStage::Route,
@@ -517,6 +470,7 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                 if let Some(route) = self.routes.remove(&run) {
                     route.cancel.cancel();
                 }
+                self.mcp_token_custody.revoke_generation(run.number());
                 self.binding.retire(run);
                 Ok(None)
             }
@@ -583,15 +537,6 @@ impl SessionOwnerPorts for SessionOwnerExecution {
             | OwnerEffect::AdoptProviderId { .. }
             | OwnerEffect::CreateSettled { .. }
             | OwnerEffect::ForwardTool { .. } => Ok(None),
-        }
-    }
-}
-
-impl Drop for SessionOwnerExecution {
-    fn drop(&mut self) {
-        self.storage.stop_dispatch_waits();
-        for route in self.routes.values() {
-            route.cancel.cancel();
         }
     }
 }

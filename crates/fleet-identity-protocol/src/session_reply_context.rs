@@ -44,6 +44,7 @@ enum RegisterCaller {
     Operator,
     SessionWithSecret,
     SessionWithoutSecret,
+    CentralGrant,
 }
 
 /// The facts needed to check a register answer, without keeping the secret.
@@ -71,6 +72,7 @@ impl RegisterReplyContext {
                 PresentedSessionSecret::Secret { .. } => RegisterCaller::SessionWithSecret,
                 PresentedSessionSecret::Nothing {} => RegisterCaller::SessionWithoutSecret,
             },
+            SessionCreator::CentralGrant { .. } => RegisterCaller::CentralGrant,
         };
         Self {
             agent_session_id: request.agent_session_id.clone(),

@@ -35,7 +35,7 @@ async fn host_router_selects_peer_and_provider_without_cross_loading() {
     let claude_prompts = root.path().join("claude-prompts.log");
     let cursor_prompts = root.path().join("cursor-prompts.log");
     let (export, native) = native_delivery_fixture(root.path()).await;
-    let mut runtime = CollaborationRuntime::start_with_external_providers(
+    let mut runtime = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         CollaborationRuntimeInputs {
             directory: root.path().to_owned(),
             codex_home: root.path().to_owned(),

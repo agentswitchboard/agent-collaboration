@@ -604,6 +604,10 @@ pub struct ConversationCreateRequest {
     /// on top of the Router's list (D1 R18). Absolute paths.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_roots: Vec<ProviderWorkingDirectory>,
+    /// Explicit Central enrolled `MachineId` when targeting a remote Mac for
+    /// cross-Mac session creation (kept distinct from Host `endpoint.service_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_machine_id: Option<String>,
 }
 
 #[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]
