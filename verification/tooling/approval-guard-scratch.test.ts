@@ -138,6 +138,7 @@ function oneGuardRun(
     targetDirectory: undefined,
     manifestPath,
     discoverFilter: undefined,
+    host: "native",
     ...overrides(repository),
   };
   const run = () => runGuards(options, repository, runner, () => new Date(0));

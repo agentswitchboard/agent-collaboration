@@ -8,10 +8,21 @@ import {
   loadGuardManifest,
   missingGuardIds,
   selectGuards,
+  selectWorkerdSites,
   type GuardGroup,
   type GuardManifest,
   type GuardRemoval,
+  type WorkerdSite,
 } from "./approval-guard-manifest.ts";
+import {
+  buildWorkerdReceipt,
+  describeWorkerdOutcome,
+  linkVerificationModules,
+  listWorkerdSites,
+  witnessWorkerdSites,
+  workerdExitCode,
+  type WorkerdRun,
+} from "./approval-guard-workerd-witness.ts";
 import { acquireRunLocks, isProcessAlive } from "./approval-guard-run-lock.ts";
 import {
   buildLockName,
@@ -37,7 +48,13 @@ import { runProcess, type CommandRunner } from "./process-command.ts";
 
 const usage = `Usage: node verification/tooling/verify-approval-guards.ts
   (--list | --all | --guard G01,G02) [--discover [--discover-filter <nextest expression>]]
+  [--host native|workerd]
   [--receipt <path>] [--scratch-root <path>] [--target-dir <path>] [--manifest <path>]
+
+--host workerd removes each selected site that names a Workerd witness (shared groups G01-G96
+and the Workerd host groups W01...), rebuilds the test-support Worker bundle in the scratch
+checkout and runs that site's one node --test case under real workerd. Each witness case must
+first pass on the unmodified bundle. A selected group without a Workerd witness is refused.
 
 Removes each approval guard site in turn in a scratch worktree and proves its named test,
 run alone, fails with the expected counterexample in that test's own failure output. A
@@ -61,6 +78,8 @@ export interface GuardRunOptions {
   readonly manifestPath: string | undefined;
   /** A nextest expression narrowing `--discover` runs. */
   readonly discoverFilter: string | undefined;
+  /** Which host's witnesses prove the removals; `native` is the nextest run. */
+  readonly host: "native" | "workerd";
 }
 
 export interface GuardReceipt {
@@ -103,7 +122,8 @@ export function parseArguments(arguments_: readonly string[]): GuardRunOptions {
       flag === "--scratch-root" ||
       flag === "--target-dir" ||
       flag === "--manifest" ||
-      flag === "--discover-filter"
+      flag === "--discover-filter" ||
+      flag === "--host"
     ) {
       values.set(flag, takeValue(arguments_, index++, flag));
     } else {
@@ -114,7 +134,11 @@ export function parseArguments(arguments_: readonly string[]): GuardRunOptions {
   if (discover && mode === "list") throw new Error("--discover needs --all or --guard");
   if (!discover && values.has("--discover-filter"))
     throw new Error("--discover-filter needs --discover");
+  const host = values.get("--host") ?? "native";
+  if (host !== "native" && host !== "workerd") throw new Error("--host is native or workerd");
+  if (discover && host === "workerd") throw new Error("--discover runs only on the native host");
   return {
+    host,
     mode: discover ? "discover" : mode,
     selection,
     receiptPath: values.get("--receipt"),
@@ -300,11 +324,38 @@ export function runGuards(
     options.manifestPath ??
     join(repositoryRoot, "verification/tooling/approval-guard-witnesses.json");
   const manifest = loadGuardManifest(manifestPath);
+  if (options.host === "workerd") {
+    const sites = selectWorkerdSites(manifest, options.selection);
+    if (options.mode === "list") {
+      process.stdout.write(listWorkerdSites(sites));
+      return 0;
+    }
+    return withScratch(options, repositoryRoot, runner, clock, (scratchRoot, scratch) => {
+      linkVerificationModules(repositoryRoot, scratchRoot);
+      return runWorkerdInScratch(options, repositoryRoot, manifestPath, sites, scratch);
+    });
+  }
   if (options.mode === "list") {
     process.stdout.write(listGuards(manifest));
     return 0;
   }
   const guards = selectGuards(manifest, options.selection);
+  return withScratch(options, repositoryRoot, runner, clock, (_scratchRoot, scratch) =>
+    runInScratch(options, repositoryRoot, manifestPath, guards, scratch),
+  );
+}
+
+/** Prepares the locked scratch checkout and its build directory, then runs `body` in it. */
+function withScratch(
+  options: GuardRunOptions,
+  repositoryRoot: string,
+  runner: CommandRunner,
+  clock: RunClock,
+  body: (
+    scratchRoot: string,
+    scratch: { readonly checkout: ScratchCheckout; readonly workspace: WitnessWorkspace },
+  ) => number,
+): number {
   const scratchRoot = resolve(options.scratchRoot ?? join(repositoryRoot, "target/guard-witness"));
   const targetDirectory = scratchTargetDirectory(
     repositoryRoot,
@@ -325,10 +376,43 @@ export function runGuards(
       env: cargoEnvironment(process.env, targetDirectory),
       elapsedMilliseconds: () => performance.now(),
     };
-    return runInScratch(options, repositoryRoot, manifestPath, guards, { checkout, workspace });
+    return body(scratchRoot, { checkout, workspace });
   } finally {
     release();
   }
+}
+
+/** Runs the selected Workerd sites in the scratch checkout, then proves the checkout unchanged. */
+function runWorkerdInScratch(
+  options: GuardRunOptions,
+  repositoryRoot: string,
+  manifestPath: string,
+  sites: readonly WorkerdSite[],
+  scratch: { readonly checkout: ScratchCheckout; readonly workspace: WitnessWorkspace },
+): number {
+  const { checkout, workspace } = scratch;
+  let run: WorkerdRun;
+  try {
+    run = witnessWorkerdSites(workspace, sites, (outcome) =>
+      console.log(describeWorkerdOutcome(outcome)),
+    );
+  } finally {
+    verifyScratchUnchanged(workspace.runner, checkout);
+  }
+  const receipt = buildWorkerdReceipt(
+    {
+      sourceCommit: checkout.sourceCommit,
+      overlayPaths: checkout.overlayPaths,
+      manifest: isAbsolute(manifestPath) ? relative(repositoryRoot, manifestPath) : manifestPath,
+      selection: options.selection.kind === "all" ? "all" : options.selection.ids,
+    },
+    run,
+  );
+  if (options.receiptPath !== undefined) writeJson(options.receiptPath, receipt);
+  console.log(`clean build ${(run.cleanBuildMs / 1000).toFixed(1)}s`);
+  console.log(`baselines: ${JSON.stringify(run.baselines.map((b) => [b.testName, b.verdict]))}`);
+  console.log(`removals: ${JSON.stringify(receipt.removalCounts)}`);
+  return workerdExitCode(run);
 }
 
 /** 0 only when every group and every site is proven, fault_model_proven or sealed_by_invariant. */

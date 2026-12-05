@@ -238,12 +238,28 @@ export async function assertRollbackAtEachWrite(
   const before = await snapshot(props.central, props.database);
   for (let write = 1; write <= props.writes; write += 1) {
     const failed = await invokeApprovalWitness({ ...props, failAfterWrite: write });
-    assert.equal(failed.committed, false);
+    assert.equal(
+      failed.committed,
+      false,
+      `a command whose guarded write ${write} of ${props.writes} failed still committed`,
+    );
     assert.equal(failed.reply, null);
-    assert.match(failed.error ?? "", /Store\(Unavailable\)/);
-    assert.equal(failed.writes, write);
+    assert.match(
+      failed.error ?? "",
+      /Store\(Unavailable\)/,
+      `a command whose guarded write ${write} of ${props.writes} failed did not return its own store failure`,
+    );
+    assert.equal(
+      failed.writes,
+      write,
+      `a command reached ${failed.writes} guarded writes when write ${write} of ${props.writes} failed`,
+    );
     await props.central.reopen();
-    assert.deepEqual(await snapshot(props.central, props.database), before);
+    assert.deepEqual(
+      await snapshot(props.central, props.database),
+      before,
+      `a command whose guarded write ${write} of ${props.writes} failed left rows after reopening`,
+    );
   }
   const result = await invokeApprovalWitness(props);
   committedResult(result);
