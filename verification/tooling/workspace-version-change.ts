@@ -26,12 +26,38 @@ function isTable(value: unknown): value is TomlTable {
   return prototype === Object.prototype || prototype === null;
 }
 
+const subMillisecondTemporal = /\d{2}:\d{2}:\d{2}\.\d{4,}/;
+
+function containsTomlDate(value: unknown): boolean {
+  if (value instanceof TomlDate) return true;
+  if (Array.isArray(value)) return value.some((item) => containsTomlDate(item));
+  if (isTable(value)) return Object.values(value).some((entry) => containsTomlDate(entry));
+  return false;
+}
+
+function hasUnsafeTemporalPrecision(
+  baseTable: TomlTable,
+  headTable: TomlTable,
+  baseText: string,
+  headText: string,
+): boolean {
+  return (
+    (containsTomlDate(baseTable) || containsTomlDate(headTable)) &&
+    (subMillisecondTemporal.test(baseText) || subMillisecondTemporal.test(headText))
+  );
+}
+
 function cloneContainer(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => cloneContainer(item));
   if (!isTable(value)) return value;
-  const copy: TomlTable = {};
+  const copy = Object.create(null) as TomlTable;
   for (const [key, entry] of Object.entries(value)) {
-    copy[key] = cloneContainer(entry);
+    Object.defineProperty(copy, key, {
+      value: cloneContainer(entry),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return copy;
 }
@@ -96,6 +122,7 @@ export function classifyWorkspaceManifestChange(
   const base = parseTable(baseManifest);
   const head = parseTable(headManifest);
   if (base === undefined || head === undefined) return { kind: "other" };
+  if (hasUnsafeTemporalPrecision(base, head, baseManifest, headManifest)) return { kind: "other" };
   if (deepEqual(base, head)) return { kind: "unchanged" };
   const baseVersion = workspacePackageVersion(base);
   const headVersion = workspacePackageVersion(head);
@@ -127,6 +154,7 @@ export function classifyLockfileChange(
   const base = parseTable(baseLock);
   const head = parseTable(headLock);
   if (base === undefined || head === undefined) return { kind: "other" };
+  if (hasUnsafeTemporalPrecision(base, head, baseLock, headLock)) return { kind: "other" };
   if (deepEqual(base, head)) return { kind: "unchanged" };
 
   const localVersions = (lock: TomlTable): Map<string, unknown> => {

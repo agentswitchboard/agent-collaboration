@@ -80,6 +80,8 @@ test("root manifest: only a changed workspace package version is version-only", 
     ["updated_at = 2026-12-01T10:00:00Z", "updated_at = 2026-12-01T11:00:00Z"],
     ["updated_at = 2026-12-01T10:00:00", "updated_at = 2026-12-01T10:00:00Z"],
     ["window = 09:00:00", "window = 10:00:00"],
+    ["window = 09:00:00.123456", "window = 09:00:00.123457"],
+    ['__proto__ = "alpha"', '__proto__ = "beta"'],
   ]) {
     assert.deepEqual(
       classifyWorkspaceManifestChange(
@@ -90,6 +92,22 @@ test("root manifest: only a changed workspace package version is version-only", 
       `${baseMeta} -> ${headMeta}`,
     );
   }
+  // Sub-millisecond TOML timestamp diffs fail closed even when no version changed,
+  // while identical literal "__proto__" metadata preserves valid version bumps.
+  assert.deepEqual(
+    classifyWorkspaceManifestChange(
+      `${manifest("0.1.181")}[workspace.metadata]\nwindow = 09:00:00.123456\n`,
+      `${manifest("0.1.181")}[workspace.metadata]\nwindow = 09:00:00.123457\n`,
+    ),
+    { kind: "other" },
+  );
+  assert.deepEqual(
+    classifyWorkspaceManifestChange(
+      `${manifest("0.1.181")}[workspace.metadata]\n__proto__ = "alpha"\n`,
+      `${manifest("0.1.182")}[workspace.metadata]\n__proto__ = "alpha"\n`,
+    ),
+    { kind: "version_only", baseVersion: "0.1.181", headVersion: "0.1.182" },
+  );
 });
 
 test("lockfile: only local workspace member versions may differ", (): void => {
