@@ -30,6 +30,7 @@ pub(crate) mod retention_fixture;
 #[cfg(test)]
 mod retention_signals_test;
 pub use provider_notice_delivery::ManagedAcpNoticeAdapter;
+pub(crate) use provider_notice_delivery::provider_approval_notice_delivery::NoticeCredentials;
 pub(crate) use provider_owner_delivery::ExactTurnSteer;
 mod provider_owner_operations;
 mod provider_owner_prompt;

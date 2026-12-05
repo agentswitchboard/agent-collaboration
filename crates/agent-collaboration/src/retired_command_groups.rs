@@ -32,7 +32,7 @@ const RETIRED_COMMAND_GROUPS: &[&str] = &[
     "hook",
     "message",
     "show",
-    "approval",
+    // `approval` left this list under `approvals/R48`: it is the parent-session approval group.
     "question",
     "journal",
     "addresses",

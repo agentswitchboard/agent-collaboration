@@ -93,6 +93,26 @@ pub(super) fn enforce_bound_caller_session_id(
     }
 }
 
+/// The parent-session approval tools act with the caller session's sealed Central secret, so
+/// they fail closed on every listener (the owner socket included) unless the HTTP middleware
+/// verified a Hop 1 bearer for a session. This runs before caller admission, before the local
+/// proof lookup and before any Central call.
+pub(super) fn require_verified_session_caller(
+    caller: &McpAuthenticatedCaller,
+) -> Result<(), Box<CallToolResult>> {
+    match caller {
+        McpAuthenticatedCaller::Session(_) => Ok(()),
+        McpAuthenticatedCaller::Unproven => Err(Box::new(structured_tool_error(
+            serde_json::json!({
+                "kind": "authenticationRequired",
+                "stage": "authentication",
+                "effect": "none",
+                "message": "approval tools require the calling session's own Hop 1 bearer token",
+            }),
+        ))),
+    }
+}
+
 fn bearer_required_for_bound_session_error() -> CallToolResult {
     structured_tool_error(serde_json::json!({
         "kind": "authenticationRequired",

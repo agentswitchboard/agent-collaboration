@@ -11,6 +11,11 @@ pub const MAX_OPEN_MAC_CALLS: usize = 64;
 /// Maximum distinct Central-to-Mac call correlation IDs seen on one connection before reconnecting.
 pub const MAX_SEEN_MAC_CALLS: usize = 4096;
 
+/// Maximum `ApprovalNotice` calls open at once on one connection (`approvals/R51`). A notice past
+/// this is refused `CentralFault` at admission, so notices never hold more than 8 of the
+/// `MAX_OPEN_MAC_CALLS` slots and the other 56 stay free for every other call kind.
+pub const MAX_OPEN_APPROVAL_NOTICES: usize = 8;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MacCallPhase {
     Unseen,

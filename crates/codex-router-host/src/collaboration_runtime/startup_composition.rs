@@ -487,7 +487,8 @@ impl CollaborationRuntime {
             .with_link_tools(message_services.link_tools)
             .with_wakes(message_services.wakes)
             .with_schedules(message_services.schedules)
-            .with_keep_warm(message_services.keep_warm);
+            .with_keep_warm(message_services.keep_warm)
+            .with_approvals(message_services.approvals);
         let shutdown = CancellationToken::new();
         #[cfg(any(test, feature = "test-support"))]
         if !enforce_mcp_session_auth && let Some(supervisor) = &external_provider_supervisor {

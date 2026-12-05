@@ -16,7 +16,9 @@ const LINK_GROUPS: [&str; 12] = [
     "reference",
 ];
 
-const RETIRED_GROUP_COMMANDS: [[&str; 2]; 34] = [
+/// `approval list` left this list under `approvals/R48`: `approval` is the parent-session
+/// approval group again; `question` stays retired.
+const RETIRED_GROUP_COMMANDS: [[&str; 2]; 33] = [
     ["instruction", "show"],
     ["run", "show"],
     ["automation", "status"],
@@ -46,7 +48,6 @@ const RETIRED_GROUP_COMMANDS: [[&str; 2]; 34] = [
     ["hook", "list"],
     ["message", "history"],
     ["show", "push-id"],
-    ["approval", "list"],
     ["question", "list"],
     ["journal", "status"],
     ["journal", "read"],
@@ -238,6 +239,39 @@ fn top_level_help_no_longer_lists_retired_command_groups() {
     assert!(help.contains("  thread resolve "));
     assert!(help.contains("  thread leave "));
     assert!(help.contains("  workspace list "));
+    assert!(help.contains("  approval list "));
+    assert!(help.contains("  approval pass-on "));
+}
+
+#[test]
+fn approval_is_served_again_and_is_never_refused_as_retired() {
+    // `approvals/R48`: the group parses its own grammar and reaches the Router; an empty
+    // service directory has no Router, so the call fails at transport, not as retired.
+    let service = tempfile::tempdir().expect("empty service directory");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+        .args(["approval", "list", "--json"])
+        .arg("--service-directory")
+        .arg(service.path())
+        .env("SWITCHBOARD_SESSION_ID", "provider/parent")
+        .env_remove("SWITCHBOARD_MCP_BEARER_TOKEN")
+        .output()
+        .expect("CLI executes");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stdout.contains("not available in this build")
+            && !stderr.contains("not available in this build"),
+        "approval list was refused as retired: {stdout} {stderr}"
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("approval list JSON: {error}; {stderr}"));
+    assert_eq!(value["kind"], "refused", "{value}");
+    assert_eq!(output.status.code(), Some(3), "{value}");
+    let usage = std::process::Command::new(env!("CARGO_BIN_EXE_agent-collaboration"))
+        .args(["approval", "decide", "019f0000-0000-7000-8000-000000000001", "--json"])
+        .output()
+        .expect("CLI executes");
+    assert_eq!(usage.status.code(), Some(2), "an answer is required");
 }
 
 /// Each link group's carried commands, as its help must list them.

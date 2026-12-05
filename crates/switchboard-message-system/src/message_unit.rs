@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, future::Future, path::PathBuf, sync::Arc};
 use crate::{
     CentralWorkPort,
     approval_link::ApprovalLinkBridge,
+    approval_notice_driver::{ApprovalNoticeDeliveryPort, NoticeGate, run_approval_notice_calls},
     mac_call_demux::{MacCallDemuxFeeders, run_mac_call_demux},
     remote_create_port::{RemoteCreateExecutionPort, run_remote_create_calls},
     schedule_attempt_book::BoundedAttemptStore,
@@ -61,6 +62,7 @@ pub(crate) struct UnitBuildInputs {
     pub(crate) schedule_executor: Option<(Arc<dyn ScheduleRunExecutionPort>, CentralWorkPort)>,
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
     pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
+    pub(crate) approval_notice_delivery: Option<Arc<dyn ApprovalNoticeDeliveryPort>>,
     pub(crate) link_status: watch::Sender<LinkStatus>,
 }
 
@@ -169,6 +171,7 @@ impl MessageUnit {
             schedule_executor,
             approval_link,
             remote_create_executor,
+            approval_notice_delivery,
             link_status,
         } = inputs;
         let UnitLinkInputs {
@@ -229,6 +232,9 @@ impl MessageUnit {
         if remote_create_executor.is_some() {
             handled_kinds.push(MacCallKind::CreateSession);
         }
+        if approval_notice_delivery.is_some() {
+            handled_kinds.push(MacCallKind::ApprovalNotice);
+        }
         let handled = HandledMacCalls::try_from(handled_kinds).unwrap_or_default();
         let (lane, driver_lane) = link_lane_channel_with_handled_calls(handled);
         let mac_calls = lane.mac_calls();
@@ -286,8 +292,10 @@ impl MessageUnit {
         let schedule_shutdown = driver_shutdown.clone();
         let approval_shutdown = driver_shutdown.clone();
         let remote_create_shutdown = driver_shutdown.clone();
+        let notice_shutdown = driver_shutdown.clone();
         let demux_shutdown = driver_shutdown.clone();
         let approval_central_calls = central_calls.clone();
+        let notice_central_calls = central_calls.clone();
         let link_run = run_driver(LinkDriver {
             machine_id,
             clock: clock.clone(),
@@ -321,7 +329,16 @@ impl MessageUnit {
         } else {
             (None, None)
         };
+        let (notice_feeder, notice_calls) = if approval_notice_delivery.is_some() {
+            let (feeder, handle) = mac_call_channel(
+                HandledMacCalls::try_from(vec![MacCallKind::ApprovalNotice]).unwrap_or_default(),
+            );
+            (Some(feeder), Some(handle))
+        } else {
+            (None, None)
+        };
         let needs_demux = approval_feeder.is_some()
+            || notice_feeder.is_some()
             || schedule_feeder.is_some()
             || remote_create_feeder.is_some();
         let demux_registered = registered_watch.clone();
@@ -331,12 +348,24 @@ impl MessageUnit {
                 mac_calls,
                 MacCallDemuxFeeders {
                     approvals: approval_feeder,
+                    approval_notices: notice_feeder,
                     schedules: schedule_feeder,
                     remote_create: remote_create_feeder,
                 },
                 demux_shutdown,
             )
         });
+        let notice_task = approval_notice_delivery
+            .zip(notice_calls)
+            .map(|(port, calls)| {
+                run_approval_notice_calls(
+                    calls,
+                    notice_central_calls,
+                    port,
+                    NoticeGate::default(),
+                    notice_shutdown,
+                )
+            });
         let approval_task = approval_link
             .zip(approval_handle)
             .map(|(bridge, handle)| async move {
@@ -380,6 +409,7 @@ impl MessageUnit {
             || schedule_task.is_some()
             || approval_task.is_some()
             || remote_create_task.is_some()
+            || notice_task.is_some()
         {
             Some(async move {
                 let demux = async move {
@@ -402,7 +432,12 @@ impl MessageUnit {
                         task.await;
                     }
                 };
-                tokio::join!(demux, schedule, approvals, remote_create);
+                let notices = async move {
+                    if let Some(task) = notice_task {
+                        task.await;
+                    }
+                };
+                tokio::join!(demux, schedule, approvals, remote_create, notices);
             })
         } else {
             None

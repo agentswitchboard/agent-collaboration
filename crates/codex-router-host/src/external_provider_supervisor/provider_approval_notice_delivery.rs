@@ -1,0 +1,325 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! Delivers Central's id-only approval notices to a parent session's exact live run
+//! (`approvals/DEL-15`, M5; rules R52, R53).
+//!
+//! The notice names a Central session. Its local session comes only from that session's row in
+//! `credentials.sqlite`, never by reading the Central id as a local one. A session this Mac
+//! does not hold live answers `NotHere`. An idle run gets one id-only prompt, fenced to the run
+//! it was resolved on, and `Received` follows its acceptance. A busy run keeps the id in its
+//! bounded queue (`approval_notice_queue`), which answers `Received` at once and is drained as
+//! one batched prompt at the run's next idle boundary. No prompt carries offer content: the
+//! parent reads the request itself through the approval tools.
+
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use collaboration_protocol::{ConversationOperationFailure, OperationId, ProviderOperationEffect, SessionRef};
+use futures_util::future::BoxFuture;
+use provider_session_machines::{
+    SessionGeneration,
+    session_lifecycle_machine::SessionLifecycle,
+    session_owner::{OwnerAddress, RevokeReason, SessionSnapshot},
+    session_turn_machine::SessionTurn,
+};
+use switchboard_message_custody::handover_notice::NoticeAttemptId;
+use switchboard_message_system::approval_notice_driver::{
+    ApprovalNoticeDelivery, ApprovalNoticeDeliveryPort, ApprovalRequestId, CentralSessionId,
+};
+use tokio::sync::watch;
+
+use super::super::{ExternalProviderSupervisor, PromptBusyPolicy, ProviderPromptContentsRequest};
+use crate::{
+    approval_notice_queue::{AfterDrain, BusyNotices, DrainSettlement, NoticeBatch, Retained},
+    session_owner_calls::InputAcceptance,
+    session_owner_notice::{NoticePlacement, NoticeRun, notice_waits_for_session},
+};
+
+/// `credentials.sqlite`, installed once the Host opens it.
+pub(crate) type NoticeCredentials =
+    Arc<OnceLock<Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>>>;
+
+/// The exact run a notice was resolved on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ParentRun {
+    owner: OwnerAddress,
+    generation: SessionGeneration,
+}
+
+type Queues = Mutex<BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>>;
+
+struct NoticeDelivery {
+    supervisor: Arc<ExternalProviderSupervisor>,
+    credentials: NoticeCredentials,
+    busy: Queues,
+}
+
+/// The Host's notice port: shared by every notice and every drain watcher.
+#[derive(Clone)]
+struct ApprovalNoticeAdapter(Arc<NoticeDelivery>);
+
+impl ExternalProviderSupervisor {
+    pub(crate) fn approval_notice_delivery_port(
+        self: &Arc<Self>,
+        credentials: NoticeCredentials,
+    ) -> Arc<dyn ApprovalNoticeDeliveryPort> {
+        Arc::new(ApprovalNoticeAdapter(Arc::new(NoticeDelivery {
+            supervisor: self.clone(),
+            credentials,
+            busy: Mutex::default(),
+        })))
+    }
+}
+
+/// Where the parent's run stands for one notice.
+enum RunState {
+    Idle,
+    Busy,
+    Gone,
+}
+
+fn run_state(snapshot: &SessionSnapshot, run: ParentRun) -> RunState {
+    if snapshot.owner != run.owner
+        || snapshot.lifecycle
+            != (SessionLifecycle::Live {
+                generation: run.generation,
+            })
+    {
+        return RunState::Gone;
+    }
+    match snapshot.turn {
+        SessionTurn::Idle if !notice_waits_for_session(snapshot) => RunState::Idle,
+        SessionTurn::Idle | SessionTurn::Running { .. } | SessionTurn::Cancelling { .. } => {
+            RunState::Busy
+        }
+    }
+}
+
+impl ApprovalNoticeDeliveryPort for ApprovalNoticeAdapter {
+    fn deliver_notice(
+        &self,
+        session: CentralSessionId,
+        request_id: ApprovalRequestId,
+    ) -> BoxFuture<'static, ApprovalNoticeDelivery> {
+        let adapter = self.clone();
+        Box::pin(async move { adapter.deliver(session, request_id).await })
+    }
+}
+
+impl ApprovalNoticeAdapter {
+    async fn deliver(
+        &self,
+        session: CentralSessionId,
+        request_id: ApprovalRequestId,
+    ) -> ApprovalNoticeDelivery {
+        let target = match self.local_session(&session).await {
+            Ok(Some(target)) => target,
+            Ok(None) => return ApprovalNoticeDelivery::NotHere,
+            Err(()) => return ApprovalNoticeDelivery::Failed,
+        };
+        let Some(owner) = self
+            .0
+            .supervisor
+            .owner_door(&target.endpoint)
+            .and_then(|door| door.existing(&target))
+        else {
+            return ApprovalNoticeDelivery::NotHere;
+        };
+        let snapshots = owner.snapshots();
+        let snapshot = snapshots.borrow().clone();
+        let SessionLifecycle::Live { generation } = snapshot.lifecycle else {
+            return ApprovalNoticeDelivery::NotHere;
+        };
+        let run = ParentRun {
+            owner: snapshot.owner,
+            generation,
+        };
+        if matches!(run_state(&snapshot, run), RunState::Idle) {
+            let prompt = single_notice_prompt(&request_id);
+            match self.submit(&target, run, prompt).await {
+                DrainSettlement::Accepted => return ApprovalNoticeDelivery::Received,
+                DrainSettlement::Terminal => return ApprovalNoticeDelivery::NotHere,
+                DrainSettlement::Definite | DrainSettlement::Uncertain => {
+                    return ApprovalNoticeDelivery::Failed;
+                }
+                // The run turned busy first: keep the id for its next idle boundary.
+                DrainSettlement::BusyRace => {}
+            }
+        }
+        let retained = self.queues().retain(&session, run, request_id);
+        if retained == Retained::StartedQueue {
+            // The watcher owns the first idle boundary after this notice.
+            let adapter = self.clone();
+            tokio::spawn(async move { adapter.drain_when_idle(session, target, run, snapshots).await });
+        }
+        ApprovalNoticeDelivery::Received
+    }
+
+    /// One watcher per queued run: at each idle boundary of that exact run, one batched prompt.
+    /// It waits for the run to change after every attempt, so it never spins, and it stops
+    /// when the run is gone or nothing waits.
+    async fn drain_when_idle(
+        &self,
+        session: CentralSessionId,
+        target: SessionRef,
+        run: ParentRun,
+        mut snapshots: watch::Receiver<SessionSnapshot>,
+    ) {
+        loop {
+            let state = run_state(&snapshots.borrow_and_update(), run);
+            match state {
+                RunState::Gone => {
+                    self.queues().discard(&session, run);
+                    return;
+                }
+                RunState::Busy => {
+                    if snapshots.changed().await.is_err() {
+                        self.queues().discard(&session, run);
+                        return;
+                    }
+                    continue;
+                }
+                RunState::Idle => {}
+            }
+            let taken = self.queues().take(&session, run);
+            let Some(batch) = taken else {
+                return;
+            };
+            let settlement = self.submit(&target, run, batched_notice_prompt(&batch)).await;
+            let after = self.queues().settle(&session, run, batch, settlement);
+            match after {
+                AfterDrain::Done => return,
+                AfterDrain::WaitForIdle => {
+                    if snapshots.changed().await.is_err() {
+                        self.queues().discard(&session, run);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn queues(&self) -> std::sync::MutexGuard<'_, BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>> {
+        self.0.busy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The local session `session` names in `credentials.sqlite`, or `None` when it names no
+    /// session of this Mac. `Err` when the store cannot answer now.
+    async fn local_session(&self, session: &CentralSessionId) -> Result<Option<SessionRef>, ()> {
+        let store = self.0.credentials.get().ok_or(())?;
+        let credential = store
+            .lock()
+            .await
+            .lookup_session_credential_by_central_id(session)
+            .await
+            .map_err(|_| ())?;
+        let Some(credential) = credential else {
+            return Ok(None);
+        };
+        serde_json::from_value(serde_json::json!({
+            "endpoint": {
+                "serviceId": credential.endpoint_service_id,
+                "endpointId": credential.endpoint_id,
+            },
+            "sessionId": credential.agent_session_id,
+        }))
+        .map(Some)
+        .map_err(|_| ())
+    }
+
+    /// One id-only prompt on exactly `run`, and how it ended.
+    async fn submit(&self, target: &SessionRef, run: ParentRun, text: String) -> DrainSettlement {
+        let supervisor = &self.0.supervisor;
+        let Ok(Some(record)) = supervisor.inner.store.lock().await.session_record(target).await
+        else {
+            return DrainSettlement::Definite;
+        };
+        let Ok(content) = session_event_model::PromptContent::text(text) else {
+            return DrainSettlement::Definite;
+        };
+        let attempt = String::from(NoticeAttemptId::mint(supervisor.inner.clock.utc_now()));
+        let (Ok(operation_id), Ok(input_id)) = (
+            OperationId::try_from(attempt.clone()),
+            session_event_model::InputId::new(attempt),
+        ) else {
+            return DrainSettlement::Definite;
+        };
+        let submission = ProviderPromptContentsRequest {
+            operation_id,
+            input_id,
+            target: target.clone(),
+            requested_by: record.created_by,
+            approver: record.approver,
+            input: acp_client_runtime::ProviderTurnInput::Prompt(
+                session_event_model::ProviderSubmission::plain(vec![content]),
+            ),
+            busy: PromptBusyPolicy::RefuseBusy,
+        };
+        let notice_run = NoticeRun {
+            owner: run.owner,
+            generation: run.generation,
+            placement: NoticePlacement::Direct,
+        };
+        let accepted = supervisor
+            .submit_on_observed_run(submission, notice_run, None, None)
+            .await;
+        drain_settlement(accepted.as_ref())
+    }
+}
+
+/// How one submission on the exact run ended.
+fn drain_settlement(
+    result: Result<&InputAcceptance, &ConversationOperationFailure>,
+) -> DrainSettlement {
+    match result {
+        Ok(
+            InputAcceptance::Started
+            | InputAcceptance::ProviderStarted
+            | InputAcceptance::Steered { .. },
+        ) => DrainSettlement::Accepted,
+        Ok(InputAcceptance::Unsent {
+            reason: Some(RevokeReason::NotLoaded),
+        }) => DrainSettlement::Terminal,
+        Ok(InputAcceptance::Unsent { .. } | InputAcceptance::QueuePlanChanged) => {
+            DrainSettlement::BusyRace
+        }
+        Err(error) if error.effect == ProviderOperationEffect::None => DrainSettlement::Definite,
+        Ok(InputAcceptance::Unknown | InputAcceptance::Queued) | Err(_) => {
+            DrainSettlement::Uncertain
+        }
+    }
+}
+
+const READ_AND_ANSWER: &str = "Read each with approval_read, then answer with approval_decide \
+     or pass it up with approval_pass_on.";
+
+/// The idle prompt for one notice: its id and the tools, nothing from the offer.
+pub(crate) fn single_notice_prompt(request_id: &ApprovalRequestId) -> String {
+    format!(
+        "An approval request routed to this session is waiting for your decision: \
+         {request_id}. {READ_AND_ANSWER}"
+    )
+}
+
+/// The drain prompt for one busy batch: its ids, and how to find every waiting request.
+pub(crate) fn batched_notice_prompt(batch: &NoticeBatch<ApprovalRequestId>) -> String {
+    let ids = batch
+        .ids()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = if batch.overflowed() {
+        " More arrived than are listed here."
+    } else {
+        ""
+    };
+    format!(
+        "Approval requests routed to this session are waiting for your decision: {ids}.{more} \
+         List every waiting request with approval_list, following Page.next until it is null. \
+         {READ_AND_ANSWER}"
+    )
+}
+
+#[cfg(test)]
+#[path = "provider_approval_notice_delivery_test.rs"]
+mod tests;

@@ -55,6 +55,12 @@ impl RegisteredWorkLink {
     pub const fn enrollment(&self) -> &WorkLinkEnrollment {
         &self.enrollment
     }
+
+    /// The physical connection that holds this registration.
+    #[must_use]
+    pub const fn connection(&self) -> &ConnectionAttempt {
+        &self.connection
+    }
 }
 
 /// A receipt for an accepted call. Its ending belongs to this connection.

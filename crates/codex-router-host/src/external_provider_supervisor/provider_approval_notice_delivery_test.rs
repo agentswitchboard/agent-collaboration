@@ -1,0 +1,86 @@
+#![forbid(unsafe_code)]
+#![deny(clippy::wildcard_enum_match_arm)]
+//! The notice prompts carry request ids and tool names only; the batched prompt tells the
+//! parent to follow `Page.next` until null and says when more arrived than it lists; and each
+//! submission ending maps to the queue's settlement the program design names (busy race kept,
+//! definite, uncertain and terminal cleared).
+
+use provider_session_machines::session_owner::RevokeReason;
+
+use super::{
+    DrainSettlement, InputAcceptance, batched_notice_prompt, drain_settlement,
+    single_notice_prompt,
+};
+use crate::approval_notice_queue::BusyNotices;
+
+const FIRST: &str = "019f0000-0000-7000-8000-000000000001";
+
+fn id(index: u32) -> switchboard_message_system::approval_notice_driver::ApprovalRequestId {
+    format!("019f0000-0000-7000-8000-{index:012x}").parse().unwrap()
+}
+
+#[test]
+fn the_idle_prompt_names_only_the_request_and_the_tools() {
+    let prompt = single_notice_prompt(&FIRST.parse().unwrap());
+
+    assert!(prompt.contains(FIRST));
+    for tool in ["approval_read", "approval_decide", "approval_pass_on"] {
+        assert!(prompt.contains(tool), "{prompt}");
+    }
+}
+
+#[test]
+fn the_batched_prompt_lists_its_ids_and_says_to_page_until_next_is_null() {
+    // Arrange: 105 distinct notices for one busy run.
+    let mut notices = BusyNotices::<&str, u8, _>::default();
+    for index in 1..=105 {
+        let _ = notices.retain(&"parent", 1, id(index));
+    }
+    let batch = notices.take(&"parent", 1).unwrap();
+
+    // Act
+    let prompt = batched_notice_prompt(&batch);
+
+    // Assert
+    assert!(prompt.contains(&id(1).to_string()));
+    assert!(prompt.contains(&id(64).to_string()));
+    assert!(!prompt.contains(&id(65).to_string()), "only the first 64 are listed");
+    assert!(prompt.contains("More arrived"));
+    assert!(prompt.contains("approval_list"));
+    assert!(prompt.contains("Page.next until it is null"));
+}
+
+#[test]
+fn each_submission_ending_maps_to_its_drain_settlement() {
+    assert_eq!(
+        drain_settlement(Ok(&InputAcceptance::Started)),
+        DrainSettlement::Accepted
+    );
+    assert_eq!(
+        drain_settlement(Ok(&InputAcceptance::ProviderStarted)),
+        DrainSettlement::Accepted
+    );
+    assert_eq!(
+        drain_settlement(Ok(&InputAcceptance::Unsent { reason: None })),
+        DrainSettlement::BusyRace,
+        "the run was not idle at submission"
+    );
+    assert_eq!(
+        drain_settlement(Ok(&InputAcceptance::QueuePlanChanged)),
+        DrainSettlement::BusyRace
+    );
+    assert_eq!(
+        drain_settlement(Ok(&InputAcceptance::Unsent {
+            reason: Some(RevokeReason::NotLoaded)
+        })),
+        DrainSettlement::Terminal
+    );
+    assert_eq!(
+        drain_settlement(Ok(&InputAcceptance::Unknown)),
+        DrainSettlement::Uncertain
+    );
+    assert_eq!(
+        drain_settlement(Ok(&InputAcceptance::Queued)),
+        DrainSettlement::Uncertain
+    );
+}

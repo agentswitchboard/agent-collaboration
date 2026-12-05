@@ -76,6 +76,35 @@ fn owner_only_token_file_answers_the_exact_token() {
 }
 
 #[test]
+fn a_shells_provisioned_bearer_token_wins_over_the_token_file() {
+    // Arrange: a per-session shell holds its own token; the admitted file holds another.
+    let router = RouterRoot::new();
+    router.write_token(SESSION, HARNESS_TOKEN, 0o600);
+    let read = environment(&[
+        ("CLAUDE_CODE_SESSION_ID", SESSION),
+        ("SWITCHBOARD_MCP_BEARER_TOKEN", TOKEN),
+    ]);
+    let empty = environment(&[
+        ("CLAUDE_CODE_SESSION_ID", SESSION),
+        ("SWITCHBOARD_MCP_BEARER_TOKEN", ""),
+    ]);
+
+    // Act
+    let provisioned = caller_bearer_token(&router.service_directory(), read).unwrap();
+    let fallback = caller_bearer_token(&router.service_directory(), empty).unwrap();
+    let without_session = caller_bearer_token(
+        &router.service_directory(),
+        environment(&[("SWITCHBOARD_MCP_BEARER_TOKEN", TOKEN)]),
+    )
+    .unwrap();
+
+    // Assert
+    assert_eq!(provisioned.as_deref().map(String::as_str), Some(TOKEN));
+    assert_eq!(fallback.as_deref().map(String::as_str), Some(HARNESS_TOKEN));
+    assert_eq!(without_session.as_deref().map(String::as_str), Some(TOKEN));
+}
+
+#[test]
 fn missing_token_file_answers_no_token() {
     // Arrange: the session was never admitted.
     let router = RouterRoot::new();

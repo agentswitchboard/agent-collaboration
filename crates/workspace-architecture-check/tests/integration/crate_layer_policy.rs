@@ -29,6 +29,8 @@ const LAYER_POLICY: [(&str, &[&str]); 59] = [
     (
         "switchboard-coordination-ports",
         &[
+            // The parent-session approval tools return Central's approval replies unchanged.
+            "approval-request-protocol",
             "central-link-protocol",
             "central-tool-port",
             "workspace-ids",

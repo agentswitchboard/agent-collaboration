@@ -41,6 +41,7 @@ tempfile = "3.27.0"
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 runtime-primitives.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
 
 [[test]]
 name = "integration"
