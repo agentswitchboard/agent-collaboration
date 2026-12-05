@@ -10,7 +10,9 @@ use collaboration_central_conformance::{
         authority_and_reopen::run_authority_recovery_and_reopen,
         fencing_and_aba::run_fencing_and_aba_races,
         live_delivery_b::run_live_delivery_on_already_connected_b,
+        lost_reply_recovery::run_committed_move_lost_reply_recovery,
         parent_approval_move::run_parent_approval_three_route_move,
+        post_issuance_standing::run_post_issuance_standing_changes,
         starting_schedule_and_backlog::{
             run_large_backlog_reattach_on_already_connected_b,
             run_starting_schedule_recovery_fencing,
@@ -379,6 +381,22 @@ async fn workerd_portable_session_starting_schedule_recovery_fencing() -> Result
 async fn workerd_portable_session_large_backlog_on_already_connected_b() -> Result<()> {
     let mut fixture = WorkerdPortableFixture::start().await?;
     let outcome = run_large_backlog_reattach_on_already_connected_b(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn workerd_portable_session_lost_reply_recovery() -> Result<()> {
+    let mut fixture = WorkerdPortableFixture::start().await?;
+    let outcome = run_committed_move_lost_reply_recovery(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn workerd_portable_session_post_issuance_standing_changes() -> Result<()> {
+    let mut fixture = WorkerdPortableFixture::start().await?;
+    let outcome = run_post_issuance_standing_changes(&mut fixture).await;
     fixture.close().await?;
     outcome
 }

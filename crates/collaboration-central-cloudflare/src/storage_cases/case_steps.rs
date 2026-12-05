@@ -144,6 +144,7 @@ pub(crate) enum CasePausePoint {
     BeforeApprovalCarrierTurn,
     BeforeParentApprovalTransaction,
     BeforeParentApprovalReply,
+    BeforeSessionReattachReply,
     BeforeApprovalNoticeWrite,
     BeforeScheduleStartWrite,
     AfterApprovalNoticeAttempt,
@@ -216,6 +217,7 @@ impl From<CasePausePoint> for PausePoint {
                 Self::MacEndingRegistrationRecoveryScheduled
             }
             CasePausePoint::BeforeParentApprovalReply => Self::BeforeParentApprovalReply,
+            CasePausePoint::BeforeSessionReattachReply => Self::BeforeSessionReattachReply,
             CasePausePoint::BeforeApprovalNoticeWrite => Self::BeforeApprovalNoticeWrite,
             CasePausePoint::BeforeScheduleStartWrite => Self::BeforeScheduleStartWrite,
             CasePausePoint::AfterApprovalNoticeAttempt => Self::AfterApprovalNoticeAttempt,
@@ -275,6 +277,7 @@ impl From<PausePoint> for CasePausePoint {
             PausePoint::BeforeApprovalCarrierTurn => Self::BeforeApprovalCarrierTurn,
             PausePoint::BeforeParentApprovalTransaction => Self::BeforeParentApprovalTransaction,
             PausePoint::BeforeParentApprovalReply => Self::BeforeParentApprovalReply,
+            PausePoint::BeforeSessionReattachReply => Self::BeforeSessionReattachReply,
             PausePoint::BeforeApprovalNoticeWrite => Self::BeforeApprovalNoticeWrite,
             PausePoint::BeforeScheduleStartWrite => Self::BeforeScheduleStartWrite,
             PausePoint::AfterApprovalNoticeAttempt => Self::AfterApprovalNoticeAttempt,

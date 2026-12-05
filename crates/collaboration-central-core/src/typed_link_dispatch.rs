@@ -372,6 +372,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 | CentralCall::DecideApprovalAsSession(_)
                 | CentralCall::PassOnApproval(_)
         );
+        #[cfg(feature = "test-support")]
+        let is_session_reattach = matches!(&request, CentralCall::ReattachSession(_));
         let session_mutation = matches!(
             &request,
             CentralCall::RegisterFleetSession(_)
@@ -418,6 +420,23 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             self.execution
                 .pause_points()
                 .reached_central(fleet_runtime::PausePoint::BeforeParentApprovalReply)
+                .await;
+        }
+        #[cfg(feature = "test-support")]
+        if is_session_reattach
+            && matches!(
+                &result,
+                Ok(TypedCallResult::Answered {
+                    reply: CentralCallReply::ReattachSession(envelope),
+                }) if matches!(
+                    envelope.body,
+                    fleet_identity_protocol::ReattachSessionReply::Reattached { .. }
+                )
+            )
+        {
+            self.execution
+                .pause_points()
+                .reached_central(fleet_runtime::PausePoint::BeforeSessionReattachReply)
                 .await;
         }
         let result = result?;

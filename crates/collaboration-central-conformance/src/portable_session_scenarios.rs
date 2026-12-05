@@ -46,7 +46,9 @@ pub mod authority_and_reopen;
 pub mod fencing_and_aba;
 pub mod large_backlog_move;
 pub mod live_delivery_b;
+pub mod lost_reply_recovery;
 pub mod parent_approval_move;
+pub mod post_issuance_standing;
 pub mod starting_schedule_and_backlog;
 
 pub const MACHINE_B: &str = "019f0000-0000-7000-8000-00000000d112";
