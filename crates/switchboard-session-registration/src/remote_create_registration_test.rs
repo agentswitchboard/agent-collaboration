@@ -66,6 +66,15 @@ fn remote_owner_create_persists_resolved_owner_human_id_without_fallback() {
         .expect("resolved owner_human_id must succeed");
     assert_eq!(built.created_by, expected);
     assert_eq!(built.approver, expected);
+
+    // Valid nonblank opaque HumanIds with surrounding whitespace must be preserved verbatim.
+    let opaque_with_space = " owner-with-space ";
+    let expected_opaque =
+        ProviderIdentity::try_human(opaque_with_space.to_owned()).expect("opaque owner identity");
+    let built_opaque = build_local_create_request(&endpoint, Some(opaque_with_space), &request)
+        .expect("nonblank opaque owner_human_id must succeed verbatim");
+    assert_eq!(built_opaque.created_by, expected_opaque);
+    assert_eq!(built_opaque.approver, expected_opaque);
 }
 
 #[test]

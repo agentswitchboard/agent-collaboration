@@ -230,8 +230,7 @@ fn build_local_create_request(
     // `central-parent:<id>` attributions, which Model TCP unconditionally refuses under D76.
     let actor_label = match &request.creator {
         RemoteCreateCreator::Owner {} => owner_human_id
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
+            .filter(|id| !id.trim().is_empty())
             .map(str::to_owned)
             .ok_or_else(|| {
                 CreateRemoteSessionRefusal::execution_failed(
