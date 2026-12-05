@@ -19,7 +19,8 @@ use reporting::{
     emit_cancel_submission, emit_create_outcome, emit_create_start, emit_operation_outcome,
     emit_operation_start, endpoint_has_provider_channel, operation_result_exit,
     parse_cli_generation, parse_cli_operation_id, parse_optional_session_ref, parse_session_ref,
-    report_create_client_error, report_uninspectable_codex_operation_id, resolve_create_endpoint,
+    report_conversation_failure, report_create_client_error,
+    report_uninspectable_codex_operation_id, resolve_create_endpoint,
 };
 
 #[path = "conversation_client_lifecycle.rs"]
@@ -169,10 +170,19 @@ pub(super) fn run_create(args: CreateArguments) -> i32 {
             None => match current_session_ref(&creator_service_id, None) {
                 Ok(value) => value.into(),
                 Err(message) => {
-                    return crate::endpoint_commands::report_failure(
-                        "identityUnavailable",
-                        &message,
-                        2,
+                    let protocol_message = if std::env::var_os("SWITCHBOARD_SESSION_ID").is_some()
+                        && message.contains("SWITCHBOARD_SESSION_ID")
+                    {
+                        "SWITCHBOARD_SESSION_ID names the session, but no harness variable names its endpoint; pass --from with its SessionRef JSON"
+                    } else {
+                        "current session identity unavailable; run agent-collaboration whoami --json or pass --from SessionRef JSON"
+                    };
+                    return report_conversation_failure(
+                        operation_failure_from_client_error(
+                            ClientError::Protocol(protocol_message),
+                            OperationEffect::None,
+                        ),
+                        None,
                         args.json,
                     );
                 }

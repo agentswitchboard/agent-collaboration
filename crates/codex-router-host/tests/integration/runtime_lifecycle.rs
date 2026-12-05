@@ -538,6 +538,7 @@ impl TestDirectory {
         let path =
             PathBuf::from("/tmp").join(format!("crho-{name}-{}-{counter}", std::process::id()));
         std::fs::create_dir_all(&path)?;
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         Ok(Self { path })
     }
 

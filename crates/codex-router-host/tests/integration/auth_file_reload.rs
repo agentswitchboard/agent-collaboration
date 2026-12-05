@@ -24,6 +24,7 @@ async fn auth_file_atomic_rotation_reloads_once_and_refuses_account_switch()
     let directory = tempfile::Builder::new()
         .prefix("auth-reload-")
         .tempdir_in("/tmp")?;
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
     let home = directory.path().join("codex");
     std::fs::create_dir(&home)?;
     write_auth(&home, "account-x", "x1")?;
@@ -56,7 +57,7 @@ async fn auth_file_atomic_rotation_reloads_once_and_refuses_account_switch()
         deadlines: HostDeadlines::production(),
     })
     .with_collaboration_directory(directory.path().join("collaboration"), home.clone());
-    let runtime = tokio::spawn(HostRuntime::run(
+    let mut runtime = tokio::spawn(HostRuntime::run(
         config,
         ManagedChildLaunchPlans::new(
             None,
@@ -64,13 +65,27 @@ async fn auth_file_atomic_rotation_reloads_once_and_refuses_account_switch()
         ),
         ManagedUpdateInputs::production(),
     ));
-    let result = async {
-        operator_client::send_operator_request(
+    let started = tokio::select! {
+        res = operator_client::send_operator_request(
             coordination.operator_socket(),
             OperatorRequest::AwaitHostStart,
             Duration::from_secs(20),
-        )
-        .await?;
+        ) => res,
+        exit = &mut runtime => {
+            return Err(format!("runtime exited early before AwaitHostStart answer: {exit:?}").into());
+        }
+    };
+    if let Err(error) = started {
+        let rt = if runtime.is_finished() {
+            Some(runtime.await?)
+        } else {
+            runtime.abort();
+            let _settled = runtime.await;
+            None
+        };
+        return Err(format!("startup error: {error}; runtime: {rt:?}").into());
+    }
+    let result = async {
         let initial_process = std::fs::read_to_string(&process_log)?;
         // Both writes land before the watcher can observe the burst. The final write
         // atomically replaces auth.json, rather than mutating its original inode.

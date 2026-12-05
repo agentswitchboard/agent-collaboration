@@ -49,6 +49,7 @@ async fn conversation_create_without_identity_or_from_reports_unavailable() {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CURSOR_CONVERSATION_ID")
             .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+            .env_remove("SWITCHBOARD_SESSION_ID")
             .output(),
     )
     .await
@@ -202,6 +203,7 @@ async fn conversation_create_from_supplies_created_by_without_env() {
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("CURSOR_CONVERSATION_ID")
             .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+            .env_remove("SWITCHBOARD_SESSION_ID")
             .output(),
     )
     .await
