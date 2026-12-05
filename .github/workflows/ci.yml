@@ -48,9 +48,12 @@ jobs:
       test_shards: ${{ steps.plan.outputs.test_shards }}
       test_shard_count: ${{ steps.plan.outputs.test_shard_count }}
     steps:
-      - uses: actions/checkout@v5
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@v5
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+          fetch-depth: 0
+      - if: github.event_name != 'pull_request'
+        uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
           node-version-file: verification/package.json
