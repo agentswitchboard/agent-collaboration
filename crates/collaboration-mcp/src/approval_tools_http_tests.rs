@@ -91,7 +91,9 @@ impl ApprovalCoordinationPort for ApprovalUnit {
         _: ApprovalRequestId,
     ) -> ApprovalOperationFuture<'call, ReadApprovalForSessionReply> {
         self.unit_calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(Ok(ReadApprovalForSessionReply::NotVisible {})))
+        Box::pin(std::future::ready(Ok(
+            ReadApprovalForSessionReply::NotVisible {},
+        )))
     }
 
     fn decide<'call>(
@@ -264,7 +266,11 @@ fn assert_refused_before_dispatch(answer: &Answer, kind: &str, unit: &ApprovalUn
         other => panic!("expected {kind}: {other:?}"),
     }
     assert!(unit.admitted.lock().unwrap().is_empty(), "admission ran");
-    assert_eq!(unit.unit_calls.load(Ordering::SeqCst), 0, "proof lookup ran");
+    assert_eq!(
+        unit.unit_calls.load(Ordering::SeqCst),
+        0,
+        "proof lookup ran"
+    );
 }
 
 #[tokio::test]
@@ -357,7 +363,9 @@ async fn a_verified_caller_reaches_the_unit_as_its_own_session_and_gets_the_repl
     assert_eq!(structured["value"]["reason"]["kind"], json!("write"));
     assert!(operation_id.starts_with(MINTED_PREFIX), "{operation_id}");
     assert_eq!(
-        uuid::Uuid::parse_str(&operation_id).unwrap().get_version_num(),
+        uuid::Uuid::parse_str(&operation_id)
+            .unwrap()
+            .get_version_num(),
         7
     );
     let admitted = unit.admitted.lock().unwrap().clone();
@@ -378,8 +386,7 @@ async fn the_owner_socket_gates_approval_tools_on_a_verified_session_too() {
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
-            .unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let socket = directory.path().join("control.sock");
     let (config, unit, registry) = configured(directory.path());

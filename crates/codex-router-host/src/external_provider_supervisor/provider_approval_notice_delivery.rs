@@ -13,7 +13,9 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use collaboration_protocol::{ConversationOperationFailure, OperationId, ProviderOperationEffect, SessionRef};
+use collaboration_protocol::{
+    ConversationOperationFailure, OperationId, ProviderOperationEffect, SessionRef,
+};
 use futures_util::future::BoxFuture;
 use provider_session_machines::{
     SessionGeneration,
@@ -40,10 +42,39 @@ pub(crate) type NoticeCredentials =
 
 /// The exact run a notice was resolved on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ParentRun {
-    owner: OwnerAddress,
-    generation: SessionGeneration,
+pub(crate) struct ParentRun {
+    pub(crate) owner: OwnerAddress,
+    pub(crate) generation: SessionGeneration,
 }
+
+/// Runs of one session in the order they began. An owner installed later has a later
+/// incarnation (the registry mints each as a UUIDv7, which orders by its minting), and within
+/// one owner each run takes the last generation plus one. The connection epoch only breaks
+/// ties, so the order agrees with equality.
+impl Ord for ParentRun {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (
+            self.owner.incarnation,
+            self.generation,
+            self.owner.connection_epoch,
+        )
+            .cmp(&(
+                other.owner.incarnation,
+                other.generation,
+                other.owner.connection_epoch,
+            ))
+    }
+}
+
+impl PartialOrd for ParentRun {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// How many times one notice re-resolves the parent's run after finding it replaced
+/// mid-delivery, before answering `Failed` so Central offers it again.
+const RUN_RESOLUTION_ATTEMPTS: usize = 3;
 
 type Queues = Mutex<BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>>;
 
@@ -67,6 +98,41 @@ impl ExternalProviderSupervisor {
             credentials,
             busy: Mutex::default(),
         })))
+    }
+}
+
+/// One attempt's result: Central's answer, or the run was replaced and the notice goes to
+/// the session's current run instead.
+enum RunDelivery {
+    Answered(ApprovalNoticeDelivery),
+    RunReplaced,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ExternalProviderSupervisor {
+    /// The notice port a Host composes, reading `credentials.sqlite` through `credentials`
+    /// once it is installed: for the joined suites, which start the message system first.
+    pub fn approval_notice_delivery_port_for_test(
+        self: &Arc<Self>,
+        credentials: Arc<
+            OnceLock<Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>>,
+        >,
+    ) -> Arc<dyn ApprovalNoticeDeliveryPort> {
+        self.approval_notice_delivery_port(credentials)
+    }
+
+    /// The session-proof owner the Host gives the approval, wake and schedule units.
+    pub fn session_proof_for_test(&self) -> switchboard_session_registration::WakeSessionProof {
+        self.wake_session_proof()
+    }
+
+    /// Startup's registration reconciliation, after which registered sessions' proofs are
+    /// readable, as `start_message_services` runs it.
+    pub async fn start_central_registration_reconciliation_for_test(
+        &self,
+        status: watch::Receiver<switchboard_message_system::MessageSystemObservation>,
+    ) {
+        self.start_central_registration_reconciliation(status).await;
     }
 }
 
@@ -116,42 +182,97 @@ impl ApprovalNoticeAdapter {
             Ok(None) => return ApprovalNoticeDelivery::NotHere,
             Err(()) => return ApprovalNoticeDelivery::Failed,
         };
+        for _ in 0..RUN_RESOLUTION_ATTEMPTS {
+            match self
+                .deliver_to_current_run(&session, &target, &request_id)
+                .await
+            {
+                RunDelivery::Answered(delivery) => return delivery,
+                RunDelivery::RunReplaced => {}
+            }
+        }
+        ApprovalNoticeDelivery::Failed
+    }
+
+    /// One delivery attempt on the run the session's owner shows now.
+    async fn deliver_to_current_run(
+        &self,
+        session: &CentralSessionId,
+        target: &SessionRef,
+        request_id: &ApprovalRequestId,
+    ) -> RunDelivery {
         let Some(owner) = self
             .0
             .supervisor
             .owner_door(&target.endpoint)
-            .and_then(|door| door.existing(&target))
+            .and_then(|door| door.existing(target))
         else {
-            return ApprovalNoticeDelivery::NotHere;
+            return RunDelivery::Answered(ApprovalNoticeDelivery::NotHere);
         };
         let snapshots = owner.snapshots();
         let snapshot = snapshots.borrow().clone();
         let SessionLifecycle::Live { generation } = snapshot.lifecycle else {
-            return ApprovalNoticeDelivery::NotHere;
+            return RunDelivery::Answered(ApprovalNoticeDelivery::NotHere);
         };
         let run = ParentRun {
             owner: snapshot.owner,
             generation,
         };
         if matches!(run_state(&snapshot, run), RunState::Idle) {
-            let prompt = single_notice_prompt(&request_id);
-            match self.submit(&target, run, prompt).await {
-                DrainSettlement::Accepted => return ApprovalNoticeDelivery::Received,
-                DrainSettlement::Terminal => return ApprovalNoticeDelivery::NotHere,
-                DrainSettlement::Definite | DrainSettlement::Uncertain => {
-                    return ApprovalNoticeDelivery::Failed;
+            let prompt = single_notice_prompt(request_id);
+            match self.submit(target, run, prompt).await {
+                DrainSettlement::Accepted => {
+                    return RunDelivery::Answered(ApprovalNoticeDelivery::Received);
                 }
-                // The run turned busy first: keep the id for its next idle boundary.
+                DrainSettlement::Terminal => {
+                    return RunDelivery::Answered(ApprovalNoticeDelivery::NotHere);
+                }
+                DrainSettlement::Definite | DrainSettlement::Uncertain => {
+                    return RunDelivery::Answered(ApprovalNoticeDelivery::Failed);
+                }
+                // The run turned busy first, or was replaced while the prompt was out.
                 DrainSettlement::BusyRace => {}
             }
         }
-        let retained = self.queues().retain(&session, run, request_id);
+        RunDelivery::Answered(
+            match self.retain_for_run(session, target, run, request_id, snapshots) {
+                Retained::StartedQueue | Retained::Joined => ApprovalNoticeDelivery::Received,
+                Retained::Stale => return RunDelivery::RunReplaced,
+            },
+        )
+    }
+
+    /// Keeps the id for `run` only while `run` is still the session's live run and no later
+    /// run owns its queue; the first notice of a run's queue starts that run's watcher.
+    fn retain_for_run(
+        &self,
+        session: &CentralSessionId,
+        target: &SessionRef,
+        run: ParentRun,
+        request_id: &ApprovalRequestId,
+        snapshots: watch::Receiver<SessionSnapshot>,
+    ) -> Retained {
+        // Checked under the queue lock against the owner the session has now: a run replaced
+        // since it was resolved (a new generation, or a new owner) keeps nothing, so
+        // `Received` is never answered for a run that can no longer drain.
+        let retained = {
+            let mut queues = self.queues();
+            if self.current_run(target) != Some(run) {
+                return Retained::Stale;
+            }
+            queues.retain(session, run, request_id.clone())
+        };
         if retained == Retained::StartedQueue {
             // The watcher owns the first idle boundary after this notice.
             let adapter = self.clone();
-            tokio::spawn(async move { adapter.drain_when_idle(session, target, run, snapshots).await });
+            let (session, target) = (session.clone(), target.clone());
+            tokio::spawn(async move {
+                adapter
+                    .drain_when_idle(session, target, run, snapshots)
+                    .await;
+            });
         }
-        ApprovalNoticeDelivery::Received
+        retained
     }
 
     /// One watcher per queued run: at each idle boundary of that exact run, one batched prompt.
@@ -184,7 +305,9 @@ impl ApprovalNoticeAdapter {
             let Some(batch) = taken else {
                 return;
             };
-            let settlement = self.submit(&target, run, batched_notice_prompt(&batch)).await;
+            let settlement = self
+                .submit(&target, run, batched_notice_prompt(&batch))
+                .await;
             let after = self.queues().settle(&session, run, batch, settlement);
             match after {
                 AfterDrain::Done => return,
@@ -198,7 +321,27 @@ impl ApprovalNoticeAdapter {
         }
     }
 
-    fn queues(&self) -> std::sync::MutexGuard<'_, BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>> {
+    /// The live run of the owner the session has now, if any.
+    fn current_run(&self, target: &SessionRef) -> Option<ParentRun> {
+        let owner = self
+            .0
+            .supervisor
+            .owner_door(&target.endpoint)
+            .and_then(|door| door.existing(target))?;
+        let snapshot = owner.snapshots().borrow().clone();
+        let SessionLifecycle::Live { generation } = snapshot.lifecycle else {
+            return None;
+        };
+        Some(ParentRun {
+            owner: snapshot.owner,
+            generation,
+        })
+    }
+
+    fn queues(
+        &self,
+    ) -> std::sync::MutexGuard<'_, BusyNotices<CentralSessionId, ParentRun, ApprovalRequestId>>
+    {
         self.0.busy.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -229,7 +372,13 @@ impl ApprovalNoticeAdapter {
     /// One id-only prompt on exactly `run`, and how it ended.
     async fn submit(&self, target: &SessionRef, run: ParentRun, text: String) -> DrainSettlement {
         let supervisor = &self.0.supervisor;
-        let Ok(Some(record)) = supervisor.inner.store.lock().await.session_record(target).await
+        let Ok(Some(record)) = supervisor
+            .inner
+            .store
+            .lock()
+            .await
+            .session_record(target)
+            .await
         else {
             return DrainSettlement::Definite;
         };

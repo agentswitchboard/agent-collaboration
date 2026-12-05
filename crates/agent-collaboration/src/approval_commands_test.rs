@@ -47,7 +47,10 @@ fn decide_takes_exactly_one_answer_and_widens_it_through_the_mcp_type() {
         serde_json::to_value(&option.answer).unwrap(),
         json!({"kind": "approval", "optionId": 2})
     );
-    assert_eq!(option.operation_id, None, "the Router mints the id");
+    assert_eq!(
+        option.operation_id, None,
+        "the client mints the id from its clock just before sending"
+    );
     let Ok(ApprovalCall::Decide(declined)) = declined else {
         panic!("expected a decline");
     };
@@ -105,8 +108,14 @@ fn the_hop_one_gate_keeps_its_stage_through_the_client() {
         client_refusal(&refused),
         ApprovalToolRefusal::AuthenticationRequired
     );
-    assert_eq!(client_refusal(&revoked), ApprovalToolRefusal::AuthenticationRequired);
-    assert_eq!(client_refusal(&mismatch), ApprovalToolRefusal::InvalidCaller);
+    assert_eq!(
+        client_refusal(&revoked),
+        ApprovalToolRefusal::AuthenticationRequired
+    );
+    assert_eq!(
+        client_refusal(&mismatch),
+        ApprovalToolRefusal::InvalidCaller
+    );
     assert_eq!(
         client_refusal(&ClientError::Timeout),
         ApprovalToolRefusal::TransportUnavailable

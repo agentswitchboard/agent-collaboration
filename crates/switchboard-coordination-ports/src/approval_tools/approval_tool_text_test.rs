@@ -5,9 +5,7 @@ use super::super::{
     DecideApprovalAsSessionReply, ListApprovalsForSessionReply, PassOnApprovalReply,
     ReadApprovalForSessionReply,
 };
-use super::{
-    approval_decide_text, approval_list_text, approval_pass_on_text, approval_read_text,
-};
+use super::{approval_decide_text, approval_list_text, approval_pass_on_text, approval_read_text};
 
 const REQUEST: &str = "019f0000-0000-7000-8000-000000000001";
 const SESSION: &str = "019f0000-0000-7000-8000-000000000004";

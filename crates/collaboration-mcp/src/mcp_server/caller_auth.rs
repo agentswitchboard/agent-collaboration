@@ -102,14 +102,14 @@ pub(super) fn require_verified_session_caller(
 ) -> Result<(), Box<CallToolResult>> {
     match caller {
         McpAuthenticatedCaller::Session(_) => Ok(()),
-        McpAuthenticatedCaller::Unproven => Err(Box::new(structured_tool_error(
-            serde_json::json!({
+        McpAuthenticatedCaller::Unproven => {
+            Err(Box::new(structured_tool_error(serde_json::json!({
                 "kind": "authenticationRequired",
                 "stage": "authentication",
                 "effect": "none",
                 "message": "approval tools require the calling session's own Hop 1 bearer token",
-            }),
-        ))),
+            }))))
+        }
     }
 }
 

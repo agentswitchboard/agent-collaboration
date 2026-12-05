@@ -139,9 +139,7 @@ pub fn approval_pass_on_text(result: &ApprovalToolResult<PassOnApprovalReply>) -
             ApprovalDestination::Session { session_id } => {
                 format!("Passed on to parent session {session_id}.")
             }
-            ApprovalDestination::People {} => {
-                "Passed on to the organization's people.".to_owned()
-            }
+            ApprovalDestination::People {} => "Passed on to the organization's people.".to_owned(),
         },
         PassOnApprovalReply::AlreadyDecided { by, at } => format!(
             "Already decided by {} at {}. Nothing was passed on.",

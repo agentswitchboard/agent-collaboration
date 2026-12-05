@@ -10,7 +10,8 @@
 //! race hands the taken batch back and it merges with the fresh one inside the same cap. Any
 //! other drain ending clears only the taken batch: Central still holds every request, pullable
 //! with `approval_list` and re-offered on reconnect, so nothing is retried here. A batch taken
-//! for a run that has since been replaced never touches the replacement's queue.
+//! for a run that has since been replaced never touches the replacement's queue, and a notice
+//! that arrives late for an earlier run than the queue's own is refused, never kept over it.
 //!
 //! Nothing here is durable: Central owns unread notice debt (`approvals/D40`).
 
@@ -100,6 +101,9 @@ pub(crate) enum AfterDrain {
 pub(crate) enum Retained {
     StartedQueue,
     Joined,
+    /// The session's queue already belongs to a later run: nothing was kept, and the later
+    /// run's queue is untouched. The caller delivers to the current run instead.
+    Stale,
 }
 
 struct SessionNotices<Run, Id> {
@@ -121,8 +125,11 @@ impl<Key, Run, Id> Default for BusyNotices<Key, Run, Id> {
     }
 }
 
-impl<Key: Ord + Clone, Run: Eq + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
-    /// Keeps `id` for `run`. A queue kept for any other run of the session is discarded first.
+impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
+    /// Keeps `id` for `run`. Runs are ordered: a queue kept for an earlier run of the session
+    /// is discarded first, and a notice resolved on an earlier run than the queue's own is
+    /// refused as `Stale`, so a late arrival for a replaced run never erases the later run's
+    /// acknowledged ids.
     pub(crate) fn retain(&mut self, key: &Key, run: Run, id: Id) -> Retained {
         let fresh = || SessionNotices {
             run,
@@ -131,6 +138,7 @@ impl<Key: Ord + Clone, Run: Eq + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
         };
         let (session, retained) = match self.sessions.get_mut(key) {
             Some(session) if session.run == run => (session, Retained::Joined),
+            Some(session) if session.run > run => return Retained::Stale,
             Some(session) => {
                 *session = fresh();
                 (session, Retained::StartedQueue)

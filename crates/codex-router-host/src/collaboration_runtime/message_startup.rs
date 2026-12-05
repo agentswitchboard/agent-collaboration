@@ -19,10 +19,10 @@ use switchboard_message_custody::{
         RecipientSessionDirectory, RecipientSessionSources,
     },
 };
+use switchboard_message_system::approval_tool_port::ApprovalCoordinator;
 use switchboard_message_system::keep_warm_tool_port::{
     KeepWarmCoordinator, KeepWarmRuntimePolicyClient,
 };
-use switchboard_message_system::approval_tool_port::ApprovalCoordinator;
 use switchboard_message_system::wake_tool_port::WakeCoordinator;
 use switchboard_message_system::{MessageFront, MessageRoots, MessageSystem, MessageSystemEvents};
 use switchboard_message_system::{
@@ -153,8 +153,7 @@ pub(super) async fn start_message_services(
     }
     // `credentials.sqlite` opens after the message system starts; the notice port reads it
     // through this slot and answers `Failed` (Central re-offers) until it is installed.
-    let notice_credentials: crate::external_provider_supervisor::NoticeCredentials =
-        Arc::default();
+    let notice_credentials: crate::external_provider_supervisor::NoticeCredentials = Arc::default();
     if let Some(supervisor) = &inventories.provider_supervisor {
         events = events.with_approval_notice_delivery(
             supervisor.approval_notice_delivery_port(Arc::clone(&notice_credentials)),

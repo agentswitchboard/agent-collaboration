@@ -22,8 +22,9 @@ struct RouterRoot {
 
 impl RouterRoot {
     fn new() -> Self {
-        // `/tmp` keeps the served socket path under the Unix socket length limit.
-        let root = tempfile::tempdir_in("/tmp").unwrap();
+        // The process temporary directory, so a sandbox that forbids the system `/tmp` still
+        // runs these tests.
+        let root = tempfile::tempdir().unwrap();
         // An enrolled Router root is owner-only, as `codex-router enroll` makes it.
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         for directory in ["agent-communication", "mcp-tokens"] {
@@ -220,7 +221,7 @@ fn malformed_token_content_fails_locally_before_any_call() {
 fn a_token_directory_that_is_a_symlink_fails_loudly() {
     // Arrange
     let router = RouterRoot::new();
-    let elsewhere = tempfile::tempdir_in("/tmp").unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
     let directory = router.root.path().join("mcp-tokens");
     std::fs::remove_dir(&directory).unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), &directory).unwrap();

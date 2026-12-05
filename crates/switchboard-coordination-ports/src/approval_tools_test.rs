@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use super::{
     ApprovalDecideArguments, ApprovalListArguments, ApprovalLostAnswer, ApprovalOperationId,
-    ApprovalPassOnArguments, ApprovalToolRefusal, ApprovalToolResult,
-    DecideApprovalAsSessionReply, ListApprovalsForSessionReply, PassOnApprovalReply,
+    ApprovalPassOnArguments, ApprovalToolRefusal, ApprovalToolResult, DecideApprovalAsSessionReply,
+    ListApprovalsForSessionReply, PassOnApprovalReply,
 };
 
 const REQUEST: &str = "019f0000-0000-7000-8000-000000000001";
@@ -26,9 +26,7 @@ fn operation_id(text: &str) -> ApprovalOperationId {
 #[test]
 fn a_parent_answer_never_decodes_as_an_unproven_call_decision() {
     // Arrange: the wire `Answer` has three kinds; a parent may send only the first two.
-    let decide = |answer: Value| {
-        json!({"callerSessionId": "provider/session", "requestId": REQUEST, "answer": answer})
-    };
+    let decide = |answer: Value| json!({"callerSessionId": "provider/session", "requestId": REQUEST, "answer": answer});
 
     // Act / Assert
     assert!(
@@ -160,9 +158,9 @@ fn a_lost_write_names_its_operation_id_and_differs_from_a_lost_read() {
             operation_id: operation_id(MINTED),
         }),
     );
-    let read = ApprovalToolResult::<PassOnApprovalReply>::Refused(
-        ApprovalToolRefusal::AnswerLost(ApprovalLostAnswer::Read {}),
-    );
+    let read = ApprovalToolResult::<PassOnApprovalReply>::Refused(ApprovalToolRefusal::AnswerLost(
+        ApprovalLostAnswer::Read {},
+    ));
 
     // Act
     let write_json = serde_json::to_value(&write).unwrap();
@@ -188,13 +186,25 @@ fn a_lost_write_names_its_operation_id_and_differs_from_a_lost_read() {
 #[test]
 fn every_refusal_stage_has_its_own_wire_kind() {
     let stages = [
-        (ApprovalToolRefusal::AuthenticationRequired, "authenticationRequired"),
-        (ApprovalToolRefusal::SessionNotAdmitted, "sessionNotAdmitted"),
-        (ApprovalToolRefusal::SessionProofNotAccepted, "sessionProofNotAccepted"),
+        (
+            ApprovalToolRefusal::AuthenticationRequired,
+            "authenticationRequired",
+        ),
+        (
+            ApprovalToolRefusal::SessionNotAdmitted,
+            "sessionNotAdmitted",
+        ),
+        (
+            ApprovalToolRefusal::SessionProofNotAccepted,
+            "sessionProofNotAccepted",
+        ),
         (ApprovalToolRefusal::NoCentralLink, "noCentralLink"),
     ];
     for (refusal, kind) in stages {
-        assert_eq!(serde_json::to_value(&refusal).unwrap(), json!({"kind": kind}));
+        assert_eq!(
+            serde_json::to_value(&refusal).unwrap(),
+            json!({"kind": kind})
+        );
     }
 }
 

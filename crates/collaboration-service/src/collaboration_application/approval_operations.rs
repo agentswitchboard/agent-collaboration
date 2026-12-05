@@ -10,10 +10,9 @@ use std::sync::Arc;
 use switchboard_coordination_ports::{
     approval_tools::{
         AdmittedLocalSession, ApprovalCoordinationPort, ApprovalDecideArguments,
-        ApprovalListArguments, ApprovalOperationId, ApprovalPassOnArguments,
-        ApprovalReadArguments, ApprovalToolRefusal, DecideApprovalAsSessionReply,
-        ListApprovalsForSessionReply, PassOnApprovalReply, ReadApprovalForSessionReply,
-        SessionId,
+        ApprovalListArguments, ApprovalOperationId, ApprovalPassOnArguments, ApprovalReadArguments,
+        ApprovalToolRefusal, DecideApprovalAsSessionReply, ListApprovalsForSessionReply,
+        PassOnApprovalReply, ReadApprovalForSessionReply, SessionId,
     },
     message_tools::MessageToolRefusal,
 };
@@ -77,10 +76,7 @@ impl ApprovalOperations {
         caller: &AdmittedLocalSession,
         arguments: ApprovalListArguments,
     ) -> Result<ListApprovalsForSessionReply, ApprovalToolRefusal> {
-        self.services()?
-            .port
-            .list(caller, arguments.cursor)
-            .await
+        self.services()?.port.list(caller, arguments.cursor).await
     }
 
     pub async fn read(

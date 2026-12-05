@@ -18,6 +18,7 @@
 
 use std::sync::Arc;
 
+pub use central_link_protocol::wake_rpc::CentralSessionId;
 use central_link_protocol::{
     LinkCallRefusal, MacCall, MacCallReply,
     approval_rpc::{ApprovalNoticeReply, ApprovalNoticeTarget},
@@ -28,7 +29,6 @@ use switchboard_central_link::{
     lease_source::WorkLinkEnrollment,
     link_lane::{IncomingMacCall, MacCallHandle},
 };
-pub use central_link_protocol::wake_rpc::CentralSessionId;
 pub use switchboard_coordination_ports::approval_tools::ApprovalRequestId;
 use tokio::sync::{RwLock, watch};
 

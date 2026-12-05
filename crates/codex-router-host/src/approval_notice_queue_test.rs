@@ -4,7 +4,9 @@
 //! duplicates coalesce, the first 64 distinct ids stay with `overflowed` once one more came,
 //! a busy race merges the taken batch with fresh arrivals into one deduplicated cap-64 batch
 //! (`overflowed = taken || arrived || unique > 64`), every other drain ending clears only the
-//! taken batch, and an older run's batch never reaches or discards a replacement run's queue.
+//! taken batch, an older run's batch never reaches or discards a replacement run's queue, and
+//! a notice resolved on an older run that lands after a later run kept ids is refused without
+//! touching them. The property history delivers such stale arrivals out of order.
 
 use hegel::generators as gs;
 
@@ -114,6 +116,52 @@ fn an_older_runs_batch_never_reaches_or_discards_the_replacement_runs_queue() {
     assert_eq!(replacement.ids(), [9]);
 }
 
+#[test]
+fn a_late_notice_for_a_replaced_run_never_erases_the_replacements_acknowledged_ids() {
+    // Arrange: the replacement run acknowledged 90 while a notice for the first run was still
+    // being delivered.
+    let mut notices = BusyNotices::<&str, u8, u32>::default();
+    assert_eq!(
+        notices.retain(&PARENT, REPLACEMENT_RUN, 90),
+        Retained::StartedQueue
+    );
+
+    // Act: the first run's delivery lands late.
+    let stale = notices.retain(&PARENT, FIRST_RUN, 11);
+
+    // Assert: refused, and the replacement still drains exactly its own id, once.
+    assert_eq!(stale, Retained::Stale);
+    assert!(notices.take(&PARENT, FIRST_RUN).is_none());
+    let batch = notices.take(&PARENT, REPLACEMENT_RUN).unwrap();
+    assert_eq!(batch.ids(), [90]);
+    assert!(!batch.overflowed());
+    assert_eq!(
+        notices.settle(&PARENT, REPLACEMENT_RUN, batch, DrainSettlement::Accepted),
+        AfterDrain::Done
+    );
+    assert!(notices.take(&PARENT, REPLACEMENT_RUN).is_none());
+}
+
+#[test]
+fn a_late_notice_during_the_replacements_drain_is_refused_and_the_drain_settles_whole() {
+    // Arrange: the replacement's batch is out for draining.
+    let mut notices = BusyNotices::<&str, u8, u32>::default();
+    let _ = notices.retain(&PARENT, REPLACEMENT_RUN, 90);
+    let taken = notices.take(&PARENT, REPLACEMENT_RUN).unwrap();
+
+    // Act
+    let stale = notices.retain(&PARENT, FIRST_RUN, 11);
+    let after = notices.settle(&PARENT, REPLACEMENT_RUN, taken, DrainSettlement::BusyRace);
+
+    // Assert: the busy race hands back exactly the replacement's own id.
+    assert_eq!(stale, Retained::Stale);
+    assert_eq!(after, AfterDrain::WaitForIdle);
+    assert_eq!(
+        notices.pending(&PARENT, REPLACEMENT_RUN).unwrap().ids(),
+        [90]
+    );
+}
+
 /// The oracle: one session's queue as the program design states it.
 #[derive(Clone, Default)]
 struct Oracle {
@@ -135,19 +183,28 @@ impl Oracle {
         }
     }
 
-    /// A notice for another run starts that run's queue; a batch still out for the replaced
-    /// run can no longer land anywhere.
-    fn retain(&mut self, run: u8, id: u32) {
-        if self.run != Some(run) {
-            self.run = Some(run);
-            self.pending.clear();
-            self.overflowed = false;
+    /// A notice for a later run starts that run's queue (a batch still out for the replaced
+    /// run can no longer land anywhere); a notice for an earlier run than the queue's own is
+    /// refused and changes nothing.
+    fn retain(&mut self, run: u8, id: u32) -> bool {
+        match self.run {
+            Some(current) if run < current => return false,
+            Some(current) if run == current => {}
+            Some(_) | None => {
+                self.run = Some(run);
+                self.pending.clear();
+                self.overflowed = false;
+            }
         }
         Self::add(&mut self.pending, &mut self.overflowed, id);
+        true
     }
 
     fn take(&mut self, run: u8) -> bool {
-        let draining = self.out.as_ref().is_some_and(|(out_run, ..)| Some(*out_run) == self.run);
+        let draining = self
+            .out
+            .as_ref()
+            .is_some_and(|(out_run, ..)| Some(*out_run) == self.run);
         if self.run != Some(run) || draining || (self.pending.is_empty() && !self.overflowed) {
             return false;
         }
@@ -178,6 +235,10 @@ impl Oracle {
     }
 }
 
+/// The runs the generator uses: the session's run moves forward through these, and a
+/// concurrent delivery resolved on an earlier one may still land after a later one.
+const RUNS: [u8; 3] = [1, 2, 3];
+
 #[hegel::test(test_cases = 400)]
 fn every_history_matches_the_queue_oracle(case: hegel::TestCase) {
     // Arrange
@@ -185,18 +246,38 @@ fn every_history_matches_the_queue_oracle(case: hegel::TestCase) {
     let mut oracle = Oracle::default();
     let mut out: Option<(u8, NoticeBatch<u32>)> = None;
     let steps = case.draw(gs::integers::<usize>().min_value(1).max_value(200));
-    // A run's (owner, generation) never comes back once replaced, so runs only move forward.
-    let mut replaced = false;
+    // The session's live run only moves forward; the watcher drains only the live run.
+    let mut live = 0_usize;
 
     for _ in 0..steps {
-        replaced |= case.draw(gs::integers::<u8>().min_value(0).max_value(9)) == 0;
-        let run = if replaced { REPLACEMENT_RUN } else { FIRST_RUN };
+        if live + 1 < RUNS.len() && case.draw(gs::integers::<u8>().min_value(0).max_value(9)) == 0 {
+            live += 1;
+        }
+        let run = RUNS[live];
         // Act / Assert
-        match case.draw(gs::integers::<u8>().min_value(0).max_value(4)) {
+        match case.draw(gs::integers::<u8>().min_value(0).max_value(5)) {
             0..=2 => {
                 let id = case.draw(gs::integers::<u32>().min_value(1).max_value(90));
                 let _ = notices.retain(&PARENT, run, id);
-                oracle.retain(run, id);
+                assert!(oracle.retain(run, id));
+            }
+            5 => {
+                // A delivery resolved on any run up to the live one, landing now: possibly
+                // after a later run already kept ids.
+                let resolved_on =
+                    RUNS[case.draw(gs::integers::<usize>().min_value(0).max_value(live))];
+                let id = case.draw(gs::integers::<u32>().min_value(91).max_value(120));
+                let before = notices.pending(&PARENT, run).cloned();
+                let retained = notices.retain(&PARENT, resolved_on, id);
+                let kept = oracle.retain(resolved_on, id);
+                assert_eq!(retained != Retained::Stale, kept);
+                if retained == Retained::Stale {
+                    assert_eq!(
+                        notices.pending(&PARENT, run).cloned(),
+                        before,
+                        "a stale arrival changed the live run's queue"
+                    );
+                }
             }
             3 => {
                 let taken = notices.take(&PARENT, run);
@@ -221,7 +302,7 @@ fn every_history_matches_the_queue_oracle(case: hegel::TestCase) {
                 }
             }
         }
-        for check_run in [FIRST_RUN, REPLACEMENT_RUN] {
+        for check_run in RUNS {
             let actual = notices.pending(&PARENT, check_run);
             if oracle.run == Some(check_run) {
                 let pending = actual.unwrap();

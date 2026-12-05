@@ -158,7 +158,10 @@ impl ApprovalCoordinator {
 fn session_call<Input>(
     proof: LocalSessionCentralProof,
     input: Input,
-) -> (ApprovalServiceTarget, ApprovalSessionCall<SessionSecret, Input>) {
+) -> (
+    ApprovalServiceTarget,
+    ApprovalSessionCall<SessionSecret, Input>,
+) {
     let LocalSessionCentralProof {
         organization_id,
         central_session_id,
@@ -261,8 +264,10 @@ fn approval_reply<Reply>(
         }
         CentralWorkOutcome::RefusedByCentral(LinkCallRefusal::AuthorityLapsed { .. })
         | CentralWorkOutcome::RefusedByLink(_) => Err(Refusal::NoCentralLink),
-        CentralWorkOutcome::NotReached(CallNotReached::InvalidFrame)
-        | CentralWorkOutcome::AnswerLost(CallEnding::InvalidFrame) => Err(Refusal::UnexpectedReply),
+        // Nothing left this Mac: the request itself could not be framed.
+        CentralWorkOutcome::NotReached(CallNotReached::InvalidFrame) => {
+            Err(Refusal::UnexpectedReply)
+        }
         CentralWorkOutcome::NotReached(_)
         | CentralWorkOutcome::RefusedByCentral(
             LinkCallRefusal::UnknownCall
@@ -270,8 +275,11 @@ fn approval_reply<Reply>(
             | LinkCallRefusal::NotPermitted
             | LinkCallRefusal::CentralFault,
         ) => Err(Refusal::TransportUnavailable),
+        // Every ending after dispatch, a reply that did not match its call included: Central may
+        // have committed, so a write keeps the operation id that recovers it.
         CentralWorkOutcome::AnswerLost(
-            CallEnding::Deadline
+            CallEnding::InvalidFrame
+            | CallEnding::Deadline
             | CallEnding::WriterWindowElapsed
             | CallEnding::CarrierClosed(_)
             | CallEnding::TransportLost

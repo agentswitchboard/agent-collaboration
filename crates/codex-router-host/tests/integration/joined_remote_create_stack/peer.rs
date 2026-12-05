@@ -23,9 +23,26 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const PEER_SCRIPT: &str = r#"
 const fs = require('node:fs');
+const net = require('node:net');
 const readline = require('node:readline');
 const capturePath = process.argv[1];
+const tapPath = process.argv[2];
 let seq = 0;
+const endTurn = (id) => process.stdout.write(JSON.stringify({
+  jsonrpc: '2.0', id, result: { stopReason: 'end_turn' },
+}) + '\n');
+// A prompt is reported to the test's tap and answered when the test releases it; with no
+// tap listening it is answered at once.
+const prompted = (msg) => {
+  const text = (msg.params.prompt ?? []).map((block) => block.text ?? '').join('');
+  const tap = net.connect(tapPath);
+  let answered = false;
+  const answer = () => { if (!answered) { answered = true; endTurn(msg.id); } };
+  tap.on('error', answer);
+  tap.on('connect', () => tap.write(JSON.stringify({ sessionId: msg.params.sessionId, text }) + '\n'));
+  tap.on('data', answer);
+  tap.on('close', answer);
+};
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
   if (!line.trim()) return;
@@ -54,6 +71,8 @@ rl.on('line', (line) => {
         ],
       }},
     }) + '\n');
+  } else if (msg.method === 'session/prompt') {
+    prompted(msg);
   } else if (msg.method === 'session/set_mode' || msg.method === 'session/close') {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
   }
@@ -127,7 +146,10 @@ pub(crate) async fn post_mcp_http(
     (status, body)
 }
 
-pub(super) fn peer_launch(capture_path: &Path) -> ExternalProviderLaunch {
+/// The scripted peer: `session/new` is captured to `capture_path`, and each `session/prompt`
+/// is reported to the Unix socket at `prompt_tap` (when a case listens there) and answered
+/// `end_turn` once the case releases it.
+pub(super) fn peer_launch(capture_path: &Path, prompt_tap: &Path) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
         persistence_target: ProviderPersistenceTarget::Unspecified,
         executable: std::path::PathBuf::from("node"),
@@ -135,6 +157,7 @@ pub(super) fn peer_launch(capture_path: &Path) -> ExternalProviderLaunch {
             "-e".to_owned(),
             PEER_SCRIPT.to_owned(),
             capture_path.to_string_lossy().into_owned(),
+            prompt_tap.to_string_lossy().into_owned(),
         ],
         environment: Vec::new(),
     }

@@ -214,7 +214,10 @@ async fn host_acceptance_that_claims_the_gate_first_keeps_received_through_shutd
         async move { gate.shut().await }
     });
     tokio::task::yield_now().await;
-    assert!(!shutdown.is_finished(), "shutdown waits for the accepted delivery");
+    assert!(
+        !shutdown.is_finished(),
+        "shutdown waits for the accepted delivery"
+    );
     release.send(()).unwrap();
     let settled = delivery.await.unwrap();
     shutdown.await.unwrap();

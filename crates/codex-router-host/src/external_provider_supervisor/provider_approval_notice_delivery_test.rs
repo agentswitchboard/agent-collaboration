@@ -8,15 +8,16 @@
 use provider_session_machines::session_owner::RevokeReason;
 
 use super::{
-    DrainSettlement, InputAcceptance, batched_notice_prompt, drain_settlement,
-    single_notice_prompt,
+    DrainSettlement, InputAcceptance, batched_notice_prompt, drain_settlement, single_notice_prompt,
 };
 use crate::approval_notice_queue::BusyNotices;
 
 const FIRST: &str = "019f0000-0000-7000-8000-000000000001";
 
 fn id(index: u32) -> switchboard_message_system::approval_notice_driver::ApprovalRequestId {
-    format!("019f0000-0000-7000-8000-{index:012x}").parse().unwrap()
+    format!("019f0000-0000-7000-8000-{index:012x}")
+        .parse()
+        .unwrap()
 }
 
 #[test]
@@ -44,7 +45,10 @@ fn the_batched_prompt_lists_its_ids_and_says_to_page_until_next_is_null() {
     // Assert
     assert!(prompt.contains(&id(1).to_string()));
     assert!(prompt.contains(&id(64).to_string()));
-    assert!(!prompt.contains(&id(65).to_string()), "only the first 64 are listed");
+    assert!(
+        !prompt.contains(&id(65).to_string()),
+        "only the first 64 are listed"
+    );
     assert!(prompt.contains("More arrived"));
     assert!(prompt.contains("approval_list"));
     assert!(prompt.contains("Page.next until it is null"));

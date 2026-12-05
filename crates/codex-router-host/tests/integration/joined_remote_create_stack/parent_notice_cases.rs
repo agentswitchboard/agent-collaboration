@@ -1,0 +1,218 @@
+//! `approvals/DEL-15` V15 (R52, R53) through the real path: Central's id-only notices reach a
+//! live parent on Mac A through its real link, notice lane and `ExternalProviderSupervisor`.
+//! A busy parent keeps its notices and gets one batched prompt at its next idle boundary
+//! (the first 64, saying more arrived), while `approval_list` pages all 105; after the link
+//! reconnects, Central offers again only what the parent has not read. Each notice is
+//! awaited on Central's own count of answered notice offers, never on time.
+#![expect(
+    clippy::unwrap_used,
+    reason = "Joined E2E cases fail at the unexpected boundary."
+)]
+
+use std::collections::BTreeSet;
+
+use router_clock::RuntimeClock as _;
+use serde_json::{Value, json};
+use workspace_ids::ApprovalRequestId;
+
+use super::fixture::TwoMacRemoteCreateStack;
+use super::parent_approval_support::{
+    ChildHolder, central_rows, coordination, notices_answered, parent_proof, text,
+};
+
+const PARENT_OPERATION: &str = "019a0000-0000-7000-8000-00000000d161";
+const MORE_ARRIVED: &str = "More arrived than are listed here.";
+const PAGE_HINT: &str = "following Page.next until it is null";
+/// Runtime turns given to pending I/O before the reconnect drive moves time.
+const IDLE_TURNS_BEFORE_TIME_MOVES: u32 = 256;
+
+/// Every request the parent can page through, following `next` until it is null.
+async fn list_all(stack: &TwoMacRemoteCreateStack, bearer: &str) -> Vec<String> {
+    let mut listed = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let arguments = if cursor.is_null() {
+            json!({})
+        } else {
+            json!({"cursor": cursor})
+        };
+        let page = coordination(stack, Some(bearer), "approval_list", arguments).await;
+        let page = page.returned();
+        for item in page["items"].as_array().unwrap() {
+            listed.push(item["requestId"].as_str().unwrap().to_owned());
+        }
+        cursor = page["next"].clone();
+        if cursor.is_null() {
+            return listed;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_busy_parent_drains_one_batch_of_the_first_64_and_pages_all_105() {
+    // Arrange: a live parent and its delegate child.
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let tap = stack.mac_a.prompt_tap();
+    let (parent, _, bearer) = stack
+        .mac_a
+        .start_operator_session(
+            PARENT_OPERATION,
+            stack.workspace_a.clone(),
+            stack.mac_a.root.path(),
+        )
+        .await;
+    let proof = parent_proof(&stack, &parent).await;
+    let mut holder = ChildHolder::open(&stack).await;
+    let child = holder.delegate_of(&stack, &proof.central_session_id).await;
+
+    // Act: the first notice starts a turn the case keeps open, so the parent is busy for the
+    // other 104, each answered by the Mac before the next is raised.
+    let mut requests: Vec<ApprovalRequestId> = vec![holder.raise(&child, 1).await];
+    let first_turn = tap.next().await;
+    assert!(first_turn.text.contains(requests[0].as_str()));
+    notices_answered(&stack, 1).await;
+    for ordinal in 2..=105_u16 {
+        requests.push(holder.raise(&child, ordinal).await);
+        notices_answered(&stack, u64::from(ordinal)).await;
+    }
+    first_turn.release().await;
+    let batch = tap.next().await;
+
+    // Assert (R53): one batched prompt at the idle boundary, naming the first 64 queued ids
+    // in arrival order and no later one, saying more arrived and how to page them all.
+    assert_eq!(batch.session_id, String::from(parent.session_id.clone()));
+    let queued = &requests[1..];
+    let positions: Vec<usize> = queued[..64]
+        .iter()
+        .map(|request| {
+            batch
+                .text
+                .find(request.as_str())
+                .unwrap_or_else(|| panic!("{request} missing: {}", batch.text))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "the batch lists its ids out of arrival order: {}",
+        batch.text
+    );
+    for request in &queued[64..] {
+        assert!(!batch.text.contains(request.as_str()), "{request}");
+    }
+    assert!(batch.text.contains(MORE_ARRIVED), "{}", batch.text);
+    assert!(batch.text.contains(PAGE_HINT), "{}", batch.text);
+    batch.release().await;
+
+    // Assert (R50): paging from the start reaches every one of the 105, once each.
+    let listed = list_all(&stack, &bearer).await;
+    assert_eq!(listed.len(), 105, "{listed:?}");
+    let expected: BTreeSet<_> = requests.iter().map(|id| id.as_str().to_owned()).collect();
+    assert_eq!(listed.into_iter().collect::<BTreeSet<_>>(), expected);
+
+    drop(holder);
+    stack.close().await;
+}
+
+#[tokio::test]
+async fn after_the_link_reconnects_central_offers_again_only_what_the_parent_has_not_read() {
+    // Arrange: two delivered notices; the parent reads the first.
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let tap = stack.mac_a.prompt_tap();
+    let (parent, parent_central, bearer) = stack
+        .mac_a
+        .start_operator_session(
+            PARENT_OPERATION,
+            stack.workspace_a.clone(),
+            stack.mac_a.root.path(),
+        )
+        .await;
+    let proof = parent_proof(&stack, &parent).await;
+    let mut holder = ChildHolder::open(&stack).await;
+    let child = holder.delegate_of(&stack, &proof.central_session_id).await;
+    let read = holder.raise(&child, 1).await;
+    tap.next().await.release().await;
+    let unread = holder.raise(&child, 2).await;
+    tap.next().await.release().await;
+    let viewed = coordination(
+        &stack,
+        Some(&bearer),
+        "approval_read",
+        json!({"requestId": read}),
+    )
+    .await;
+    assert_eq!(viewed.returned()["kind"], "request");
+    let first_reads = central_rows(
+        &stack,
+        "SELECT request_id, CASE WHEN first_read_at IS NULL THEN 'unread' ELSE 'read' END \
+         FROM approval_request_destinations WHERE session_id=? ORDER BY request_id",
+        &[parent_central.as_str()],
+    )
+    .await;
+    assert_eq!(
+        first_reads,
+        vec![
+            vec![text(read.as_str()), text("read")],
+            vec![text(unread.as_str()), text("unread")],
+        ]
+    );
+
+    // Act: Mac A's physical link is retired and dials again, as after a network loss.
+    let calls = stack.mac_a.mac.system.central_calls();
+    let previous = calls.registered_link().unwrap();
+    let checkpoint = stack.clock.wait_checkpoint();
+    calls.request_retirement(&previous);
+    let next_link = calls.next_registered_link(Some(&previous));
+    tokio::pin!(next_link);
+    let mut idle_turns = 0_u32;
+    let reconnected = loop {
+        tokio::select! {
+            biased;
+            resolved = &mut next_link => break resolved,
+            () = tokio::task::yield_now() => {
+                // Once the runtime has had turns to finish pending I/O, time moves to the
+                // earliest wait still outstanding since the retirement (a redial backoff of
+                // any length), never past it.
+                idle_turns += 1;
+                if idle_turns < IDLE_TURNS_BEFORE_TIME_MOVES {
+                    continue;
+                }
+                idle_turns = 0;
+                let now = stack.clock.monotonic_now();
+                if let Some(earliest) = stack
+                    .clock
+                    .wait_registrations_since(checkpoint)
+                    .into_iter()
+                    .filter(|wait| !wait.dropped && wait.deadline > now)
+                    .map(|wait| wait.deadline)
+                    .min()
+                {
+                    stack
+                        .clock
+                        .advance(earliest.saturating_duration_since(now))
+                        .unwrap();
+                }
+            }
+        }
+    };
+    assert!(matches!(reconnected, Some(Ok(ref link)) if link != &previous));
+    // Central's recovery on the new connection offered the parent's unread notice, and the
+    // Mac answered it.
+    notices_answered(&stack, 3).await;
+
+    // Assert (R52, R9): the parent is told again only of the request it has not read.
+    let offered_again = tap.next().await;
+    assert!(
+        offered_again.text.contains(unread.as_str()),
+        "{}",
+        offered_again.text
+    );
+    assert!(
+        !offered_again.text.contains(read.as_str()),
+        "{}",
+        offered_again.text
+    );
+    offered_again.release().await;
+
+    drop(holder);
+    stack.close().await;
+}

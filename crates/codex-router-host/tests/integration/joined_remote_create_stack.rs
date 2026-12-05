@@ -1,5 +1,6 @@
 //! Two-Mac + real Tokio Central + real Person WS + real Hop 1 MCP + real ACP E2E proof
-//! for Goal #2 (Cross-Mac `CreateSession` over Central `CallMac`, #487).
+//! for Goal #2 (Cross-Mac `CreateSession` over Central `CallMac`, #487), and for a live
+//! parent's approval tools and notices (`approvals/DEL-15`, V13 and V15).
 
 #[path = "joined_remote_create_stack/fixture.rs"]
 mod fixture;
@@ -11,6 +12,16 @@ mod interactive_admission_cases;
 mod interactive_admission_cli_case;
 #[path = "joined_remote_create_stack/interactive_admission_guard_cases.rs"]
 mod interactive_admission_guard_cases;
+#[path = "joined_remote_create_stack/parent_approval_cases.rs"]
+mod parent_approval_cases;
+#[path = "joined_remote_create_stack/parent_approval_cli_case.rs"]
+mod parent_approval_cli_case;
+#[path = "joined_remote_create_stack/parent_approval_support.rs"]
+mod parent_approval_support;
+#[path = "joined_remote_create_stack/parent_notice_cases.rs"]
+mod parent_notice_cases;
+#[path = "joined_remote_create_stack/parent_notice_link_case.rs"]
+mod parent_notice_link_case;
 
 use std::time::Duration;
 

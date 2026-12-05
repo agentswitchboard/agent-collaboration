@@ -169,9 +169,7 @@ impl LocalSessionProofProvider for ProofOwner {
 
 fn coordinator(script: Script, holds_proof: bool) -> (ApprovalCoordinator, Arc<ScriptedLink>) {
     let link = ScriptedLink::new(script);
-    let clock = Arc::new(ManualClock::new(
-        "2026-12-05T10:00:00Z".parse().unwrap(),
-    ));
+    let clock = Arc::new(ManualClock::new("2026-12-05T10:00:00Z".parse().unwrap()));
     let coordinator = ApprovalCoordinator::with_link(
         Box::new(link.clone()),
         Arc::new(ProofOwner {
@@ -194,8 +192,10 @@ fn decide_call() -> ApprovalDecideCall {
     ApprovalDecideCall {
         request_id: REQUEST.parse().unwrap(),
         operation_id: OPERATION.parse().unwrap(),
-        answer: serde_json::from_value::<ProviderAnswer>(json!({"kind": "approval", "optionId": 1}))
-            .unwrap(),
+        answer: serde_json::from_value::<ProviderAnswer>(
+            json!({"kind": "approval", "optionId": 1}),
+        )
+        .unwrap(),
     }
 }
 
@@ -319,11 +319,13 @@ async fn centrals_proof_refusal_is_its_own_stage_not_a_link_outage() {
 }
 
 #[test]
-fn every_lost_ending_but_an_invalid_frame_keeps_the_write_recoverable() {
+fn every_ending_after_dispatch_keeps_the_write_recoverable() {
     let lost = ApprovalLostAnswer::Write {
         operation_id: OPERATION.parse().unwrap(),
     };
+    // A reply that did not match its call is no proof the write had no effect.
     for ending in [
+        CallEnding::InvalidFrame,
         CallEnding::Deadline,
         CallEnding::WriterWindowElapsed,
         CallEnding::TransportLost,
@@ -338,9 +340,10 @@ fn every_lost_ending_but_an_invalid_frame_keeps_the_write_recoverable() {
             Err(ApprovalToolRefusal::AnswerLost(lost.clone()))
         );
     }
+    // Only a request that never left this Mac is an unexpected-reply refusal with no id.
     assert_eq!(
         approval_reply::<()>(
-            CentralWorkOutcome::AnswerLost(CallEnding::InvalidFrame),
+            CentralWorkOutcome::NotReached(CallNotReached::InvalidFrame),
             lost
         ),
         Err(ApprovalToolRefusal::UnexpectedReply)

@@ -27,6 +27,7 @@ mod interactive_session_bearers;
 pub(crate) use interactive_session_bearers::HostInteractiveSessionBearers;
 #[cfg(any(test, feature = "test-support"))]
 pub use interactive_session_bearers::HostInteractiveSessionBearers;
+mod approval_notice_queue;
 mod explicit_app_server_restart;
 mod explicit_router_restart;
 mod external_provider_runtime;
@@ -59,7 +60,6 @@ mod session_owner_scripted_harness_test;
 pub mod session_owner_storage;
 #[path = "external_provider_supervisor/wake_notice.rs"]
 mod wake_notice;
-mod approval_notice_queue;
 #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
 mod session_owner_work_observation {
     pub(crate) use acp_client_runtime::work_call_observation::{

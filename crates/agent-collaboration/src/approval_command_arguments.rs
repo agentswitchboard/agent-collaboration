@@ -7,8 +7,8 @@
 
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use collaboration_client::switchboard_coordination_ports::approval_tools::{
-    ApprovalDecideArguments, ApprovalListArguments, ApprovalPassOnArguments,
-    ApprovalReadArguments, ApprovalToolRefusal, SessionId,
+    ApprovalDecideArguments, ApprovalListArguments, ApprovalPassOnArguments, ApprovalReadArguments,
+    ApprovalToolRefusal, SessionId,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};

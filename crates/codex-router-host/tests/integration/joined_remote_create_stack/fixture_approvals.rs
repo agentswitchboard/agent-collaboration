@@ -1,0 +1,203 @@
+//! The parent-session approval parts of one joined Mac (`approvals/DEL-15`), composed as the
+//! Host composes them: `ApprovalOperations` over the real `ApprovalCoordinator`, the Mac's
+//! own work link and the supervisor's session-proof owner, admitting only sessions this Mac's
+//! provider store holds. The prompt tap, through which a case sees every prompt the scripted
+//! peer receives and decides when its turn ends. And a hold at the Host's notice port.
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "Joined E2E fixture fails immediately on broken setup preconditions."
+)]
+
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
+
+use codex_router_host::ExternalProviderSupervisor;
+use collaboration_protocol::{EndpointRef, SessionId, SessionRef};
+use collaboration_service::collaboration_application::{
+    approval_operations::ApprovalOperations,
+    message_operations::{MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission},
+};
+use futures_util::future::BoxFuture;
+use router_clock::RuntimeClock;
+use serde_json::Value;
+use switchboard_message_system::{
+    approval_notice_driver::{
+        ApprovalNoticeDelivery, ApprovalNoticeDeliveryPort, ApprovalRequestId, CentralSessionId,
+    },
+    approval_tool_port::ApprovalCoordinator,
+    test_support::RunningFixtureMac,
+};
+use switchboard_session_store::ProviderOperationStore;
+use tokio::{
+    io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
+    net::{UnixListener, UnixStream},
+    sync::{Mutex, watch},
+};
+use workspace_ids::MachineId;
+
+/// Admits a reported session only when this Mac's provider store holds it.
+struct ProviderStoreSessions {
+    endpoint: EndpointRef,
+    store: Arc<Mutex<ProviderOperationStore>>,
+}
+
+impl MessageSessionDirectory for ProviderStoreSessions {
+    fn lookup<'lookup>(
+        &'lookup self,
+        session_id: &'lookup switchboard_coordination_ports::message_tools::SessionId,
+    ) -> Pin<Box<dyn Future<Output = MessageSessionPresence> + Send + 'lookup>> {
+        Box::pin(async move {
+            let Ok(local) = SessionId::try_from(session_id.as_str().to_owned()) else {
+                return MessageSessionPresence::UnknownSession;
+            };
+            let target = SessionRef {
+                endpoint: self.endpoint.clone(),
+                session_id: local,
+            };
+            match self.store.lock().await.session_record(&target).await {
+                Ok(Some(_)) => MessageSessionPresence::KnownOnce,
+                Ok(None) => MessageSessionPresence::UnknownSession,
+                Err(_) => MessageSessionPresence::CouldNotTell,
+            }
+        })
+    }
+}
+
+/// The approval family a Host composes for this Mac.
+pub(super) fn approval_operations(
+    mac: &RunningFixtureMac,
+    supervisor: &ExternalProviderSupervisor,
+    machine_id: MachineId,
+    endpoint: EndpointRef,
+    store: Arc<Mutex<ProviderOperationStore>>,
+    clock: Arc<dyn RuntimeClock>,
+) -> ApprovalOperations {
+    let admission = Arc::new(V0MessageAdmission::new(
+        machine_id.as_str().parse().unwrap(),
+        Arc::new(ProviderStoreSessions { endpoint, store }),
+    ));
+    let coordinator = ApprovalCoordinator::new(
+        mac.system.central_calls(),
+        Arc::new(supervisor.session_proof_for_test()),
+        clock.clone(),
+    );
+    ApprovalOperations::new(admission, Arc::new(coordinator), clock)
+}
+
+/// A case's hold at the Host's notice port: the link, demux, notice lane and writer in front of
+/// it are the real ones, and so is the Host port behind it. Open unless a case closes it.
+pub(in super::super) struct NoticeHold {
+    closed: watch::Sender<bool>,
+    arrived: watch::Sender<usize>,
+}
+
+impl NoticeHold {
+    fn open() -> Arc<Self> {
+        Arc::new(Self {
+            closed: watch::channel(false).0,
+            arrived: watch::channel(0).0,
+        })
+    }
+
+    /// Every later notice waits at the port until [`Self::release`].
+    pub(in super::super) fn close(&self) {
+        self.closed.send_replace(true);
+    }
+
+    pub(in super::super) fn release(&self) {
+        self.closed.send_replace(false);
+    }
+
+    /// How many notices in all have reached the port.
+    pub(in super::super) fn arrived(&self) -> usize {
+        *self.arrived.borrow()
+    }
+
+    /// Resolves once `count` notices in all have reached the port.
+    pub(in super::super) async fn until_arrived(&self, count: usize) {
+        let _ = self
+            .arrived
+            .subscribe()
+            .wait_for(|arrived| *arrived >= count)
+            .await;
+    }
+}
+
+struct HeldNoticePort {
+    hold: Arc<NoticeHold>,
+    host: Arc<dyn ApprovalNoticeDeliveryPort>,
+}
+
+impl ApprovalNoticeDeliveryPort for HeldNoticePort {
+    fn deliver_notice(
+        &self,
+        session: CentralSessionId,
+        request_id: ApprovalRequestId,
+    ) -> BoxFuture<'static, ApprovalNoticeDelivery> {
+        let hold = Arc::clone(&self.hold);
+        let host = Arc::clone(&self.host);
+        Box::pin(async move {
+            hold.arrived.send_modify(|arrived| *arrived += 1);
+            let _ = hold.closed.subscribe().wait_for(|closed| !closed).await;
+            host.deliver_notice(session, request_id).await
+        })
+    }
+}
+
+/// The Host's notice port behind a case-controlled hold.
+pub(super) fn held_notice_port(
+    host: Arc<dyn ApprovalNoticeDeliveryPort>,
+) -> (Arc<dyn ApprovalNoticeDeliveryPort>, Arc<NoticeHold>) {
+    let hold = NoticeHold::open();
+    (
+        Arc::new(HeldNoticePort {
+            hold: Arc::clone(&hold),
+            host,
+        }),
+        hold,
+    )
+}
+
+/// One prompt the scripted peer received, holding its turn open until released.
+pub(in super::super) struct TappedPrompt {
+    pub(in super::super) session_id: String,
+    pub(in super::super) text: String,
+    connection: UnixStream,
+}
+
+impl TappedPrompt {
+    /// Ends the prompt's turn: the peer answers `end_turn`.
+    pub(in super::super) async fn release(mut self) {
+        self.connection.write_all(b"release\n").await.unwrap();
+        self.connection.shutdown().await.unwrap();
+    }
+}
+
+/// The case's end of the peer's prompt tap. Each prompt arrives on its own connection.
+pub(in super::super) struct PromptTap {
+    listener: UnixListener,
+}
+
+impl PromptTap {
+    pub(super) fn listen(path: &PathBuf) -> Self {
+        Self {
+            listener: UnixListener::bind(path).unwrap(),
+        }
+    }
+
+    /// The next prompt the peer received; its turn stays open until it is released.
+    pub(in super::super) async fn next(&self) -> TappedPrompt {
+        let (connection, _) = self.listener.accept().await.unwrap();
+        let mut reader = BufReader::new(connection);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let reported: Value = serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("the peer reported {line:?}: {error}"));
+        TappedPrompt {
+            session_id: reported["sessionId"].as_str().unwrap().to_owned(),
+            text: reported["text"].as_str().unwrap().to_owned(),
+            connection: reader.into_inner(),
+        }
+    }
+}
