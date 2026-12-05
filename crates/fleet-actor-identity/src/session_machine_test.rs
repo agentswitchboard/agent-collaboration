@@ -362,3 +362,6 @@ fn samples_witness_each_declared_transition_and_only_declared_transitions() {
 
 #[path = "session_ledger_test.rs"]
 mod session_ledger;
+
+#[path = "session_reattach_campaign_test.rs"]
+mod session_reattach_campaign;
