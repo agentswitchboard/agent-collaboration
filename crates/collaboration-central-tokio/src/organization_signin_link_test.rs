@@ -4,7 +4,7 @@ use std::{fs, io, os::unix::fs::MetadataExt, os::unix::net::UnixListener};
 #[tokio::test]
 async fn stale_cleanup_preserves_a_file_a_live_listener_and_a_foreign_owner() {
     let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("signin.sock");
+    let socket = directory.path().join("s.sock");
     let owner = fs::metadata(directory.path()).unwrap().uid();
 
     fs::write(&socket, b"keep").unwrap();

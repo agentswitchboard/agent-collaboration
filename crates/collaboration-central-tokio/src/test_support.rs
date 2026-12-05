@@ -110,9 +110,9 @@ async fn open_machine_link_fixture(
     clock: Arc<ManualClock>,
     fixture_link_calls: bool,
 ) -> Result<MachineLinkFixture> {
-    let root = tempfile::Builder::new()
-        .prefix("workspace-link-")
-        .tempdir()?;
+    // Short names keep the private sign-in socket path under `SUN_LEN` when
+    // `TMPDIR` is a deep task-owned directory.
+    let root = tempfile::Builder::new().prefix("wl-").tempdir()?;
     let now_seconds = clock.utc_now().timestamp();
     let keys = signed::SignInKeys::start().await?;
     let host = open_host(root.path(), clock.clone(), &keys, fixture_link_calls).await?;
@@ -138,7 +138,7 @@ async fn open_machine_link_fixture(
     };
     let token =
         mint_enrolled_machine_token(&host, &organization, &enrollment_id, now_seconds).await?;
-    let signin_socket = root.path().join("signin.sock");
+    let signin_socket = root.path().join("s.sock");
     let listener =
         tokio::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).await?;
     let address = listener.local_addr()?;

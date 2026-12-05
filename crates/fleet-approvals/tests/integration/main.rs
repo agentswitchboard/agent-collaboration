@@ -29,6 +29,8 @@ mod approval_atomicity_raise_stop;
 #[cfg(test)]
 mod approval_atomicity_session;
 #[cfg(test)]
+mod approval_crash_cuts;
+#[cfg(test)]
 mod approval_decision_log_cases;
 #[cfg(test)]
 mod approval_retention_boundary;

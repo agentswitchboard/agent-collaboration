@@ -7,7 +7,7 @@ import type {
 } from "../../crates/approval-request-protocol/contracts/approval-requests.ts";
 import { realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { createFixtureDirectory } from "../test-support/fixture-directory.ts";
+import { createFileFixtureDirectory } from "../test-support/fixture-directory.ts";
 import { centralTestBundle, WorkerdStorage } from "./workerd-storage.ts";
 
 export class ApprovalWorkerdHost {
@@ -20,7 +20,7 @@ export class ApprovalWorkerdHost {
   }
 
   static async start(): Promise<ApprovalWorkerdHost> {
-    const persistenceDirectory = realpathSync(createFixtureDirectory("workerd-approval-store"));
+    const persistenceDirectory = realpathSync(createFileFixtureDirectory("workerd-approval-store"));
     try {
       return new ApprovalWorkerdHost(
         await ApprovalWorkerdHost.open(persistenceDirectory),
