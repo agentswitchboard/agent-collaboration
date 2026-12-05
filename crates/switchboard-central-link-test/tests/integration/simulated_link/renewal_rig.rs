@@ -28,8 +28,8 @@ use switchboard_central_link::{
     link_lane::{LinkLaneHandle, link_lane_channel},
     link_policy::{LeaseVersion, LinkStatus},
 };
+use switchboard_credentials_store::{CREDENTIALS_DATABASE, load_or_create_machine_id};
 use switchboard_link_lease::EnrollmentLeaseSource;
-use switchboard_machine_core_store::{MACHINE_LOCAL_DATABASE, load_or_create_machine_id};
 use switchboard_machine_enrollment::{
     BindingGeneration, ConditionalWrite, CredentialStore, EnrollmentBinding, EnrollmentContext,
     EnrollmentEnd as StoredEnding, EnrollmentKey, RefreshCredential, SecretValue, SignInClient,
@@ -178,7 +178,7 @@ impl RenewalRig {
                 .unwrap();
         let store = LoopbackOriginStore::new(
             MachineEnrollmentStore::open(
-                &directory.join(MACHINE_LOCAL_DATABASE),
+                &directory.join(CREDENTIALS_DATABASE),
                 KeychainDataKeyCustody::with_keychain(
                     directory.join("secrets"),
                     Arc::new(FixtureKeychain),

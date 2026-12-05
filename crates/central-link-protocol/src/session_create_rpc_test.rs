@@ -1,7 +1,7 @@
 use super::{
     CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateRemoteSessionRequest,
     CreateSessionRpc, CreateSessionTarget, ExecuteCreateSession, ExecuteCreateSessionReply,
-    ExecuteCreateSessionRpc, MAX_REMOTE_CREATE_WORK_ROOTS, RemoteCreateCreator, RemoteFastSetting,
+    ExecuteCreateSessionRpc, MAX_REMOTE_CREATE_WORK_ROOTS, RemoteCreateCreator,
     RemoteSessionAccess, is_forbidden_remote_mode,
 };
 use crate::{
@@ -54,7 +54,7 @@ fn create_session_rpc_wire_roundtrip_and_redaction() {
         mode: "acceptEdits".to_owned(),
         model: Some("sonnet".to_owned()),
         effort: Some("medium".to_owned()),
-        fast: Some(RemoteFastSetting::Auto),
+        fast: Some("auto".to_owned()),
         work_roots: vec!["/tmp/repo".to_owned()],
         caller_session: Some(SessionRequestProof {
             central_session_id: sample_central_session(),
@@ -107,7 +107,7 @@ fn execute_create_session_rpc_roundtrip_redacts_grant_and_checks_mac_capability(
         mode: "default".to_owned(),
         model: None,
         effort: None,
-        fast: Some(RemoteFastSetting::Off),
+        fast: Some("off".to_owned()),
         work_roots: vec![],
         creator: RemoteCreateCreator::ParentSession {
             parent_central_session_id: sample_central_session(),

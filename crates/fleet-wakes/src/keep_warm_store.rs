@@ -99,6 +99,7 @@ pub(crate) fn harness_tag(harness: &HarnessKind) -> &'static str {
         HarnessKind::Codex => "codex",
         HarnessKind::Claude => "claude",
         HarnessKind::Cursor => "cursor",
+        HarnessKind::Antigravity => "antigravity",
     }
 }
 
@@ -107,6 +108,7 @@ fn decode_harness(stored: &str) -> Result<HarnessKind, StoreFailure> {
         "codex" => Ok(HarnessKind::Codex),
         "claude" => Ok(HarnessKind::Claude),
         "cursor" => Ok(HarnessKind::Cursor),
+        "antigravity" => Ok(HarnessKind::Antigravity),
         _ => Err(corrupt("keep_warm_overrides.harness_kind")),
     }
 }

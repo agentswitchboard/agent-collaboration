@@ -1,5 +1,7 @@
-//! Owns the Router's one durable identity. A corrupt row is never replaced.
-use crate::{MACHINE_LOCAL_DATABASE, MachineLocalStore, MachineLocalStoreError};
+//! Owns the Router's one durable machine identity in `credentials.sqlite`.
+//! A corrupt row is never replaced.
+
+use crate::{CredentialsStore, CredentialsStoreError};
 use sqlite_storage_maintenance::TransactionStart;
 use std::{io, os::unix::fs::PermissionsExt, path::Path};
 use workspace_ids::{IdValidationError, MachineId};
@@ -11,7 +13,7 @@ pub enum MachineIdentityError {
     #[error("cannot inspect the machine identity directory")]
     Directory(#[source] io::Error),
     #[error(transparent)]
-    Store(#[from] MachineLocalStoreError),
+    Store(#[from] CredentialsStoreError),
     #[error("machine identity database operation failed")]
     Database(#[from] sqlx::Error),
     #[error("machine_identity.machine_id is corrupt")]
@@ -24,10 +26,30 @@ pub enum MachineIdentityError {
     InvalidMintedId(#[source] IdValidationError),
 }
 
-/// Opens the core database in a private directory and returns its durable identity.
-/// The caller supplies the current Unix milliseconds from the injected clock.
+/// Opens `credentials.sqlite` in a private directory (rescuing any legacy
+/// `machine_identity` row from `machine_local.sqlite` once) and returns its
+/// durable identity. The caller supplies the current Unix milliseconds from the
+/// injected clock.
 pub async fn load_or_create_machine_id(
     directory: &Path,
+    now_ms: i64,
+) -> Result<MachineId, MachineIdentityError> {
+    load_or_create_machine_id_inner(directory, None, now_ms).await
+}
+
+/// Opens `credentials.sqlite` using the supplied injected [`router_clock::RuntimeClock`]
+/// for WAL busy-retry deadlines and returns its durable identity.
+pub async fn load_or_create_machine_id_with_clock(
+    directory: &Path,
+    clock: &dyn router_clock::RuntimeClock,
+    now_ms: i64,
+) -> Result<MachineId, MachineIdentityError> {
+    load_or_create_machine_id_inner(directory, Some(clock), now_ms).await
+}
+
+async fn load_or_create_machine_id_inner(
+    directory: &Path,
+    clock: Option<&dyn router_clock::RuntimeClock>,
     now_ms: i64,
 ) -> Result<MachineId, MachineIdentityError> {
     let metadata = std::fs::symlink_metadata(directory).map_err(MachineIdentityError::Directory)?;
@@ -35,7 +57,10 @@ pub async fn load_or_create_machine_id(
     {
         return Err(MachineIdentityError::InvalidDirectory);
     }
-    let mut store = MachineLocalStore::open(&directory.join(MACHINE_LOCAL_DATABASE)).await?;
+    let mut store = match clock {
+        Some(clock) => CredentialsStore::open_in_directory_with_clock(directory, clock).await?,
+        None => CredentialsStore::open_in_directory(directory).await?,
+    };
     let loaded = store.load_or_create_machine_id(now_ms).await;
     let closed = store.close().await;
     let machine_id = loaded?;
@@ -43,7 +68,7 @@ pub async fn load_or_create_machine_id(
     Ok(machine_id)
 }
 
-impl MachineLocalStore {
+impl CredentialsStore {
     pub async fn load_or_create_machine_id(
         &mut self,
         now_ms: i64,

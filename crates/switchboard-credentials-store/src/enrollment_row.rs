@@ -1,4 +1,4 @@
-//! Durable enrollment format owned by the machine core store.
+//! Durable enrollment format owned by `credentials.sqlite`.
 
 use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
@@ -7,7 +7,7 @@ const SEALED_FORMAT_VERSION: u8 = 1;
 const MINIMUM_SEALED_LENGTH: usize = 1 + 12 + 16 + 1;
 
 /// A structurally valid enrollment snapshot. Active ciphertext is opaque to this store.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub enum StoredEnrollmentRow {
     Empty,
     Active {
@@ -24,6 +24,42 @@ pub enum StoredEnrollmentRow {
         enrollment_id: String,
         why: StoredEnrollmentEnd,
     },
+}
+
+impl std::fmt::Debug for StoredEnrollmentRow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("Empty"),
+            Self::Active {
+                generation,
+                organization_id,
+                deployment,
+                enrollment_id,
+                sealed,
+            } => formatter
+                .debug_struct("Active")
+                .field("generation", generation)
+                .field("organization_id", organization_id)
+                .field("deployment", deployment)
+                .field("enrollment_id", enrollment_id)
+                .field("sealed", &format_args!("<redacted {} bytes>", sealed.len()))
+                .finish(),
+            Self::Ended {
+                generation,
+                organization_id,
+                deployment,
+                enrollment_id,
+                why,
+            } => formatter
+                .debug_struct("Ended")
+                .field("generation", generation)
+                .field("organization_id", organization_id)
+                .field("deployment", deployment)
+                .field("enrollment_id", enrollment_id)
+                .field("why", why)
+                .finish(),
+        }
+    }
 }
 
 impl StoredEnrollmentRow {
@@ -277,7 +313,7 @@ enum EnrollmentMetadata<'row> {
     },
 }
 
-/// Closed set of ending reasons saved by the core store.
+/// Closed set of ending reasons saved by the credentials store.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum StoredEnrollmentEnd {

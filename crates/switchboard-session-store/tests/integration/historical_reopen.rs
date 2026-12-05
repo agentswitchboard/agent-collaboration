@@ -182,10 +182,15 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    let (registration_migration, original_history) =
-        after.split_last().ok_or("missing migration history")?;
-    assert_eq!(registration_migration.version, 202612030001);
-    assert!(registration_migration.success);
+    assert!(after.len() == before.len() + 2);
+    let (original_history, added) = after.split_at(before.len());
+    assert_eq!(
+        added
+            .iter()
+            .map(|migration| (migration.version, migration.success))
+            .collect::<Vec<_>>(),
+        vec![(202612030001, true), (202612040001, true)]
+    );
     assert_eq!(
         original_history, before,
         "all six original migration history columns"

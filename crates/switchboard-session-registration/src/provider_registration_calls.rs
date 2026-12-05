@@ -20,6 +20,7 @@ use fleet_identity_protocol::{
     RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionCreator,
     SessionKind, SessionSettlement,
 };
+use switchboard_credentials_store::{SessionCredentialWrite, StoredCredentialHarness};
 use switchboard_message_system::{
     CallNotReached, CentralWorkOutcome, CentralWorkRefusalStatus, RegisteredWorkLink,
 };
@@ -63,6 +64,7 @@ impl ProviderSessionRegistration {
                 StoredHarness::Codex => HarnessKind::Codex,
                 StoredHarness::Claude => HarnessKind::Claude,
                 StoredHarness::Cursor => HarnessKind::Cursor,
+                StoredHarness::Antigravity => HarnessKind::Antigravity,
             },
             session_kind: match launch.session_kind {
                 StoredSessionKind::Ordinary {} => SessionKind::Ordinary {},
@@ -151,19 +153,68 @@ impl ProviderSessionRegistration {
                 return Err(RegistrationFailure::LinkChanged.into());
             }
         };
-        let binding = secret_context(target, attachment, &central_id)
+        let sealed = secret_context(target, attachment, &central_id)
             .ok()
             .zip(SessionSecret::copy_from(secret.expose_secret()))
-            .and_then(|(context, secret)| sealer.seal(&context, &secret).ok())
-            .and_then(|sealed| ProviderSessionBinding::new(central_id.clone(), sealed).ok());
-        let Some(binding) = binding else {
+            .and_then(|(context, secret)| sealer.seal(&context, &secret).ok());
+        let credential_write = sealed.and_then(|sealed| {
+            SessionCredentialWrite::new(
+                central_id.clone(),
+                attachment.machine_id.clone(),
+                attachment.organization_id.as_str().to_owned(),
+                attachment.enrollment_id.as_str().to_owned(),
+                attachment.workspace_id.clone(),
+                match launch.agent_program {
+                    StoredHarness::Codex => StoredCredentialHarness::Codex,
+                    StoredHarness::Claude => StoredCredentialHarness::Claude,
+                    StoredHarness::Cursor => StoredCredentialHarness::Cursor,
+                    StoredHarness::Antigravity => StoredCredentialHarness::Antigravity,
+                },
+                String::from(target.endpoint.service_id.clone()),
+                String::from(target.endpoint.endpoint_id.clone()),
+                agent_session_id.clone(),
+                sealed,
+            )
+            .ok()
+        });
+        let Some(credential_write) = credential_write else {
             return Err(RegisterFailure::EndPending(
                 RegistrationEndDuty::UncommittedBinding(central_id),
             ));
         };
+        let binding = ProviderSessionBinding::new(central_id.clone());
+        let now_ms = self.now_ms();
+        {
+            let mut credentials = self.credentials.lock().await;
+            let saved = if initial {
+                credentials
+                    .save_session_credential(&credential_write, now_ms)
+                    .await
+            } else {
+                credentials
+                    .replace_unconfirmed_recovery_credential(&credential_write, now_ms)
+                    .await
+                    .map(|_| ())
+            };
+            if saved.is_err() {
+                match credentials
+                    .reopen_session_credential_by_central_id(&central_id)
+                    .await
+                {
+                    Ok(Some(saved))
+                        if saved.sealed_secret() == credential_write.sealed_secret() => {}
+                    Ok(_) => {
+                        return Err(RegisterFailure::EndPending(
+                            RegistrationEndDuty::UncommittedBinding(central_id),
+                        ));
+                    }
+                    Err(_) => return Err(RegisterFailure::VerifySaved(binding)),
+                }
+            }
+        }
         let mut store = self.store.lock().await;
         if store
-            .save_provider_registration(target, attachment, &binding, self.now_ms())
+            .save_provider_registration(target, attachment, &binding, now_ms)
             .await
             .is_ok()
         {
@@ -181,14 +232,20 @@ impl ProviderSessionRegistration {
                     );
                     return Ok(());
                 }
-                SaveDisposition::Other => {}
+                SaveDisposition::Other => {
+                    drop(store);
+                    self.delete_credential_for(target, Some(&central_id)).await;
+                }
                 SaveDisposition::Launched if initial => {
+                    drop(store);
+                    self.delete_credential_for(target, Some(&central_id)).await;
                     return Err(RegisterFailure::EndPending(
                         RegistrationEndDuty::UncommittedBinding(central_id),
                     ));
                 }
                 SaveDisposition::Launched => {
                     drop(store);
+                    self.delete_credential_for(target, Some(&central_id)).await;
                     let settled = self
                         .end(
                             &sending_link,
@@ -337,6 +394,14 @@ impl ProviderSessionRegistration {
             }
             _ => return Err(RegistrationFailure::PossiblySent),
         };
+        let central_for_delete = match &ending {
+            ProviderSessionEnding::Unbound => None,
+            ProviderSessionEnding::EnrollmentEnded { central_session_id }
+            | ProviderSessionEnding::Settled {
+                central_session_id, ..
+            } => Some(central_session_id),
+        };
+        self.delete_credential_for(target, central_for_delete).await;
         self.store
             .lock()
             .await
@@ -352,6 +417,7 @@ impl ProviderSessionRegistration {
         target: &SessionRef,
         attachment: &ProviderRegistrationAttachment,
     ) -> Result<(), RegistrationFailure> {
+        self.delete_credential_for(target, None).await;
         self.store
             .lock()
             .await

@@ -17,7 +17,7 @@ codex-router-secret-store = { path = "../codex-router-secret-store", version = "
 futures-util.workspace = true
 router-clock.workspace = true
 state-machine-core.workspace = true
-switchboard-machine-core-store = { path = "../switchboard-machine-core-store", version = "0.1.158" }
+switchboard-credentials-store.workspace = true
 switchboard-machine-enrollment = { path = "../switchboard-machine-enrollment", version = "0.1.158" }
 thiserror.workspace = true
 tokio.workspace = true

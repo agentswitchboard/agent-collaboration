@@ -23,6 +23,7 @@ serde.workspace = true
 state-machine-core.workspace = true
 switchboard-approval-custody.workspace = true
 switchboard-central-link.workspace = true
+switchboard-credentials-store.workspace = true
 switchboard-link-lease.workspace = true
 switchboard-machine-core-store.workspace = true
 switchboard-machine-enrollment = { path = "../switchboard-machine-enrollment", version = "0.1.158" }

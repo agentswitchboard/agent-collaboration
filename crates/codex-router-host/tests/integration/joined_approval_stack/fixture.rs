@@ -194,10 +194,16 @@ impl JoinedApprovalStack {
             Arc::new(FixtureKeychain),
         );
         let workspace: WorkspaceId = SESSION_WORKSPACE.parse().unwrap();
+        let credentials = Arc::new(AsyncMutex::new(
+            switchboard_credentials_store::CredentialsStore::open_in_directory(enrolled.root())
+                .await
+                .unwrap(),
+        ));
         let registrar = ProviderSessionRegistration::new(
             mac.system.central_calls(),
             key_custody.clone(),
             Arc::clone(&store),
+            credentials,
             clock.clone(),
             Err(InvalidDefaultSessionWorkspace),
         );

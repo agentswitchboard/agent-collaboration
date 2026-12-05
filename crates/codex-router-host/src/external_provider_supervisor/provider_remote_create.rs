@@ -135,9 +135,10 @@ impl ExternalProviderSupervisor {
         &self,
         calls: switchboard_message_system::CentralWorkPort,
         custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
+        credentials: Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>,
         router_root: &std::path::Path,
     ) {
-        self.require_central_start_authority(calls, custody, router_root);
+        self.require_central_start_authority(calls, custody, credentials, router_root);
     }
 
     #[cfg(any(test, feature = "test-support"))]

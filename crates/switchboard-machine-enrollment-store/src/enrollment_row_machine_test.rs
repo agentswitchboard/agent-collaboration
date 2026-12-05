@@ -2,7 +2,7 @@ use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use state_machine_core::{
     TransitionCheckError, check_declared_transitions, check_state_machine_transitions,
 };
-use switchboard_machine_core_store::{MachineLocalStore, StoredEnrollmentEnd};
+use switchboard_credentials_store::{CredentialsStore, StoredEnrollmentEnd};
 use switchboard_machine_enrollment::{EnrollmentKey, InvalidReason, MachineId, SignInDeployment};
 
 use super::*;
@@ -197,8 +197,8 @@ async fn bytes(database: &std::path::Path) -> RowColumns {
     row
 }
 
-async fn seeded(database: &std::path::Path) -> MachineLocalStore {
-    let store = MachineLocalStore::open(database).await.unwrap();
+async fn seeded(database: &std::path::Path) -> CredentialsStore {
+    let store = CredentialsStore::open(database).await.unwrap();
     let mut seed = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(database))
         .await
         .unwrap();
@@ -297,14 +297,14 @@ fn main_end(
 }
 
 async fn apply_write(
-    store: &mut MachineLocalStore,
+    store: &mut CredentialsStore,
     context: &EnrollmentContext,
     operation: &Write,
     machine: bool,
     now: i64,
 ) -> Result<
-    switchboard_machine_core_store::EnrollmentRowWrite<CredentialStoreError>,
-    switchboard_machine_core_store::EnrollmentRowStoreError,
+    switchboard_credentials_store::EnrollmentRowWrite<CredentialStoreError>,
+    switchboard_credentials_store::EnrollmentRowStoreError,
 > {
     let machine_id: &MachineId = &context.machine_id;
     let expected = operation.expected();
@@ -351,7 +351,7 @@ async fn apply_write(
 
 #[tokio::test]
 async fn each_machine_write_matches_main_columns_and_json_bytes() {
-    use switchboard_machine_core_store::EnrollmentRowWrite;
+    use switchboard_credentials_store::EnrollmentRowWrite;
 
     let directory = tempfile::tempdir().unwrap();
     let actual_database = directory.path().join("machine.sqlite");
@@ -486,7 +486,7 @@ async fn each_machine_write_matches_main_columns_and_json_bytes() {
 
 #[tokio::test]
 async fn every_ending_reason_matches_main_columns_and_pinned_json_bytes() {
-    use switchboard_machine_core_store::EnrollmentRowWrite;
+    use switchboard_credentials_store::EnrollmentRowWrite;
 
     let directory = tempfile::tempdir().unwrap();
     let actual_database = directory.path().join("machine.sqlite");

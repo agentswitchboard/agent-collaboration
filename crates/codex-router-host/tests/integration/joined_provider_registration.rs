@@ -267,8 +267,8 @@ async fn mac_work_port_reaches_register_crash_recovery_end_and_ended_since() {
     )
     .unwrap();
     let secret = SessionSecret::copy_from(recovered_secret.expose_secret()).unwrap();
-    let provider_binding =
-        ProviderSessionBinding::new(recovered_id, sealer.seal(&context, &secret).unwrap()).unwrap();
+    let _sealed = sealer.seal(&context, &secret).unwrap();
+    let provider_binding = ProviderSessionBinding::new(recovered_id);
     store
         .save_provider_registration(
             &record.target,
@@ -515,5 +515,142 @@ async fn person_link_withdrawal_refuses_new_registration_and_delegate_on_the_liv
     );
     drop(person);
     signin.close().await;
+    stack.close().await;
+}
+
+#[tokio::test]
+async fn antigravity_session_registers_with_central_and_stores_secret_only_in_0600_credentials_sqlite()
+ {
+    use std::os::unix::fs::PermissionsExt as _;
+    use switchboard_credentials_store::{
+        CREDENTIALS_DATABASE, CredentialsStore, SessionCredentialWrite, StoredCredentialHarness,
+    };
+
+    let stack = JoinedRegistration::start().await;
+    let link = stack.registered_link();
+    let enrollment = link.enrollment();
+    let request = RegisterFleetSession {
+        agent_session_id: "antigravity-session-01".parse().unwrap(),
+        workspace_id: Some(stack.workspace.clone()),
+        agent_program: HarnessKind::Antigravity,
+        session_kind: SessionKind::Ordinary {},
+        creator: SessionCreator::RouterOperator {},
+        mode: RegisterMode::Initial {},
+    };
+    let RegisterFleetSessionReply::Registered {
+        central_session_id,
+        address,
+        secret,
+    } = stack.register(request.clone()).await
+    else {
+        panic!("Antigravity session registration must succeed on Central");
+    };
+    assert_eq!(address.machine_id, enrollment.machine_id);
+    assert_eq!(address.session_id.as_str(), "antigravity-session-01");
+
+    // Verify Central recorded agent_program = 'antigravity'.
+    let runtime = stack
+        .central
+        .host
+        .central(&stack.central.organization_id)
+        .await
+        .unwrap();
+    let central_rows = runtime
+        .runtime()
+        .statement_host()
+        .read(Statement {
+            sql: "SELECT agent_program, session_state FROM actor_machine_sessions WHERE central_session_id = ?",
+            args: vec![SqlValue::Text(central_session_id.to_string())],
+        })
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(
+        central_rows,
+        vec![vec![
+            SqlValue::Text("antigravity".to_owned()),
+            SqlValue::Text("active".to_owned()),
+        ]]
+    );
+
+    // Seal secret with the existing Keychain AES-256-GCM envelope sealer and persist
+    // exclusively in chmod 0600 credentials.sqlite, with zero secret column in provider-operations.sqlite.
+    let custody = MemoryDataKeyCustody::holding(PooledCredentialDataKey::from_bytes([0x77; 32]));
+    let sealer = SessionSecretSealer::load(&custody).await.unwrap();
+    let context = SessionSecretContext::new(
+        enrollment.machine_id.as_str(),
+        enrollment.enrollment_id.as_str(),
+        request.agent_session_id.as_str(),
+        central_session_id.as_str(),
+    )
+    .unwrap();
+    let secret_value = SessionSecret::copy_from(secret.expose_secret()).unwrap();
+    let sealed = sealer.seal(&context, &secret_value).unwrap();
+    let credentials_path = stack
+        .session_database
+        .parent()
+        .unwrap()
+        .join(CREDENTIALS_DATABASE);
+    let mut credentials = CredentialsStore::open(&credentials_path).await.unwrap();
+    let write = SessionCredentialWrite::new(
+        central_session_id.clone(),
+        enrollment.machine_id.clone(),
+        enrollment.organization_id.as_str().to_owned(),
+        enrollment.enrollment_id.as_str().to_owned(),
+        stack.workspace.clone(),
+        StoredCredentialHarness::Antigravity,
+        enrollment.machine_id.as_str().to_owned(),
+        "antigravity-local".to_owned(),
+        request.agent_session_id.clone(),
+        sealed,
+    )
+    .unwrap();
+    credentials
+        .save_session_credential(&write, stack.clock.utc_now().timestamp_millis())
+        .await
+        .unwrap();
+    let mode = std::fs::symlink_metadata(&credentials_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    let stored = credentials
+        .lookup_session_credential_by_central_id(&central_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.agent_program, StoredCredentialHarness::Antigravity);
+    let opened = sealer.open(&context, stored.sealed_secret()).unwrap();
+    assert_eq!(opened.expose_secret(), secret.expose_secret());
+
+    // End cleanly on Central and remove credential from credentials.sqlite.
+    let end = stack
+        .mac
+        .system
+        .central_calls()
+        .call_on::<EndFleetSessionRpc>(
+            &link,
+            enrollment.organization_id.clone(),
+            EndFleetSession {
+                target: EndSessionTarget::Address {
+                    agent_session_id: request.agent_session_id.clone(),
+                },
+                cause: RouterEndCause::GivenUp {},
+            },
+            stack.deadline(),
+        )
+        .await;
+    assert!(matches!(
+        end,
+        CentralWorkOutcome::Answered(EndFleetSessionReply::Settled { .. })
+    ));
+    assert!(
+        credentials
+            .delete_session_credential(&central_session_id)
+            .await
+            .unwrap()
+    );
+    credentials.close().await.unwrap();
     stack.close().await;
 }

@@ -74,6 +74,7 @@ members = [
     "crates/switchboard-session-calls",
     "crates/switchboard-session-store",
     "crates/switchboard-session-registration",
+    "crates/switchboard-credentials-store",
     "crates/switchboard-machine-core-store",
     "crates/switchboard-message-custody",
     "crates/collaboration-protocol",
@@ -167,6 +168,7 @@ fleet-workspace-directory = { path = "crates/fleet-workspace-directory", version
 fleet-storage-schema = { path = "crates/fleet-storage-schema", version = "0.1.156" }
 fleet-store-sqlx = { path = "crates/fleet-store-sqlx", version = "0.1.156" }
 router-clock = { path = "crates/router-clock", version = "0.1.136" }
+switchboard-credentials-store = { path = "crates/switchboard-credentials-store", version = "0.1.179" }
 switchboard-machine-core-store = { path = "crates/switchboard-machine-core-store", version = "0.1.158" }
 switchboard-message-custody = { path = "crates/switchboard-message-custody", version = "0.1.158" }
 switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.158" }

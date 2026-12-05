@@ -6,7 +6,7 @@ use std::sync::Arc;
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
 };
-use switchboard_machine_core_store::MachineLocalStoreError;
+use switchboard_credentials_store::CredentialsStoreError;
 
 /// The cause of termination observed by the enrollment store for its worker task.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,7 +43,7 @@ pub enum EnrollmentStoreCloseError {
     #[error("the enrollment worker stopped before closing its connection")]
     WorkerStopped,
     #[error("could not close the enrollment database connection")]
-    Connection(#[source] Arc<MachineLocalStoreError>),
+    Connection(#[source] Arc<CredentialsStoreError>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,7 +83,7 @@ pub(super) struct ExitedWorker {
     outcome: WorkerTaskOutcome,
 }
 
-pub(super) type ConnectionClose = Result<(), Arc<MachineLocalStoreError>>;
+pub(super) type ConnectionClose = Result<(), Arc<CredentialsStoreError>>;
 
 #[derive(Clone, Debug)]
 pub(super) struct WorkerReport {

@@ -156,19 +156,36 @@ impl OwnerSettingWirePlan {
         let message = if let Some(option) = catalog.config_option(kind) {
             let value = match option.current_value {
                 ProviderConfigValue::Boolean(_) if kind == ProviderSettingKind::Fast => {
-                    SessionConfigOptionValue::boolean(false)
+                    if provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
+                        &wanted,
+                    ) {
+                        SessionConfigOptionValue::boolean(false)
+                    } else if provider_session_machines::provider_settings_catalog::is_fast_on_boolean_value(
+                        &wanted,
+                    ) {
+                        SessionConfigOptionValue::boolean(true)
+                    } else {
+                        return Err(WorkOfferRefusal::SettingValueNotOffered);
+                    }
                 }
                 ProviderConfigValue::Select(_) if kind == ProviderSettingKind::Fast => {
-                    let off = option
+                    let wire_value = option
                         .choices
                         .iter()
-                        .find(|choice| {
-                            provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
-                                &choice.value,
-                            )
+                        .find(|choice| choice.value == wanted)
+                        .or_else(|| {
+                            (wanted == "off")
+                                .then(|| {
+                                    option.choices.iter().find(|choice| {
+                                        provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
+                                            &choice.value,
+                                        )
+                                    })
+                                })
+                                .flatten()
                         })
                         .ok_or(WorkOfferRefusal::SettingValueNotOffered)?;
-                    SessionConfigOptionValue::value_id(off.value.clone())
+                    SessionConfigOptionValue::value_id(wire_value.value.clone())
                 }
                 ProviderConfigValue::Select(_) => {
                     SessionConfigOptionValue::value_id(wanted.clone())
@@ -304,12 +321,17 @@ impl CorrelatedSetting {
             } => {
                 let fast_refusal = shape.kind == ProviderSettingKind::Fast
                     && catalogue_reported
-                    && shape.catalog.fast_observed() != FastObserved::Off;
+                    && !shape.catalog.fast_value_matches(&shape.sent);
                 let current = fast_refusal.then(|| observed.clone()).flatten();
-                let confirmed = observed.filter(|value| {
-                    value.0 == shape.sent
-                        || shape.accepted_fallback.as_deref() == Some(value.0.as_str())
-                });
+                let confirmed = if shape.kind == ProviderSettingKind::Fast {
+                    (catalogue_reported && shape.catalog.fast_value_matches(&shape.sent))
+                        .then(|| SettingValueId(shape.sent.clone()))
+                } else {
+                    observed.filter(|value| {
+                        value.0 == shape.sent
+                            || shape.accepted_fallback.as_deref() == Some(value.0.as_str())
+                    })
+                };
                 let observation = if let Some(value) = confirmed {
                     let mode_reason = shape.mode_confirmation.and_then(|mode| {
                         if shape.accepted_fallback.as_deref() == Some(value.0.as_str()) {

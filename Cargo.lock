@@ -1295,7 +1295,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
- "switchboard-machine-core-store",
+ "switchboard-credentials-store",
  "switchboard-machine-enrollment",
  "switchboard-machine-enrollment-store",
  "tempfile",
@@ -1419,6 +1419,7 @@ dependencies = [
  "switchboard-approval-ports",
  "switchboard-central-link",
  "switchboard-coordination-ports",
+ "switchboard-credentials-store",
  "switchboard-harness-contracts",
  "switchboard-link-lease",
  "switchboard-machine-core-store",
@@ -6238,6 +6239,7 @@ dependencies = [
  "runtime-primitives",
  "serde_json",
  "switchboard-central-link",
+ "switchboard-credentials-store",
  "switchboard-link-lease",
  "switchboard-machine-core-store",
  "switchboard-machine-enrollment",
@@ -6265,6 +6267,25 @@ dependencies = [
  "serde_json",
  "workspace-ids",
  "workspace-model",
+]
+
+[[package]]
+name = "switchboard-credentials-store"
+version = "0.1.179"
+dependencies = [
+ "chrono",
+ "hegeltest",
+ "router-clock",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sqlite-storage-maintenance",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "uuid",
+ "workspace-ids",
 ]
 
 [[package]]
@@ -6313,6 +6334,7 @@ dependencies = [
  "sqlite-storage-maintenance",
  "sqlx",
  "state-machine-core",
+ "switchboard-credentials-store",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -6359,7 +6381,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "state-machine-core",
- "switchboard-machine-core-store",
+ "switchboard-credentials-store",
  "switchboard-machine-enrollment",
  "tempfile",
  "thiserror 2.0.18",
@@ -6402,6 +6424,7 @@ dependencies = [
  "switchboard-approval-custody",
  "switchboard-central-link",
  "switchboard-coordination-ports",
+ "switchboard-credentials-store",
  "switchboard-link-lease",
  "switchboard-machine-core-store",
  "switchboard-machine-enrollment",
@@ -6485,6 +6508,7 @@ dependencies = [
  "router-clock",
  "serde",
  "switchboard-approval-custody",
+ "switchboard-credentials-store",
  "switchboard-message-system",
  "switchboard-session-store",
  "tokio",
@@ -6504,6 +6528,7 @@ dependencies = [
  "serde_json",
  "sqlite-storage-maintenance",
  "sqlx",
+ "switchboard-credentials-store",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

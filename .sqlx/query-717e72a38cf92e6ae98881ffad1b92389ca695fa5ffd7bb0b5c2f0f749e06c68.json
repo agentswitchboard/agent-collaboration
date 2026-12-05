@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE session_credentials SET\n                        machine_id = ?,\n                        organization_id = ?,\n                        enrollment_id = ?,\n                        workspace_id = ?,\n                        agent_program = ?,\n                        endpoint_service_id = ?,\n                        endpoint_id = ?,\n                        agent_session_id = ?,\n                        secret_sealed = ?,\n                        attachment_generation = ?,\n                        secret_generation = secret_generation + 1,\n                        updated_at = MAX(updated_at, ?)\n                     WHERE central_session_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "717e72a38cf92e6ae98881ffad1b92389ca695fa5ffd7bb0b5c2f0f749e06c68"
+}

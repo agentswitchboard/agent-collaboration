@@ -5,6 +5,7 @@ pub(super) const SESSION_STORE: (&str, &[&str]) = (
     &[
         "collaboration-protocol",
         "sqlite-storage-maintenance",
+        "switchboard-credentials-store",
         // Registration rows persist canonical machine, Central session, and workspace IDs.
         "workspace-ids",
     ],
@@ -29,6 +30,7 @@ pub(super) const SESSION_REGISTRATION: (&str, &[&str]) = (
         "fleet-identity-protocol",
         "router-clock",
         "switchboard-approval-custody",
+        "switchboard-credentials-store",
         "switchboard-message-system",
         "switchboard-session-store",
         "workspace-ids",

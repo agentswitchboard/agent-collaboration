@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO machine_identity (\n            machine_id, enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at\n         ) VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "3b201ace59a8b445bbdf202ed0e385569e775d425db549fccc7a3d87d748cc82"
+}

@@ -1,0 +1,365 @@
+//! Outbound cross-Mac `CentralCall::CreateSession` submission and start-authority admission.
+
+use std::{sync::Arc, time::Duration};
+
+use central_link_protocol::session_create_rpc::{
+    CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateRemoteSessionRequest,
+    CreateSessionRpc, RemoteSessionAccess, is_forbidden_remote_mode,
+};
+use collaboration_protocol::{
+    ConversationCreateOutcome, ConversationCreateRequest, ConversationOperationFailure,
+    ConversationOperationFailureKind, ConversationOperationFailureStage, EndpointId, EndpointRef,
+    NonEmptyText, OperationId, ProviderKind, ProviderOperationEffect, RouterAccess, SessionId,
+    SessionRef, UuidIdentity,
+};
+use fleet_identity_protocol::HarnessKind;
+use router_clock::RuntimeClock;
+use switchboard_message_system::{CentralWorkOutcome, CentralWorkPort};
+use workspace_ids::{MachineId, WorkspaceId};
+
+use crate::{
+    AdmittedProviderStart, OperatorWorkspaceSelection, ProviderSessionRegistration,
+    ProviderStartAuthority, RegistrationFailure,
+};
+
+impl ProviderSessionRegistration {
+    #[must_use]
+    pub fn central_calls(&self) -> &CentralWorkPort {
+        &self.calls
+    }
+
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn RuntimeClock> {
+        &self.clock
+    }
+
+    pub(crate) fn admit_exact_start(
+        &self,
+        request: ConversationCreateRequest,
+        authority: ProviderStartAuthority,
+    ) -> Result<AdmittedProviderStart, RegistrationFailure> {
+        let link = self
+            .registered_link()
+            .map_err(|_| RegistrationFailure::LinkChanged)?;
+        let authority = match authority {
+            ProviderStartAuthority::Operator { workspace } => {
+                let workspace = match workspace {
+                    OperatorWorkspaceSelection::Named(workspace) => workspace,
+                    OperatorWorkspaceSelection::RouterDefault => self
+                        .default_workspace
+                        .clone()?
+                        .ok_or(RegistrationFailure::RouterDefaultWorkspaceMissing)?,
+                };
+                ProviderStartAuthority::Operator { workspace }
+            }
+            ProviderStartAuthority::Session {
+                creator,
+                workspace,
+                delegate,
+            } => ProviderStartAuthority::Session {
+                creator,
+                workspace,
+                delegate,
+            },
+            ProviderStartAuthority::CentralGrant {
+                grant,
+                workspace,
+                parent,
+            } => ProviderStartAuthority::CentralGrant {
+                grant,
+                workspace,
+                parent,
+            },
+        };
+        Ok(AdmittedProviderStart {
+            request,
+            authority,
+            link,
+        })
+    }
+
+    /// Admits one provider session start requested by a verified live parent
+    /// session on this Mac.
+    pub fn admit_session_start(
+        &self,
+        request: ConversationCreateRequest,
+        creator: SessionRef,
+        workspace: Option<WorkspaceId>,
+        delegate: bool,
+    ) -> Result<AdmittedProviderStart, RegistrationFailure> {
+        self.admit_exact_start(
+            request,
+            ProviderStartAuthority::Session {
+                creator,
+                workspace,
+                delegate,
+            },
+        )
+    }
+
+    /// Submits a cross-Mac `CentralCall::CreateSession` request to Central on behalf of an
+    /// authenticated live Parent session on this Mac, returning the created target session.
+    #[expect(
+        clippy::result_large_err,
+        reason = "ConversationOperationFailure is the collaboration-protocol wire error type."
+    )]
+    pub async fn submit_remote_create_from_session(
+        &self,
+        request: &ConversationCreateRequest,
+        creator: &SessionRef,
+        workspace: Option<WorkspaceId>,
+        timeout: Duration,
+    ) -> Result<ConversationCreateOutcome, ConversationOperationFailure> {
+        let op_id = request.operation_id.clone();
+        let endpoint = request.endpoint.clone();
+        let endpoint_str = String::from(endpoint.endpoint_id.clone());
+        let agent_program = match ProviderKind::from_canonical_endpoint_id(&endpoint_str) {
+            Some(ProviderKind::ClaudeCode) => HarnessKind::Claude,
+            Some(ProviderKind::Cursor) => HarnessKind::Cursor,
+            Some(ProviderKind::Antigravity) => HarnessKind::Antigravity,
+            None => {
+                return Err(remote_failure(
+                    ConversationOperationFailureKind::UnsupportedCapability,
+                    "remote session creation supports Claude, Cursor, and Antigravity provider endpoints",
+                    op_id,
+                    endpoint,
+                ));
+            }
+        };
+        let Some(mode) = request
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.mode.as_deref())
+        else {
+            return Err(remote_failure(
+                ConversationOperationFailureKind::InvalidSetting,
+                "a mode is required for remote provider session creation",
+                op_id,
+                endpoint,
+            ));
+        };
+        if is_forbidden_remote_mode(mode) {
+            return Err(remote_failure(
+                ConversationOperationFailureKind::AuthenticationRequired,
+                "full-access permission bypass modes are refused for remote session creation",
+                op_id,
+                endpoint,
+            ));
+        }
+        let target_machine_id = MachineId::try_from(String::from(endpoint.service_id.clone()))
+            .map_err(|_| {
+                remote_failure(
+                    ConversationOperationFailureKind::InvalidRequest,
+                    "remote endpoint serviceId must be a valid machine ID",
+                    op_id.clone(),
+                    endpoint.clone(),
+                )
+            })?;
+        let (link, proof) = self.session_request_proof(creator).await.map_err(|error| {
+            remote_failure(
+                ConversationOperationFailureKind::AuthenticationRequired,
+                error.message(),
+                op_id.clone(),
+                endpoint.clone(),
+            )
+        })?;
+        let access = match request.requested_policy.access {
+            RouterAccess::WriteRestricted => RemoteSessionAccess::WriteRestricted,
+            RouterAccess::WorkspaceWrite => RemoteSessionAccess::WorkspaceWrite,
+        };
+        let fast = request
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.fast.clone());
+        if fast.as_deref().is_some_and(|value| value.trim().is_empty()) {
+            return Err(remote_failure(
+                ConversationOperationFailureKind::InvalidSetting,
+                "fast setting value must be nonempty",
+                op_id,
+                endpoint,
+            ));
+        }
+        let wire_request = CreateRemoteSessionRequest {
+            operation_id: op_id.as_str().to_owned(),
+            target_machine_id,
+            workspace_id: workspace,
+            agent_program,
+            working_directory: String::from(request.working_directory.clone()),
+            access,
+            mode: mode.to_owned(),
+            model: request
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.model.clone()),
+            effort: request
+                .settings
+                .as_ref()
+                .and_then(|settings| settings.effort.clone()),
+            fast,
+            work_roots: request
+                .work_roots
+                .iter()
+                .map(|root| String::from(root.clone()))
+                .collect(),
+            caller_session: Some(proof),
+            delegate: true,
+        };
+        let budget = timeout.min(Duration::from_secs(60));
+        let deadline = self.clock.monotonic_now().after(budget);
+        let outcome = self
+            .calls
+            .call_on::<CreateSessionRpc>(
+                &link,
+                link.enrollment().organization_id.clone(),
+                wire_request,
+                deadline,
+            )
+            .await;
+        match outcome {
+            CentralWorkOutcome::Answered(CreateRemoteSessionReply::Created { target, .. }) => {
+                let service_id = UuidIdentity::try_from(target.machine_id.as_str().to_owned())
+                    .map_err(|_| {
+                        remote_failure(
+                            ConversationOperationFailureKind::ProtocolViolation,
+                            "Central returned an invalid target machine ID",
+                            op_id.clone(),
+                            endpoint.clone(),
+                        )
+                    })?;
+                let session_id = SessionId::try_from(target.session_id.as_str().to_owned())
+                    .map_err(|_| {
+                        remote_failure(
+                            ConversationOperationFailureKind::ProtocolViolation,
+                            "Central returned an invalid target session ID",
+                            op_id.clone(),
+                            endpoint.clone(),
+                        )
+                    })?;
+                let created_endpoint = EndpointRef {
+                    service_id,
+                    endpoint_id: EndpointId::try_from(endpoint_str).unwrap_or(endpoint.endpoint_id),
+                };
+                Ok(ConversationCreateOutcome::Created {
+                    operation_id: op_id,
+                    target: SessionRef {
+                        endpoint: created_endpoint,
+                        session_id,
+                    },
+                    effective_settings: None,
+                    permission_differences: Vec::new(),
+                })
+            }
+            CentralWorkOutcome::Answered(CreateRemoteSessionReply::Refused { reason }) => {
+                Err(map_remote_refusal(reason, op_id, endpoint))
+            }
+            CentralWorkOutcome::RefusedByCentral(reason) => Err(remote_failure(
+                ConversationOperationFailureKind::AuthenticationRequired,
+                &format!("Central refused remote session creation: {reason:?}"),
+                op_id,
+                endpoint,
+            )),
+            CentralWorkOutcome::RefusedByLink(_)
+            | CentralWorkOutcome::NotReached(_)
+            | CentralWorkOutcome::AnswerLost(_) => Err(remote_failure(
+                ConversationOperationFailureKind::Unavailable,
+                "Central link unavailable while creating remote session",
+                op_id,
+                endpoint,
+            )),
+        }
+    }
+}
+
+fn map_remote_refusal(
+    reason: CreateRemoteSessionRefusal,
+    operation_id: OperationId,
+    endpoint: EndpointRef,
+) -> ConversationOperationFailure {
+    let (kind, message): (ConversationOperationFailureKind, String) = match reason {
+        CreateRemoteSessionRefusal::AuthenticationRequired {} => (
+            ConversationOperationFailureKind::AuthenticationRequired,
+            "remote session creation requires an authenticated live parent session".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::CallerMismatch {} => (
+            ConversationOperationFailureKind::AuthenticationRequired,
+            "remote session creation caller does not match the requested role".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::WorkspaceRequired {} => (
+            ConversationOperationFailureKind::InvalidRequest,
+            "a workspaceId is required".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::WorkspaceNotFound {} => (
+            ConversationOperationFailureKind::NotFound,
+            "the requested workspace does not exist".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::WorkspaceNotActive {} => (
+            ConversationOperationFailureKind::Unavailable,
+            "the requested workspace is not active".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::WorkspaceNotAllowed {} => (
+            ConversationOperationFailureKind::AuthenticationRequired,
+            "the target Mac is not allowed to use the requested workspace".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::WorkspaceCollaborationRequired {} => (
+            ConversationOperationFailureKind::AuthenticationRequired,
+            "cross-workspace delegate creation requires bilateral workspace collaboration"
+                .to_owned(),
+        ),
+        CreateRemoteSessionRefusal::ParentNotActive {} => (
+            ConversationOperationFailureKind::AuthenticationRequired,
+            "the parent session is no longer active".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::ParentIsDelegate {} => (
+            ConversationOperationFailureKind::AuthenticationRequired,
+            "a delegate session cannot create another delegate".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::FullAccessForbidden {} => (
+            ConversationOperationFailureKind::AuthenticationRequired,
+            "full-access permission bypass modes are refused for remote session creation"
+                .to_owned(),
+        ),
+        CreateRemoteSessionRefusal::MachineOffline {} => (
+            ConversationOperationFailureKind::Unavailable,
+            "the target Mac is currently offline".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::MachineDoesNotHandleCreate {} => (
+            ConversationOperationFailureKind::UnsupportedCapability,
+            "the target Mac does not advertise remote session creation".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::UnsupportedProgram {} => (
+            ConversationOperationFailureKind::UnsupportedCapability,
+            "the target Mac does not support the requested agent program".to_owned(),
+        ),
+        CreateRemoteSessionRefusal::ExecutionFailed { message } => {
+            (ConversationOperationFailureKind::Unavailable, message)
+        }
+    };
+    remote_failure(kind, &message, operation_id, endpoint)
+}
+
+fn remote_failure(
+    kind: ConversationOperationFailureKind,
+    message: &str,
+    operation_id: OperationId,
+    endpoint: EndpointRef,
+) -> ConversationOperationFailure {
+    #[expect(
+        clippy::expect_used,
+        reason = "static non-empty ASCII fallback literal always satisfies NonEmptyText"
+    )]
+    let message = NonEmptyText::try_from(message.to_owned())
+        .or_else(|_| NonEmptyText::try_from("remote session creation failed".to_owned()))
+        .expect("static fallback message is non-empty");
+    ConversationOperationFailure {
+        kind,
+        stage: ConversationOperationFailureStage::Dispatch,
+        effect: ProviderOperationEffect::Unknown,
+        message,
+        operation_id: Some(operation_id),
+        invalid_setting: None,
+        provider_code: None,
+        target: None,
+        endpoint: Some(endpoint),
+        availability: None,
+    }
+}

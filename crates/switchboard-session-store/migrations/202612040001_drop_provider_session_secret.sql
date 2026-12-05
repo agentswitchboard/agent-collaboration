@@ -1,0 +1,1 @@
+ALTER TABLE provider_session_records DROP COLUMN central_secret_sealed;

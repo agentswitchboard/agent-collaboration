@@ -11,7 +11,8 @@
       "enum": [
         "codex",
         "claude",
-        "cursor"
+        "cursor",
+        "antigravity"
       ],
       "type": "string"
     },

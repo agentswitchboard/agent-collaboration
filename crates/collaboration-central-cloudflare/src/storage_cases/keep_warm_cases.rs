@@ -330,6 +330,7 @@ fn harness_tag(harness: &HarnessKind) -> &'static str {
         HarnessKind::Codex => "codex",
         HarnessKind::Claude => "claude",
         HarnessKind::Cursor => "cursor",
+        HarnessKind::Antigravity => "antigravity",
     }
 }
 

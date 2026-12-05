@@ -613,9 +613,15 @@ impl SessionCommandPort for HostSessionCommandPort {
                 "mode" => ProviderSettingName::Mode,
                 "model" => ProviderSettingName::Model,
                 "effort" => ProviderSettingName::Effort,
+                "fast" => ProviderSettingName::Fast,
                 _ => {
                     return Err(CommandFailure::InvalidSetting {
-                        advertised: vec!["mode".into(), "model".into(), "effort".into()],
+                        advertised: vec![
+                            "mode".into(),
+                            "model".into(),
+                            "effort".into(),
+                            "fast".into(),
+                        ],
                     });
                 }
             };

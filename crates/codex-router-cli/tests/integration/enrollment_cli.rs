@@ -13,9 +13,9 @@ use sqlx::{
     Connection, SqliteConnection,
     sqlite::{SqliteConnectOptions, SqliteLockingMode},
 };
-use switchboard_machine_core_store::{
-    EnrollmentMetadataQueryError, EnrollmentMetadataReadError, EnrollmentRowChange,
-    EnrollmentRowCorruption, EnrollmentRowWrite, MACHINE_LOCAL_DATABASE, MachineLocalStore,
+use switchboard_credentials_store::{
+    CREDENTIALS_DATABASE, CredentialsStore, EnrollmentMetadataQueryError,
+    EnrollmentMetadataReadError, EnrollmentRowChange, EnrollmentRowCorruption, EnrollmentRowWrite,
     StoredEnrollmentEnd, StoredEnrollmentRow, load_or_create_machine_id,
 };
 use switchboard_machine_enrollment_store::{
@@ -95,7 +95,7 @@ fn enrollment_help_and_invalid_arguments_do_not_create_state() {
 async fn fresh_enrollment_status_creates_nothing() {
     let home = tempfile::tempdir().expect("fixture home");
     let router_root = default_fixture_root(home.path());
-    let database = router_root.join(MACHINE_LOCAL_DATABASE);
+    let database = router_root.join(CREDENTIALS_DATABASE);
     let result =
         compiled_cli(home.path(), &["enrollment", "status"], None).expect("run signed Router CLI");
     assert_eq!(
@@ -117,7 +117,7 @@ async fn fresh_enrollment_status_creates_nothing() {
         .mode(0o700)
         .create(&router_root)
         .expect("fixture Router root");
-    let store = MachineLocalStore::open(&database)
+    let store = CredentialsStore::open(&database)
         .await
         .expect("fixture database without identity");
     store.close().await.expect("close fixture database");
@@ -191,8 +191,8 @@ async fn compiled_status_reports_active_and_ended_rows_without_writing() {
     let machine_id = load_or_create_machine_id(&router_root, NOW_MS)
         .await
         .expect("machine id");
-    let database = router_root.join(MACHINE_LOCAL_DATABASE);
-    let mut store = MachineLocalStore::open(&database)
+    let database = router_root.join(CREDENTIALS_DATABASE);
+    let mut store = CredentialsStore::open(&database)
         .await
         .expect("fixture store");
     let applied = store
@@ -215,7 +215,7 @@ async fn compiled_status_reports_active_and_ended_rows_without_writing() {
     );
     assert_eq!(fs::read(&database).expect("machine database"), before);
 
-    let mut store = MachineLocalStore::open(&database)
+    let mut store = CredentialsStore::open(&database)
         .await
         .expect("fixture store");
     let applied = store
@@ -258,8 +258,8 @@ async fn compiled_enrollment_status_reads_the_host_reply_and_keeps_stored_facts(
     let machine_id = load_or_create_machine_id(&root, NOW_MS)
         .await
         .expect("machine ID");
-    let database = root.join(MACHINE_LOCAL_DATABASE);
-    let mut store = MachineLocalStore::open(&database)
+    let database = root.join(CREDENTIALS_DATABASE);
+    let mut store = CredentialsStore::open(&database)
         .await
         .expect("fixture store");
     let saved = store
@@ -416,9 +416,9 @@ async fn compiled_status_reads_current_enrollment_from_an_open_wal_without_writi
     let machine_id = load_or_create_machine_id(&root, NOW_MS)
         .await
         .expect("fixture machine ID");
-    let database = root.join(MACHINE_LOCAL_DATABASE);
-    let wal = root.join(format!("{MACHINE_LOCAL_DATABASE}-wal"));
-    let mut store = MachineLocalStore::open(&database)
+    let database = root.join(CREDENTIALS_DATABASE);
+    let wal = root.join(format!("{CREDENTIALS_DATABASE}-wal"));
+    let mut store = CredentialsStore::open(&database)
         .await
         .expect("fixture writer");
     let checkpointed = fs::read(&database).expect("checkpointed machine database");
@@ -526,12 +526,12 @@ async fn compiled_status_refuses_unreadable_database_and_corrupt_metadata() {
         .mode(0o700)
         .create(&root)
         .expect("fixture Router root");
-    let database = root.join(MACHINE_LOCAL_DATABASE);
+    let database = root.join(CREDENTIALS_DATABASE);
     fs::write(&database, b"not a database").expect("unreadable database fixture");
     let before = fs::read(&database).expect("machine database");
     assert_status_error(
         &compiled_cli(home.path(), &["enrollment", "status"], None).expect("run signed Router CLI"),
-        "could not read the machine database",
+        "could not read the credentials database",
         b"Router not running\n",
     );
     assert_eq!(fs::read(&database).expect("machine database"), before);
@@ -546,7 +546,7 @@ async fn compiled_status_refuses_unreadable_database_and_corrupt_metadata() {
     let machine_id = load_or_create_machine_id(&root, NOW_MS)
         .await
         .expect("fixture machine ID");
-    let mut store = MachineLocalStore::open(&database)
+    let mut store = CredentialsStore::open(&database)
         .await
         .expect("fixture store");
     let mut sealed = vec![0; 30];
@@ -608,7 +608,7 @@ async fn linked_database_and_sidecars_are_refused_before_sign_in_or_status() {
             .create(root)
             .expect("private fixture root");
     }
-    let production_database = production.join(MACHINE_LOCAL_DATABASE);
+    let production_database = production.join(CREDENTIALS_DATABASE);
     load_or_create_machine_id(&production, NOW_MS)
         .await
         .expect("protected fixture identity");
@@ -622,9 +622,9 @@ async fn linked_database_and_sidecars_are_refused_before_sign_in_or_status() {
     );
 
     for leaf in [
-        MACHINE_LOCAL_DATABASE.to_owned(),
-        format!("{MACHINE_LOCAL_DATABASE}-wal"),
-        format!("{MACHINE_LOCAL_DATABASE}-shm"),
+        CREDENTIALS_DATABASE.to_owned(),
+        format!("{CREDENTIALS_DATABASE}-wal"),
+        format!("{CREDENTIALS_DATABASE}-shm"),
     ] {
         let link = debug.join(leaf);
         std::os::unix::fs::symlink(&production_database, &link).expect("protected leaf alias");
@@ -672,7 +672,7 @@ async fn compiled_status_reports_sqlite_busy_without_printing_enrollment_facts()
     load_or_create_machine_id(&root, NOW_MS)
         .await
         .expect("fixture identity");
-    let database = root.join(MACHINE_LOCAL_DATABASE);
+    let database = root.join(CREDENTIALS_DATABASE);
     let options = SqliteConnectOptions::new()
         .filename(&database)
         .locking_mode(SqliteLockingMode::Exclusive);
@@ -692,7 +692,7 @@ async fn compiled_status_reports_sqlite_busy_without_printing_enrollment_facts()
         compiled_cli(home.path(), &["enrollment", "status"], None).expect("run signed Router CLI");
     assert_status_error(
         &output,
-        "the machine database is busy or locked. Try again",
+        "the credentials database is busy or locked. Try again",
         b"Router not running\n",
     );
     assert!(matches!(

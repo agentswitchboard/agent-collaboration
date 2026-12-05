@@ -11,7 +11,7 @@ use sqlx::{
     Connection, SqliteConnection,
     sqlite::{SqliteConnectOptions, SqliteJournalMode},
 };
-use switchboard_machine_core_store::{MACHINE_LOCAL_DATABASE, MachineLocalStore};
+use switchboard_credentials_store::{CREDENTIALS_DATABASE, CredentialsStore};
 use switchboard_machine_enrollment::{
     BindingGeneration, ConditionalWrite, CredentialStore, CredentialStoreError, EnrollmentBinding,
     EnrollmentContext, EnrollmentEnd, MachineId, RefreshCredential, SecretValue, SignInDeployment,
@@ -52,9 +52,9 @@ struct Fixture {
 impl Fixture {
     async fn open() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let database = directory.path().join(MACHINE_LOCAL_DATABASE);
+        let database = directory.path().join(CREDENTIALS_DATABASE);
         let clock = Arc::new(ManualClock::new("2026-11-16T00:00:00Z".parse().unwrap()));
-        let mut core = MachineLocalStore::open(&database).await.unwrap();
+        let mut core = CredentialsStore::open(&database).await.unwrap();
         let machine = core
             .load_or_create_machine_id(clock.utc_now().timestamp_millis())
             .await
@@ -81,7 +81,7 @@ impl Fixture {
 
     async fn connection(&self) -> SqliteConnection {
         let options = SqliteConnectOptions::new()
-            .filename(self.directory.path().join(MACHINE_LOCAL_DATABASE))
+            .filename(self.directory.path().join(CREDENTIALS_DATABASE))
             .journal_mode(SqliteJournalMode::Wal);
         SqliteConnection::connect_with(&options).await.unwrap()
     }

@@ -352,16 +352,21 @@ fn overloaded_http_response() -> Response {
 }
 
 /// Verifies any presented Hop 1 `Authorization: Bearer <token>` header before request
-/// admission or tool dispatch. Unknown, pending-bind, revoked, or non-Bearer headers
-/// fail closed with HTTP `401 Unauthorized`. Absent headers proceed as `Unproven`.
+/// admission or tool dispatch. Duplicate, unknown, pending-bind, revoked, or non-Bearer
+/// headers fail closed with HTTP `401 Unauthorized`. Absent headers proceed as `Unproven`.
 async fn authenticate_mcp_caller(
     State(authenticator): State<Option<Arc<dyn SessionMcpTokenAuthenticator>>>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let caller = match request.headers().get(axum::http::header::AUTHORIZATION) {
-        None => McpAuthenticatedCaller::Unproven,
-        Some(raw) => {
+    let mut auth_headers = request
+        .headers()
+        .get_all(axum::http::header::AUTHORIZATION)
+        .iter();
+    let caller = match (auth_headers.next(), auth_headers.next()) {
+        (None, _) => McpAuthenticatedCaller::Unproven,
+        (Some(_), Some(_)) => return unauthorized_http_response(),
+        (Some(raw), None) => {
             let Ok(header) = raw.to_str() else {
                 return unauthorized_http_response();
             };

@@ -315,7 +315,7 @@ impl ProviderOperationStore {
             "SELECT working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,
                     requested_mode,work_roots_json,scratch_folder,
                     registration_phase,registration_attachment_json,registration_launch_json,
-                    central_session_id,central_secret_sealed,central_settlement_json
+                    central_session_id,central_settlement_json
              FROM provider_session_records
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
             target_service_id,
@@ -330,7 +330,6 @@ impl ProviderOperationStore {
             registration_attachment_json: row.registration_attachment_json,
             registration_launch_json: row.registration_launch_json,
             central_session_id: row.central_session_id,
-            central_secret_sealed: row.central_secret_sealed,
             central_settlement_json: row.central_settlement_json,
         })
         .allows_session_read(target, self.registration_read_scope.as_ref())?
@@ -378,7 +377,7 @@ impl ProviderOperationStore {
                     created_by_json,approver_json,updated_at_ms,
                     requested_mode,work_roots_json,scratch_folder,
                     registration_phase,registration_attachment_json,registration_launch_json,
-                    central_session_id,central_secret_sealed,central_settlement_json
+                    central_session_id,central_settlement_json
              FROM provider_session_records
              WHERE target_service_id=? AND target_endpoint_id=?
              ORDER BY updated_at_ms DESC,target_session_id ASC",
@@ -399,7 +398,6 @@ impl ProviderOperationStore {
                 registration_attachment_json: row.registration_attachment_json,
                 registration_launch_json: row.registration_launch_json,
                 central_session_id: row.central_session_id,
-                central_secret_sealed: row.central_secret_sealed,
                 central_settlement_json: row.central_settlement_json,
             })
             .allows_session_read(&target, self.registration_read_scope.as_ref())?

@@ -120,14 +120,14 @@ struct SupervisorInner {
     clock: Arc<dyn router_clock::RuntimeClock>,
     central_start_admission:
         Arc<std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>>,
+    owner_human_id: std::sync::OnceLock<message_board::HumanId>,
     central_registration_stop: CancellationToken,
     session_token_at_creation: Arc<dyn SessionTokenAtCreation>,
     mcp_tokens: Option<Arc<collaboration_service::SessionMcpTokenRegistry>>,
     live_operations: Arc<StdMutex<LiveOperations>>,
     operation_tasks: TaskTracker,
     operation_cleanup_cancel: tokio_util::sync::CancellationToken,
-    /// Each binding's unknown outcomes: the one place admission asks
-    /// whether an earlier send's outcome is unknown (design note §14.1).
+    /// Each binding's unknown outcomes: the one place admission asks whether an earlier send's outcome is unknown.
     uncertainty: UncertaintyCells,
     /// Wakes schedulers on publication and retention when custody ends.
     completions: tokio::sync::watch::Sender<u64>,
@@ -155,12 +155,10 @@ struct SupervisorInner {
     dispatch_mark_test_pause: StdMutex<Option<AdmissionTestPause>>,
     #[cfg(test)]
     cancel_admission_test_pause: StdMutex<Option<AdmissionTestPause>>,
-    /// Pauses the next steer after its injection reply, before it reads the
-    /// joined turn's approver.
+    /// Pauses the next steer after its injection reply, before reading the joined turn's approver.
     #[cfg(test)]
     steer_reply_test_pause: StdMutex<Option<AdmissionTestPause>>,
-    /// Pauses the next steer with its approver records pinned, before its
-    /// injection is sent.
+    /// Pauses the next steer with its approver records pinned, before injection is sent.
     #[cfg(test)]
     steer_injection_test_pause: StdMutex<Option<AdmissionTestPause>>,
     /// Pauses one operation after its result is visible and waiters are notified.

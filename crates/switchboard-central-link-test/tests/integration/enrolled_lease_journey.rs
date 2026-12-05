@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeSet;
+use switchboard_credentials_store::{CREDENTIALS_DATABASE, load_or_create_machine_id};
 use switchboard_link_lease::EnrollmentLeaseSource;
-use switchboard_machine_core_store::{MACHINE_LOCAL_DATABASE, load_or_create_machine_id};
 use switchboard_machine_enrollment::{
     BindingGeneration, ConditionalWrite, CredentialStore, EnrollmentBinding, EnrollmentContext,
     EnrollmentEnd as StoredEnding, EnrollmentKey, EnrollmentMetadata, RefreshAnswer,
@@ -97,7 +97,7 @@ async fn real_central_revocation_ends_the_sqlite_enrollment_and_never_redials_it
         .await
         .unwrap();
     let store = MachineEnrollmentStore::open(
-        &directory.join(MACHINE_LOCAL_DATABASE),
+        &directory.join(CREDENTIALS_DATABASE),
         KeychainDataKeyCustody::with_keychain(directory.join("secrets"), Arc::new(FixtureKeychain)),
         machine_id.clone(),
         clock.clone(),

@@ -1,4 +1,5 @@
 //! Host-owned execution boundary for external ACP conversation operations.
+use crate::settings_authority::SettingsTransportAuthority;
 use collaboration_protocol::{
     ConversationCancelRequest, ConversationCloseRequest, ConversationCreateRequest,
     ConversationLoadRequest, ConversationOperationFailure, ConversationOperationReconcileRequest,
@@ -47,11 +48,25 @@ pub trait ProviderConversationBackend: Send + Sync {
     fn settings_set(&self, request: ProviderSettingsSetRequest) -> ProviderSettingsFuture<'_> {
         Box::pin(async move { Err(settings_unavailable(request.target)) })
     }
+    fn settings_set_with_transport(
+        &self,
+        request: ProviderSettingsSetRequest,
+        _transport: SettingsTransportAuthority,
+    ) -> ProviderSettingsFuture<'_> {
+        self.settings_set(request)
+    }
     fn settings_accept(
         &self,
         request: ProviderSettingsAcceptRequest,
     ) -> ProviderSettingsFuture<'_> {
         Box::pin(async move { Err(settings_unavailable(request.target)) })
+    }
+    fn settings_accept_with_transport(
+        &self,
+        request: ProviderSettingsAcceptRequest,
+        _transport: SettingsTransportAuthority,
+    ) -> ProviderSettingsFuture<'_> {
+        self.settings_accept(request)
     }
     fn lookup_existing(
         &self,

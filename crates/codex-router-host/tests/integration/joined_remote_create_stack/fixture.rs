@@ -161,9 +161,15 @@ impl MacNode {
             )
             .await;
 
+        let credentials = Arc::new(tokio::sync::Mutex::new(
+            switchboard_credentials_store::CredentialsStore::open_in_directory(root.path())
+                .await
+                .unwrap(),
+        ));
         supervisor.require_central_start_authority_for_test(
             mac.system.central_calls(),
             custody,
+            credentials,
             root.path(),
         );
 

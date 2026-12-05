@@ -8,6 +8,11 @@ pub use mcp_session_auth::{
 };
 mod native_delivery_result;
 mod provider_conversation_backend;
+mod settings_authority;
+pub use settings_authority::{
+    FULL_ACCESS_REFUSAL, OWNER_ONLY_FULL_ACCESS_REFUSAL, SettingsAuthorityRole,
+    SettingsTransportAuthority, authorize_running_session_setting, is_full_access_mode,
+};
 mod session_command_port;
 mod session_event_hub;
 mod session_model_catalog;

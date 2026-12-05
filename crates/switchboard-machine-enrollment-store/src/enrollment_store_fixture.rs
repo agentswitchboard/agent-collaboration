@@ -52,7 +52,7 @@ impl Fixture {
         let root = tempfile::tempdir().expect("fixture directory");
         let database = root.path().join("machine_local.sqlite");
         let secret_root = root.path().join("secrets");
-        let mut core = MachineLocalStore::open(&database)
+        let mut core = CredentialsStore::open(&database)
             .await
             .expect("isolated SQLite");
         let machine = core
@@ -106,7 +106,7 @@ impl Fixture {
         keychain: Arc<dyn KeychainAccess>,
         faults: Arc<TestWriteFaults>,
     ) -> (MachineEnrollmentStore, futures_util::future::AbortHandle) {
-        let core = MachineLocalStore::open(database)
+        let core = CredentialsStore::open(database)
             .await
             .expect("dedicated fixture connection");
         let clock: Arc<dyn RuntimeClock + Send + Sync> = clock;

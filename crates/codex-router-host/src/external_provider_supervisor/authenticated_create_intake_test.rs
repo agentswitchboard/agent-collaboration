@@ -134,9 +134,15 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
         .expect("supervisor"),
     );
     let custody = fixture_session_key_custody(enrolled.root());
+    let credentials = Arc::new(tokio::sync::Mutex::new(
+        switchboard_credentials_store::CredentialsStore::open_in_directory(host_root.path())
+            .await
+            .expect("credentials store"),
+    ));
     supervisor.require_central_start_authority(
         mac.system.central_calls(),
         custody.clone(),
+        credentials.clone(),
         host_root.path(),
     );
     supervisor
@@ -320,8 +326,15 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
         delegate_binding.central_session_id.as_str(),
     )
     .expect("secret context");
+    let delegate_credential = credentials
+        .lock()
+        .await
+        .lookup_session_credential_by_central_id(&delegate_binding.central_session_id)
+        .await
+        .expect("lookup delegate credential")
+        .expect("delegate credential must be stored in credentials.sqlite");
     let _opened_delegate_secret = sealer
-        .open(&context, delegate_binding.sealed_secret())
+        .open(&context, delegate_credential.sealed_secret())
         .expect("delegate secret must unseal cleanly from Keychain custody");
 
     // Verify delegate received its own distinct Hop 1 MCP bearer token and authenticates MCP.

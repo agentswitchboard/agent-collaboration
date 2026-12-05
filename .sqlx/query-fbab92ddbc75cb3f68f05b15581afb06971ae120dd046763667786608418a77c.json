@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE machine_identity\n            SET enrollment_generation = ?, enrollment_json = ?, enrollment_sealed = ?, updated_at = ?\n            WHERE machine_id = ? AND enrollment_generation = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "fbab92ddbc75cb3f68f05b15581afb06971ae120dd046763667786608418a77c"
+}

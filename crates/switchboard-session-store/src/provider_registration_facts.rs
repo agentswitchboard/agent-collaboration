@@ -51,6 +51,7 @@ pub enum StoredHarness {
     Codex,
     Claude,
     Cursor,
+    Antigravity,
 }
 
 struct NamedFacts<Decoder>(Decoder);

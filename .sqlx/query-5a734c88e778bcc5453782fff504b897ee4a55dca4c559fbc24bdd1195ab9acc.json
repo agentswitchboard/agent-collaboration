@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records SET\n                registration_phase='registered',registration_launch_json=NULL,\n                central_session_id=?,updated_at_ms=MAX(updated_at_ms,?)\n             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?\n               AND registration_phase='launched' AND registration_attachment_json=?\n               AND registration_launch_json IS NOT NULL AND central_session_id IS NULL\n               AND central_settlement_json IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "5a734c88e778bcc5453782fff504b897ee4a55dca4c559fbc24bdd1195ab9acc"
+}

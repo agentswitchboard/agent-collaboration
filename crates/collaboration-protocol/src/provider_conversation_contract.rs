@@ -426,9 +426,10 @@ pub struct ProviderRequestedSettings {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Absent means the default, off.
+    /// Harness-defined fast option text validated against what the harness advertises.
+    /// Absent defaults to off/standard when the harness offers a fast option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fast: Option<FastSetting>,
+    pub fast: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
@@ -438,19 +439,6 @@ pub enum ProviderSettingName {
     Model,
     Effort,
     Fast,
-}
-
-/// What the caller asks of the agent's fast option. Owner, 2026-11-15:
-/// "--fast off is default in ckursor ... unless user provices --fast auto".
-/// The Router never turns fast on.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FastSetting {
-    /// Turn the agent's fast option off and keep it off.
-    #[default]
-    Off,
-    /// Leave the agent's fast option to the agent.
-    Auto,
 }
 
 /// What the agent last reported for its fast option.

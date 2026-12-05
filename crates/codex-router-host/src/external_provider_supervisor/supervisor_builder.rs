@@ -431,6 +431,7 @@ impl ExternalProviderSupervisor {
                 store,
                 clock,
                 central_start_admission: Arc::default(),
+                owner_human_id: std::sync::OnceLock::new(),
                 central_registration_stop: CancellationToken::new(),
                 session_token_at_creation,
                 mcp_tokens,

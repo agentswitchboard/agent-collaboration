@@ -8,8 +8,8 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
+use switchboard_credentials_store::CREDENTIALS_DATABASE;
 use switchboard_link_lease::{DiscoverySource, EnrollmentLeaseSource};
-use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
 use switchboard_machine_enrollment::{
     DiscoveryAnswer, EnrollmentKey, SignInFailure, decode_discovery,
 };
@@ -273,7 +273,7 @@ pub(super) async fn exercise_failed_metadata_read(
     reread: &(dyn Fn() -> bool + Send),
 ) -> TestResult {
     clock.advance(Duration::from_secs(1))?;
-    let options = SqliteConnectOptions::new().filename(root.join(MACHINE_LOCAL_DATABASE));
+    let options = SqliteConnectOptions::new().filename(root.join(CREDENTIALS_DATABASE));
     let mut connection = SqliteConnection::connect_with(&options).await?;
     sqlx::query("ALTER TABLE machine_identity RENAME TO fixture_hidden_identity")
         .execute(&mut connection)

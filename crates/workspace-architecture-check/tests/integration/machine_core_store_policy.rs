@@ -9,6 +9,7 @@ const STORE_CONTRACTS: &[&str] = &[
     "router-clock",
     "sqlite-storage-maintenance",
     "state-machine-core",
+    "switchboard-credentials-store",
     "workspace-ids",
     "workspace-model",
 ];

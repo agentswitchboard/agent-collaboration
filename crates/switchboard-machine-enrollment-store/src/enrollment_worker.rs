@@ -7,9 +7,9 @@ use codex_router_secret_store::{
 };
 use router_clock::RuntimeClock;
 use state_machine_core::StateMachine;
-use switchboard_machine_core_store::{
-    EnrollmentRowCorruption, EnrollmentRowStoreError, EnrollmentRowWrite, MachineLocalStore,
-    MachineLocalStoreError, StoredEnrollmentRow,
+use switchboard_credentials_store::{
+    CredentialsStore, CredentialsStoreError, EnrollmentRowCorruption, EnrollmentRowStoreError,
+    EnrollmentRowWrite, StoredEnrollmentRow,
 };
 use switchboard_machine_enrollment::{
     BindingGeneration, ConditionalWrite, CredentialStoreError, EnrollmentBinding,
@@ -31,7 +31,7 @@ use crate::{
 };
 
 pub(crate) struct EnrollmentWorker<Custody: DataKeyCustody> {
-    store: MachineLocalStore,
+    store: CredentialsStore,
     custody: Arc<Custody>,
     machine_id: MachineId,
     clock: Arc<dyn RuntimeClock + Send + Sync>,
@@ -63,7 +63,7 @@ impl From<EnrollmentRowStoreError> for ReadFailure {
 
 impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
     pub(crate) fn new(
-        store: MachineLocalStore,
+        store: CredentialsStore,
         custody: Arc<Custody>,
         machine_id: MachineId,
         clock: Arc<dyn RuntimeClock + Send + Sync>,
@@ -112,7 +112,7 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
         shutdown.borrow().loop_exit()
     }
 
-    pub(crate) async fn close_resources(mut self) -> Result<(), MachineLocalStoreError> {
+    pub(crate) async fn close_resources(mut self) -> Result<(), CredentialsStoreError> {
         #[cfg(test)]
         if let Some(test) = &self.test_dependencies {
             test.faults.at_resource_cleanup().await;

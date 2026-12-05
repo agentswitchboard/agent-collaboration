@@ -69,15 +69,19 @@ impl OwnerTransition {
         value: SettingValueId,
     ) -> OwnerResult {
         self.require_live(setting.change.generation)?;
-        if setting.kind == ProviderSettingKind::Fast && value.0 == "auto" {
+        if setting.kind == ProviderSettingKind::Fast
+            && value.0 == "auto"
+            && !self
+                .next
+                .ports
+                .settings_catalogue
+                .as_deref()
+                .is_some_and(|catalog| catalog.fast_is_explicit_choice("auto"))
+        {
             self.cell_move(SessionCellEvent::KeepFastOff(false))?;
-            self.release(SessionOwnerEffect::Reply(
-                SessionOwnerReply::SettingFinished {
-                    setting,
-                    remote: RemoteEffect::None,
-                    saved: false,
-                },
-            ));
+            self.release(SessionOwnerEffect::Reply(SessionOwnerReply::SettingKept {
+                setting,
+            }));
             return Ok(());
         }
         // Admission queues an incoming setting behind one already in flight.
@@ -96,9 +100,6 @@ impl OwnerTransition {
         };
         if let Some(blocked) = blocked {
             return Err(SessionOwnerRefusal::SettingEffectInProgress(blocked).into());
-        }
-        if setting.kind == ProviderSettingKind::Fast && value.0 == "off" {
-            self.cell_move(SessionCellEvent::KeepFastOff(true))?;
         }
         self.apply_setting(
             setting,
@@ -259,6 +260,21 @@ impl OwnerTransition {
                 if confirmed && let Some(requested) = mode_request {
                     self.next.ports.router_auto_requested = requested;
                 }
+                if confirmed && setting.kind == ProviderSettingKind::Fast {
+                    let keep_off = crate::provider_settings_catalog::is_fast_off_select_value(
+                        self.next
+                            .ports
+                            .observed
+                            .get(&ProviderSettingKind::Fast)
+                            .and_then(|e| match &e.value {
+                                ObservedSetting::Confirmed(v)
+                                | ObservedSetting::LastConfirmed(v) => Some(v.0.as_str()),
+                                ObservedSetting::Unknown => None,
+                            })
+                            .unwrap_or(""),
+                    );
+                    self.cell_move(SessionCellEvent::KeepFastOff(keep_off))?;
+                }
                 if let Some(catalogue) = catalogue {
                     self.publish_late_setting_readback(setting, &catalogue);
                 }
@@ -268,6 +284,11 @@ impl OwnerTransition {
         let application = setting.change.attempt;
         match observation {
             SettingObservation::Applied(value) => {
+                if setting.kind == ProviderSettingKind::Fast {
+                    let keep_off =
+                        crate::provider_settings_catalog::is_fast_off_select_value(&value.0);
+                    self.cell_move(SessionCellEvent::KeepFastOff(keep_off))?;
+                }
                 self.next.ports.observed.insert(
                     setting.kind,
                     SettingEvidence {
@@ -367,6 +388,10 @@ impl OwnerTransition {
             fast,
             mode_reason,
         } = readback;
+        if setting.kind == ProviderSettingKind::Fast {
+            let keep_off = crate::provider_settings_catalog::is_fast_off_select_value(&value.0);
+            self.cell_move(SessionCellEvent::KeepFastOff(keep_off))?;
+        }
         self.apply_setting(
             setting,
             SessionSettingEvent::Applied {

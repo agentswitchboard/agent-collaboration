@@ -30,7 +30,7 @@ async fn start_host(root: &Path, fixture: &str, arguments: Vec<String>) -> Colla
             native_schema: None,
             peer_registry_directory: None,
             remote_control_server_name: None,
-            owner_human_id: None,
+            owner_human_id: Some("cli-owner".to_owned().try_into().expect("owner human id")),
         },
         vec![ExternalProviderStartup::Launch(
             ExternalProviderLaunchBinding::cursor(
@@ -186,10 +186,10 @@ async fn prompt_new_without_mode_is_refused_and_with_auto_works() {
     assert_eq!(auto_code, Some(0), "{auto}");
 }
 
-/// Oracle: D1 V13, spec R7 — `--fast` takes off or auto only (exit 2 for
-/// anything else), and both start a session.
+/// Oracle: D113 — `--fast` accepts harness-advertised text values (as well as
+/// `off` and `auto`) and refuses unadvertised values with exit 2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn create_fast_flag_accepts_off_or_auto() {
+async fn create_fast_flag_validates_harness_advertised_text() {
     let root = tempfile::tempdir().expect("Host root");
     let project = tempfile::tempdir().expect("project directory");
     let receipt = root.path().join("wire.json");
@@ -200,7 +200,7 @@ async fn create_fast_flag_accepts_off_or_auto() {
     )
     .await;
     let mut outcomes = Vec::new();
-    for fast in ["on", "true", "off", "auto"] {
+    for fast in ["on", "turbo", "true", "false", "off", "auto"] {
         let (code, rendered) = create(
             root.path(),
             project.path(),
@@ -211,15 +211,23 @@ async fn create_fast_flag_accepts_off_or_auto() {
     }
     runtime.shutdown().await.expect("Host shutdown");
     for (fast, code, rendered) in outcomes {
-        let expected = if matches!(fast, "off" | "auto") { 0 } else { 2 };
-        assert_eq!(code, Some(expected), "--fast {fast}: {rendered}");
+        if matches!(fast, "true" | "false" | "off" | "auto") {
+            assert_eq!(code, Some(0), "--fast {fast}: {rendered}");
+        } else {
+            assert_eq!(code, Some(4), "--fast {fast}: {rendered}");
+            assert!(
+                rendered.contains("\"setting\":\"fast\"")
+                    && rendered.contains("\"reason\":\"invalidSetting\""),
+                "--fast {fast} must report invalidSetting: {rendered}"
+            );
+        }
     }
 }
 
-/// Oracle: D1 V13, spec R7 — `settings set --setting fast` takes off or auto;
-/// the Host refuses anything else with exit 2.
+/// Oracle: D113 — `settings set --setting fast` accepts harness-advertised text
+/// (as well as `off` and `auto`) and refuses unadvertised values with exit 2.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn settings_set_fast_accepts_off_or_auto() {
+async fn settings_set_fast_validates_harness_advertised_text() {
     let root = tempfile::tempdir().expect("Host root");
     let project = tempfile::tempdir().expect("project directory");
     let receipt = root.path().join("wire.json");
@@ -233,7 +241,7 @@ async fn settings_set_fast_accepts_off_or_auto() {
     assert_eq!(code, Some(0), "{rendered}");
     let target = created_target(&rendered);
     let mut outcomes = Vec::new();
-    for value in ["on", "true", "off", "auto"] {
+    for value in ["on", "turbo", "true", "false", "off", "auto"] {
         let (code, rendered) = run_cli(
             root.path(),
             &[
@@ -256,7 +264,7 @@ async fn settings_set_fast_accepts_off_or_auto() {
     }
     runtime.shutdown().await.expect("Host shutdown");
     for (value, code, rendered) in outcomes {
-        let expected = if matches!(value, "off" | "auto") {
+        let expected = if matches!(value, "true" | "false" | "off" | "auto") {
             0
         } else {
             2

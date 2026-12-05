@@ -37,14 +37,6 @@ pub enum RemoteSessionAccess {
     WorkspaceWrite,
 }
 
-/// Fast-mode setting carried by a remote session creation request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum RemoteFastSetting {
-    Off,
-    Auto,
-}
-
 /// Returns `true` when `mode` is blank or spells a full-access / permission-bypass mode.
 ///
 /// Enforced fail-closed on BOTH Central (before minting a grant or issuing `CallMac`)
@@ -89,7 +81,7 @@ pub struct CreateRemoteSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fast: Option<RemoteFastSetting>,
+    pub fast: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_roots: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,7 +107,7 @@ impl<'de> Deserialize<'de> for CreateRemoteSessionRequest {
             #[serde(default)]
             effort: Option<String>,
             #[serde(default)]
-            fast: Option<RemoteFastSetting>,
+            fast: Option<String>,
             #[serde(default)]
             work_roots: Vec<String>,
             #[serde(default)]
@@ -138,6 +130,10 @@ impl<'de> Deserialize<'de> for CreateRemoteSessionRequest {
         }
         if let Some(effort) = &wire.effort {
             validate_bounded_str(effort, "effort", MAX_REMOTE_CREATE_SETTING_LEN)
+                .map_err(Input::Error::custom)?;
+        }
+        if let Some(fast) = &wire.fast {
+            validate_bounded_str(fast, "fast", MAX_REMOTE_CREATE_SETTING_LEN)
                 .map_err(Input::Error::custom)?;
         }
         validate_work_roots(&wire.work_roots).map_err(Input::Error::custom)?;
@@ -272,7 +268,7 @@ pub struct ExecuteCreateSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fast: Option<RemoteFastSetting>,
+    pub fast: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_roots: Vec<String>,
     pub creator: RemoteCreateCreator,
@@ -295,7 +291,7 @@ impl<'de> Deserialize<'de> for ExecuteCreateSession {
             #[serde(default)]
             effort: Option<String>,
             #[serde(default)]
-            fast: Option<RemoteFastSetting>,
+            fast: Option<String>,
             #[serde(default)]
             work_roots: Vec<String>,
             creator: RemoteCreateCreator,
@@ -316,6 +312,10 @@ impl<'de> Deserialize<'de> for ExecuteCreateSession {
         }
         if let Some(effort) = &wire.effort {
             validate_bounded_str(effort, "effort", MAX_REMOTE_CREATE_SETTING_LEN)
+                .map_err(Input::Error::custom)?;
+        }
+        if let Some(fast) = &wire.fast {
+            validate_bounded_str(fast, "fast", MAX_REMOTE_CREATE_SETTING_LEN)
                 .map_err(Input::Error::custom)?;
         }
         validate_work_roots(&wire.work_roots).map_err(Input::Error::custom)?;

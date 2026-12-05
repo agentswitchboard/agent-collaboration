@@ -54,7 +54,7 @@
       {
         "command": ["<root>/tmp/rust-tools/bin/sqlx", "database", "create"],
         "environment": {
-          "DATABASE_URL": "sqlite://<root>/tmp/<schema>/provider-operation-schema.sqlite"
+          "DATABASE_URL": "sqlite://<root>/tmp/<schema>/credentials-schema.sqlite"
         }
       },
       {
@@ -63,10 +63,10 @@
           "migrate",
           "run",
           "--source",
-          "crates/switchboard-session-store/migrations"
+          "crates/switchboard-credentials-store/migrations"
         ],
         "environment": {
-          "DATABASE_URL": "sqlite://<root>/tmp/<schema>/provider-operation-schema.sqlite"
+          "DATABASE_URL": "sqlite://<root>/tmp/<schema>/credentials-schema.sqlite"
         }
       },
       {
@@ -74,15 +74,15 @@
           "cargo",
           "clean",
           "--package",
-          "path+file://<root>/crates/switchboard-session-store"
+          "path+file://<root>/crates/switchboard-credentials-store"
         ],
         "environment": {
           "SQLX_OFFLINE": "true",
           "RUSTC_WRAPPER": "<wrapper>",
-          "SQLX_PREPARE_PACKAGE": "switchboard-session-store",
-          "SQLX_PREPARE_MANIFEST_DIR": "<root>/crates/switchboard-session-store",
-          "SQLX_PREPARE_DATABASE_URL": "sqlite://<root>/tmp/<schema>/provider-operation-schema.sqlite",
-          "SQLX_PREPARE_METADATA_DIR": "<root>/tmp/<schema>/switchboard-session-store-metadata"
+          "SQLX_PREPARE_PACKAGE": "switchboard-credentials-store",
+          "SQLX_PREPARE_MANIFEST_DIR": "<root>/crates/switchboard-credentials-store",
+          "SQLX_PREPARE_DATABASE_URL": "sqlite://<root>/tmp/<schema>/credentials-schema.sqlite",
+          "SQLX_PREPARE_METADATA_DIR": "<root>/tmp/<schema>/switchboard-credentials-store-metadata"
         }
       },
       {
@@ -91,16 +91,16 @@
           "check",
           "--locked",
           "--package",
-          "path+file://<root>/crates/switchboard-session-store",
+          "path+file://<root>/crates/switchboard-credentials-store",
           "--all-targets"
         ],
         "environment": {
           "SQLX_OFFLINE": "true",
           "RUSTC_WRAPPER": "<wrapper>",
-          "SQLX_PREPARE_PACKAGE": "switchboard-session-store",
-          "SQLX_PREPARE_MANIFEST_DIR": "<root>/crates/switchboard-session-store",
-          "SQLX_PREPARE_DATABASE_URL": "sqlite://<root>/tmp/<schema>/provider-operation-schema.sqlite",
-          "SQLX_PREPARE_METADATA_DIR": "<root>/tmp/<schema>/switchboard-session-store-metadata"
+          "SQLX_PREPARE_PACKAGE": "switchboard-credentials-store",
+          "SQLX_PREPARE_MANIFEST_DIR": "<root>/crates/switchboard-credentials-store",
+          "SQLX_PREPARE_DATABASE_URL": "sqlite://<root>/tmp/<schema>/credentials-schema.sqlite",
+          "SQLX_PREPARE_METADATA_DIR": "<root>/tmp/<schema>/switchboard-credentials-store-metadata"
         }
       }
     ],
@@ -109,6 +109,6 @@
         "query-original.json": "original"
       }
     },
-    "stderr": "SQLx metadata preparation failed: switchboard-session-store produced conflicting SQLx metadata for query-shared.json\n"
+    "stderr": "SQLx metadata preparation failed: switchboard-credentials-store produced conflicting SQLx metadata for query-shared.json\n"
   }
 }

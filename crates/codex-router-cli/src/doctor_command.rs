@@ -266,14 +266,12 @@ async fn inspect_host_status(router_root: &Path) -> HostDoctorReport {
 
 #[cfg(unix)]
 async fn inspect_enrollment(router_root: &Path) -> EnrollmentDoctorReport {
-    use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
     use switchboard_machine_enrollment::EnrollmentMetadata;
     use switchboard_machine_enrollment_store::{
-        MachineEnrollmentStatus, read_machine_enrollment_status,
+        MachineEnrollmentStatus, read_machine_enrollment_status_in_directory,
     };
 
-    let database = router_root.join(MACHINE_LOCAL_DATABASE);
-    match read_machine_enrollment_status(&database).await {
+    match read_machine_enrollment_status_in_directory(router_root).await {
         Ok(MachineEnrollmentStatus::DatabaseAbsent | MachineEnrollmentStatus::MachineAbsent) => {
             EnrollmentDoctorReport::NotEnrolled { machine_id: None }
         }

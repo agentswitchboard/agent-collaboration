@@ -50,11 +50,33 @@ impl ProviderSessionRegistration {
                 };
                 let Ok(state) = state else { continue };
                 match save_disposition(state, attachment, &expected) {
-                    SaveDisposition::Committed => return Ok(()),
+                    SaveDisposition::Committed => {
+                        let cred = self
+                            .credentials
+                            .lock()
+                            .await
+                            .reopen_session_credential_by_central_id(&expected.central_session_id)
+                            .await;
+                        match cred {
+                            Ok(Some(_)) => return Ok(()),
+                            Ok(None) => {
+                                break RegistrationEndDuty::UncommittedBinding(
+                                    expected.central_session_id,
+                                );
+                            }
+                            Err(_) => continue,
+                        }
+                    }
                     SaveDisposition::Launched => {
+                        self.delete_credential_for(target, Some(&expected.central_session_id))
+                            .await;
                         break RegistrationEndDuty::UncommittedBinding(expected.central_session_id);
                     }
-                    SaveDisposition::Other => return Err(RegistrationFailure::Store),
+                    SaveDisposition::Other => {
+                        self.delete_credential_for(target, Some(&expected.central_session_id))
+                            .await;
+                        return Err(RegistrationFailure::Store);
+                    }
                 }
             },
         };
@@ -148,13 +170,31 @@ impl ProviderSessionRegistration {
             Ok(Some(ProviderRegistrationState::Launched {
                 attachment: saved, ..
             })) if &saved == attachment => {}
-            // The duty only owns the original launched row.
+            Ok(Some(ProviderRegistrationState::Registered {
+                attachment: saved,
+                binding,
+            })) if &saved == attachment
+                && matches!(
+                    end_target,
+                    EndSessionTarget::CentralId { session_id }
+                        if session_id == &binding.central_session_id
+                ) => {}
+            // The duty only owns the original launched row or its committed binding
+            // whose credential could not be verified in credentials.sqlite.
             Ok(_) => return true,
             Err(_) => return false,
         }
         if self.exact_enrollment_ended(attachment)
             || current.is_some_and(|link| replacement_for(attachment, link))
         {
+            let central_for_delete = match enrollment_ending {
+                ProviderSessionEnding::Unbound => None,
+                ProviderSessionEnding::EnrollmentEnded { central_session_id }
+                | ProviderSessionEnding::Settled {
+                    central_session_id, ..
+                } => Some(central_session_id),
+            };
+            self.delete_credential_for(target, central_for_delete).await;
             let ok = store
                 .settle_provider_registration(target, attachment, enrollment_ending, self.now_ms())
                 .await

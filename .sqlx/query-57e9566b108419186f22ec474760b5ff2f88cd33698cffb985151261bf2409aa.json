@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_secret_sealed,central_settlement_json\n             FROM provider_session_records\n             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
+  "query": "SELECT registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_settlement_json\n             FROM provider_session_records\n             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
   "describe": {
     "columns": [
       {
@@ -48,19 +48,8 @@
         }
       },
       {
-        "name": "central_secret_sealed",
-        "ordinal": 4,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "provider_session_records",
-            "name": "central_secret_sealed"
-          }
-        }
-      },
-      {
         "name": "central_settlement_json",
-        "ordinal": 5,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -78,9 +67,8 @@
       true,
       true,
       true,
-      true,
       true
     ]
   },
-  "hash": "5d226b193282dc500c142fa570d7bc59df005c1aeade9dd7c2b76da70646dc98"
+  "hash": "57e9566b108419186f22ec474760b5ff2f88cd33698cffb985151261bf2409aa"
 }

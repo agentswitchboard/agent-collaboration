@@ -451,6 +451,36 @@ pub async fn keep_warm_list_pagination_and_validation(
         );
     }
 
+    // Enabling keep-warm for Antigravity is refused because the Host does not support
+    // prompt-cache warming on Antigravity sessions.
+    let antigravity_refused = send_session_op(
+        &mut socket,
+        &target.organization_id,
+        &central_session_id,
+        &secret,
+        KeepWarmOperation::Set {
+            scope: KeepWarmScopeWire::Org {
+                id: target.organization_id.clone(),
+            },
+            harness: HarnessKind::Antigravity,
+            policy: KeepWarmPolicyWire::Enabled {
+                every_minutes: 30,
+                for_hours: 4,
+            },
+        },
+    )
+    .await?;
+    assert!(
+        matches!(
+            antigravity_refused,
+            KeepWarmResult::Refused {
+                code: KeepWarmRefusalCode::InvalidCadence,
+                ..
+            }
+        ),
+        "enabled keep-warm for Antigravity must be refused: {antigravity_refused:?}"
+    );
+
     // Unknown workspace or session scope is refused with ScopeNotFound.
     let unknown_ws = send_session_op(
         &mut socket,

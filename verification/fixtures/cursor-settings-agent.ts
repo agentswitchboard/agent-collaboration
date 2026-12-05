@@ -308,8 +308,11 @@ function answerReactiveFast(
   const off = peer.behaviours.has("boolean-fast")
     ? parameters.type === "boolean" && parameters.value === false
     : parameters.value === (peer.behaviours.has("on-off-fast") ? "off" : "false");
-  if (!off) {
-    peer.refuse(request, "fixture accepts only fast off");
+  const on = peer.behaviours.has("boolean-fast")
+    ? parameters.type === "boolean" && parameters.value === true
+    : parameters.value === (peer.behaviours.has("on-off-fast") ? "on" : "true");
+  if (!off && !on) {
+    peer.refuse(request, "fixture accepts only advertised fast values");
     return;
   }
   const reply = replies.next();
@@ -321,7 +324,7 @@ function answerReactiveFast(
     peer.reply(request, {});
     return;
   }
-  if (reply === "apply") session.fast = false;
+  if (reply === "apply") session.fast = on;
   peer.reply(request, {
     configOptions: reactiveOptions(session, peer.behaviours, reply !== "vanishes"),
   });

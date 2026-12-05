@@ -8,7 +8,7 @@ use std::{
 
 use tokio::sync::oneshot;
 
-use super::{EnrollmentRowStoreError, EnrollmentRowWrite, MachineLocalStoreError};
+use super::{CredentialsStoreError, EnrollmentRowStoreError, EnrollmentRowWrite};
 
 pub(crate) struct TestDependencies {
     pub(crate) faults: Arc<TestWriteFaults>,
@@ -46,14 +46,14 @@ impl TestWriteFaults {
 
     pub(crate) fn connection_close_result(
         &self,
-        result: Result<(), MachineLocalStoreError>,
-    ) -> Result<(), MachineLocalStoreError> {
+        result: Result<(), CredentialsStoreError>,
+    ) -> Result<(), CredentialsStoreError> {
         result?;
         if self
             .lose_close_acknowledgement
             .swap(false, Ordering::SeqCst)
         {
-            return Err(MachineLocalStoreError::Database(sqlx::Error::WorkerCrashed));
+            return Err(CredentialsStoreError::Database(sqlx::Error::WorkerCrashed));
         }
         Ok(())
     }

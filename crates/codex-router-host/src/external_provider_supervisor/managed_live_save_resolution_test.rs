@@ -254,6 +254,123 @@ async fn live_initial_retries_end_after_the_first_central_settlement_reply_is_lo
     central.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn live_initial_ends_registered_session_when_verify_saved_finds_missing_credentials_row() {
+    let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
+    let central = start_session_link_fixture(clock.clone()).await.unwrap();
+    let enrolled = enroll(&central, clock.clone()).await;
+    let (address, wire) =
+        start_register_wire_tap(upstream(&central), central.organization_id.as_str(), None).await;
+    let mac = enrolled
+        .start(
+            address,
+            clock.clone(),
+            Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
+            None,
+        )
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let host = HostConversationFixture::start(
+        root.path(),
+        &mac.system,
+        clock.clone(),
+        fixture_session_key_custody(enrolled.root()),
+    )
+    .await;
+    let target = target(&host);
+    {
+        let mut store = host.store.lock().await;
+        store.lose_next_registration_receipt_for_test();
+        store.fail_next_registration_reopen_for_test();
+    }
+    let operation = start_admitted_fixture(&host, root.path()).await;
+    let result = host.supervisor.wait(wait_for(operation));
+    tokio::pin!(result);
+
+    let retry_at = clock.monotonic_now().after(RETRY);
+    tokio::select! {
+        biased;
+        early = &mut result => panic!("live opening returned before VerifySaved resolved: {early:?}"),
+        () = clock.not_due_check_now(retry_at) => {},
+    }
+    let binding = {
+        let mut store = host.store.lock().await;
+        assert_eq!(store.registration_reopens_for_test(), 1);
+        let Some(ProviderRegistrationState::Registered { binding, .. }) =
+            store.provider_registration_state(&target).await.unwrap()
+        else {
+            panic!(
+                "provider-operations.sqlite must already hold Registered before credentials removal"
+            );
+        };
+        binding
+    };
+
+    // Remove the matching credentials.sqlite row so VerifySaved sees SaveDisposition::Committed
+    // alongside a missing credential and must End both Central and the local Registered row.
+    let mut creds = switchboard_credentials_store::CredentialsStore::open_in_directory(root.path())
+        .await
+        .unwrap();
+    assert!(
+        creds
+            .delete_session_credential(&binding.central_session_id)
+            .await
+            .unwrap()
+    );
+    creds.close().await.unwrap();
+
+    clock.advance(RETRY).unwrap();
+    let Err(failure) = result.await else {
+        panic!("missing credentials row during live VerifySaved must fail and end the session");
+    };
+    assert_eq!(failure.kind, ConversationOperationFailureKind::Unavailable);
+    assert_eq!(failure.stage, ConversationOperationFailureStage::Settlement);
+
+    let Some(ProviderRegistrationState::Ended {
+        ending:
+            ProviderSessionEnding::Settled {
+                central_session_id,
+                settlement:
+                    StoredSessionSettlement::Ended {
+                        cause: StoredEndCause::GivenUp {},
+                        ..
+                    },
+            },
+        ..
+    }) = host
+        .store
+        .lock()
+        .await
+        .provider_registration_state(&target)
+        .await
+        .unwrap()
+    else {
+        panic!("local Registered row must be settled to Ended after live VerifySaved End");
+    };
+    assert_eq!(central_session_id, binding.central_session_id);
+    assert!(host.supervisor.owner_session_snapshot(&target).is_none());
+    assert_central_row(
+        &central,
+        &target,
+        binding.central_session_id.as_str(),
+        "ended",
+    )
+    .await;
+
+    host.supervisor.shutdown().await.unwrap();
+    assert_eq!(mac.system.close().await, CloseReport::Closed);
+    let frames = wire.await.unwrap();
+    assert_eq!(
+        (
+            frames.register_session,
+            frames.initial_registers,
+            frames.end_session
+        ),
+        (1, 1, 1)
+    );
+    central.close().await.unwrap();
+}
+
 async fn enroll(central: &MachineLinkFixture, clock: Arc<ManualClock>) -> EnrolledFixtureMac {
     let enrolled = EnrolledFixtureMac::enroll(
         central.root_path(),

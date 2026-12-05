@@ -25,8 +25,8 @@ use codex_router_host::{
 use futures_util::{SinkExt, StreamExt};
 use router_clock::{ManualClock, RuntimeClock};
 use switchboard_central_link::{link_driver::LinkDriver, link_policy::LinkStatus};
+use switchboard_credentials_store::{CREDENTIALS_DATABASE, load_or_create_machine_id};
 use switchboard_link_lease::EnrollmentLeaseSource;
-use switchboard_machine_core_store::{MACHINE_LOCAL_DATABASE, load_or_create_machine_id};
 use switchboard_machine_enrollment::MachineId;
 use switchboard_machine_enrollment::{
     BindingGeneration, ConditionalWrite, CredentialStore, EnrollmentBinding, EnrollmentContext,
@@ -523,7 +523,7 @@ async fn open_enrollment(
     clock: Arc<dyn RuntimeClock>,
 ) -> MachineEnrollmentStore {
     let store = MachineEnrollmentStore::open(
-        &root.join(MACHINE_LOCAL_DATABASE),
+        &root.join(CREDENTIALS_DATABASE),
         switchboard_machine_enrollment_store::KeychainDataKeyCustody::with_keychain(
             root.join("secrets"),
             Arc::new(FixtureKeychain),

@@ -144,6 +144,7 @@ fn decode_program(raw: &str) -> Result<HarnessKind, StoreFailure> {
         "codex" => Ok(HarnessKind::Codex),
         "claude" => Ok(HarnessKind::Claude),
         "cursor" => Ok(HarnessKind::Cursor),
+        "antigravity" => Ok(HarnessKind::Antigravity),
         _ => Err(unknown("agent_program")),
     }
 }
@@ -153,6 +154,7 @@ pub(crate) fn program_name(program: &HarnessKind) -> &'static str {
         HarnessKind::Codex => "codex",
         HarnessKind::Claude => "claude",
         HarnessKind::Cursor => "cursor",
+        HarnessKind::Antigravity => "antigravity",
     }
 }
 

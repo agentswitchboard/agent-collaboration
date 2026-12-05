@@ -187,7 +187,29 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
             &SessionSecret::copy_from(secret.expose_secret()).unwrap(),
         )
         .unwrap();
-    let binding = ProviderSessionBinding::new(central_session_id.clone(), sealed).unwrap();
+    let binding = ProviderSessionBinding::new(central_session_id.clone());
+    let mut credentials =
+        switchboard_credentials_store::CredentialsStore::open_in_directory(host_root.path())
+            .await
+            .unwrap();
+    let credential_write = switchboard_credentials_store::SessionCredentialWrite::new(
+        central_session_id.clone(),
+        attachment.machine_id.clone(),
+        attachment.organization_id.as_str().to_owned(),
+        attachment.enrollment_id.as_str().to_owned(),
+        attachment.workspace_id.clone(),
+        switchboard_credentials_store::StoredCredentialHarness::Claude,
+        String::from(target.endpoint.service_id.clone()),
+        String::from(target.endpoint.endpoint_id.clone()),
+        agent_id.to_owned().try_into().unwrap(),
+        sealed,
+    )
+    .unwrap();
+    credentials
+        .save_session_credential(&credential_write, clock.utc_now().timestamp_millis())
+        .await
+        .unwrap();
+    credentials.close().await.unwrap();
     let actor: ProviderIdentity =
         serde_json::from_value(serde_json::json!({"humanId": "prior-admitted-operator"})).unwrap();
     let mut before_restart = ProviderOperationStore::open(&database).await.unwrap();
@@ -425,10 +447,23 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
     .await
     .unwrap();
     let retained: (i64, i64, i64) = sqlx::query_as(
-        "SELECT COUNT(*), COUNT(central_secret_sealed), (SELECT COUNT(*) FROM provider_operations) FROM provider_session_records",
+        "SELECT COUNT(*), (SELECT COUNT(*) FROM pragma_table_info('provider_session_records') WHERE name='central_secret_sealed'), (SELECT COUNT(*) FROM provider_operations) FROM provider_session_records",
     ).fetch_one(&mut sqlite).await.unwrap();
-    assert_eq!(retained, (1, 0, 0), "only the ended row should survive");
+    assert_eq!(
+        retained,
+        (1, 0, 0),
+        "only the ended row should survive and no secret column exists"
+    );
     sqlite.close().await.unwrap();
+    let mut creds =
+        switchboard_credentials_store::CredentialsStore::open_in_directory(host_root.path())
+            .await
+            .unwrap();
+    assert!(
+        creds.list_session_credentials().await.unwrap().is_empty(),
+        "ended session secret must be removed from credentials.sqlite"
+    );
+    creds.close().await.unwrap();
 
     assert_eq!(mac.system.close().await, CloseReport::Closed);
     if let Some(tap) = reconnect_wire {

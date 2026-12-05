@@ -430,6 +430,7 @@ fn format_harness(harness: &HarnessKind) -> &'static str {
         HarnessKind::Claude => "claude",
         HarnessKind::Codex => "codex",
         HarnessKind::Cursor => "cursor",
+        HarnessKind::Antigravity => "antigravity",
     }
 }
 

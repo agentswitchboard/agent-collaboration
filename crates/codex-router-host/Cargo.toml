@@ -40,6 +40,7 @@ codex-acp-adapter = { path = "../codex-acp-adapter", version = "0.1.14" }
 collaboration-runtime = { version = "0.1.105", path = "../collaboration-runtime" }
 switchboard-approval-custody.workspace = true
 switchboard-approval-ports.workspace = true
+switchboard-credentials-store.workspace = true
 switchboard-session-events.workspace = true
 switchboard-session-store.workspace = true
 switchboard-message-custody.workspace = true

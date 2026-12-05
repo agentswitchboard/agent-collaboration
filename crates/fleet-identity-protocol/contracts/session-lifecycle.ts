@@ -75,7 +75,7 @@ export type EndedSessionsSince_Serialize = {
 	limit: EndedSessionsPageLimit,
 };
 
-export type HarnessKind = "codex" | "claude" | "cursor";
+export type HarnessKind = "codex" | "claude" | "cursor" | "antigravity";
 
 /**  The Router install's durable identity, shared with central. */
 export type MachineId = string;

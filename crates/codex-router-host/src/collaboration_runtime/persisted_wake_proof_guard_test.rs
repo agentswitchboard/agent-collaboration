@@ -41,6 +41,7 @@ struct ProofFixture {
     registrar: Arc<ProviderSessionRegistration>,
     keychain: Arc<SessionKeychain>,
     database: PathBuf,
+    credentials_database: PathBuf,
     stop: CancellationToken,
     tasks: TaskTracker,
     _parent: tempfile::TempDir,
@@ -95,13 +96,20 @@ impl ProofFixture {
         )
         .await;
         let database = root.join("provider-operations.sqlite");
+        let credentials_database = root.join(switchboard_credentials_store::CREDENTIALS_DATABASE);
         let store = Arc::new(Mutex::new(
             ProviderOperationStore::open(&database).await.unwrap(),
+        ));
+        let credentials = Arc::new(Mutex::new(
+            switchboard_credentials_store::CredentialsStore::open(&credentials_database)
+                .await
+                .unwrap(),
         ));
         let registrar = Arc::new(ProviderSessionRegistration::new(
             mac.system.central_calls(),
             custody,
             store.clone(),
+            credentials,
             clock.clone(),
             Ok(None),
         ));
@@ -116,6 +124,7 @@ impl ProofFixture {
             registrar,
             keychain,
             database,
+            credentials_database,
             stop: CancellationToken::new(),
             tasks: TaskTracker::new(),
             _parent: parent,
@@ -439,13 +448,27 @@ async fn registered_wake_proof_rejects_replaced_binding_after_key_custody() {
     let ProviderRegistrationState::Registered { binding, .. } = fixture.state().await else {
         panic!("fixture must have a registered binding");
     };
+    let original_sealed = fixture
+        .registrar
+        .credentials_store()
+        .lock()
+        .await
+        .lookup_session_credential_by_central_id(&binding.central_session_id)
+        .await
+        .unwrap()
+        .expect("fixture credential")
+        .sealed_secret()
+        .to_vec();
     let (entered, release) = fixture.keychain.hold_next_read();
     let lookup = fixture.start_lookup();
     entered.await.unwrap();
 
-    let mut db = fixture.connection().await;
-    let replace_binding =
-        "UPDATE provider_session_records SET central_secret_sealed=? WHERE target_session_id=?";
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(&fixture.credentials_database),
+    )
+    .await
+    .unwrap();
+    let replace_binding = "UPDATE session_credentials SET secret_sealed=? WHERE agent_session_id=?";
     sqlx::query(replace_binding)
         .bind([9_u8].as_slice())
         .bind(SESSION)
@@ -459,7 +482,7 @@ async fn registered_wake_proof_rejects_replaced_binding_after_key_custody() {
     );
 
     sqlx::query(replace_binding)
-        .bind(binding.sealed_secret())
+        .bind(original_sealed.as_slice())
         .bind(SESSION)
         .execute(&mut db)
         .await

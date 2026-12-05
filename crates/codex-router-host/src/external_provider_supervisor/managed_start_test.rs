@@ -274,7 +274,17 @@ async fn admitted_start_is_provisional_until_central_answer_and_close_keeps_regi
         binding.central_session_id.as_str(),
     )
     .unwrap();
-    let secret = sealer.open(&context, binding.sealed_secret()).unwrap();
+    let mut credentials =
+        switchboard_credentials_store::CredentialsStore::open_in_directory(host_root.path())
+            .await
+            .unwrap();
+    let stored_cred = credentials
+        .lookup_session_credential_by_central_id(&binding.central_session_id)
+        .await
+        .unwrap()
+        .expect("registered session credential must exist in credentials.sqlite");
+    let secret = sealer.open(&context, stored_cred.sealed_secret()).unwrap();
+    credentials.close().await.unwrap();
     let plaintext = secret.expose_secret().as_bytes();
     for bytes in [
         std::fs::read(host_root.path().join("provider.sqlite")).unwrap(),
@@ -510,7 +520,17 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
         central_session_id.as_str(),
     )
     .unwrap();
-    let renewed = sealer.open(&context, binding.sealed_secret()).unwrap();
+    let mut credentials =
+        switchboard_credentials_store::CredentialsStore::open_in_directory(fixture_root.path())
+            .await
+            .unwrap();
+    let stored_cred = credentials
+        .lookup_session_credential_by_central_id(&binding.central_session_id)
+        .await
+        .unwrap()
+        .expect("recovered session credential must exist in credentials.sqlite");
+    let renewed = sealer.open(&context, stored_cred.sealed_secret()).unwrap();
+    credentials.close().await.unwrap();
     assert!(renewed.expose_secret() != secret.expose_secret());
     assert!(
         !fixture_root.path().join("provider.json").exists(),

@@ -85,6 +85,35 @@ async fn pending_invalid_non_bearer_and_revoked_tokens_return_401_unauthorized()
     assert_eq!(status, StatusCode::OK, "bound token must succeed: {body}");
     assert_eq!(body["result"]["isError"], json!(false));
 
+    // Duplicate Authorization headers must fail closed with 401 even when one carries a valid token.
+    let mut dup_headers = reqwest::header::HeaderMap::new();
+    dup_headers.append(
+        reqwest::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().expect("header"),
+    );
+    dup_headers.append(
+        reqwest::header::AUTHORIZATION,
+        "Bearer sb_mcp_second".parse().expect("header"),
+    );
+    let dup_response = reqwest::Client::new()
+        .post(&url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/event-stream",
+        )
+        .header("mcp-protocol-version", "2025-06-18")
+        .headers(dup_headers)
+        .json(&call)
+        .send()
+        .await
+        .expect("send duplicate auth request");
+    assert_eq!(
+        dup_response.status(),
+        StatusCode::UNAUTHORIZED,
+        "duplicate Authorization headers must fail closed with 401"
+    );
+
     // After revocation, the same token returns 401 immediately.
     registry.revoke_session(&session);
     let (status, _) = post_mcp(&url, Some(&format!("Bearer {token}")), call).await;

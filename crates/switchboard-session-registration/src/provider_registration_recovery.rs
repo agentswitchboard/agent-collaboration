@@ -166,6 +166,14 @@ impl ProviderSessionRegistration {
                     ProviderSessionEnding::Unbound
                 }
             };
+            let central_for_delete = match &ending {
+                ProviderSessionEnding::Unbound => None,
+                ProviderSessionEnding::EnrollmentEnded { central_session_id }
+                | ProviderSessionEnding::Settled {
+                    central_session_id, ..
+                } => Some(central_session_id),
+            };
+            self.delete_credential_for(target, central_for_delete).await;
             let retired = self
                 .store
                 .lock()
@@ -229,6 +237,8 @@ impl ProviderSessionRegistration {
                     .await;
                 match reopened.map(|state| save_disposition(state, attachment, expected)) {
                     Ok(SaveDisposition::Launched) => {
+                        self.delete_credential_for(target, Some(&expected.central_session_id))
+                            .await;
                         self.end_unreadable_binding(
                             link,
                             pending,
@@ -237,7 +247,31 @@ impl ProviderSessionRegistration {
                         )
                         .await
                     }
-                    Ok(SaveDisposition::Committed | SaveDisposition::Other) => None,
+                    Ok(SaveDisposition::Committed) => {
+                        let reopened_credential = {
+                            self.credentials
+                                .lock()
+                                .await
+                                .reopen_session_credential_by_central_id(
+                                    &expected.central_session_id,
+                                )
+                                .await
+                        };
+                        match reopened_credential {
+                            Ok(Some(_)) => None,
+                            Ok(None) => {
+                                self.end_unreadable_binding(
+                                    link,
+                                    pending,
+                                    &expected.central_session_id,
+                                    close_local,
+                                )
+                                .await
+                            }
+                            Err(_) => Some(duty.clone()),
+                        }
+                    }
+                    Ok(SaveDisposition::Other) => None,
                     Err(_) => Some(duty.clone()),
                 }
             }
@@ -392,6 +426,8 @@ impl ProviderSessionRegistration {
                         central_session_id: session.central_session_id.clone(),
                         settlement,
                     };
+                    self.delete_credential_for(target, Some(&session.central_session_id))
+                        .await;
                     let settled = self
                         .store
                         .lock()
@@ -456,6 +492,15 @@ impl ProviderSessionRegistration {
             if !attachment_uses_enrollment(&attachment, enrollment) {
                 continue;
             }
+            let central_for_delete = match &ending {
+                ProviderSessionEnding::Unbound => None,
+                ProviderSessionEnding::EnrollmentEnded { central_session_id }
+                | ProviderSessionEnding::Settled {
+                    central_session_id, ..
+                } => Some(central_session_id),
+            };
+            self.delete_credential_for(&target, central_for_delete)
+                .await;
             let settled = self
                 .store
                 .lock()
