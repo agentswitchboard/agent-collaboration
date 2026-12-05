@@ -434,7 +434,9 @@ async fn failed_dispatch_is_retried_without_leaving_a_starting_run() {
         ids: &mut ids,
     };
     let ScheduleDueResult::Applied {
-        start: Some(start), ..
+        start: Some(start),
+        dispatched_attachment,
+        ..
     } = service
         .fire_schedule(schedule.schedule_id(), due, &|_| true, &mut context)
         .await
@@ -446,7 +448,10 @@ async fn failed_dispatch_is_retried_without_leaving_a_starting_run() {
         .record_start_dispatch_failed(
             &start.run_id,
             start.attempt,
-            crate::StartFailureReason::MacOffline,
+            crate::StartDispatchFailure::UnsentFirstOffer {
+                reason: crate::StartFailureReason::MacOffline,
+                dispatched_attachment: dispatched_attachment.map(|attachment| *attachment),
+            },
             &mut context,
         )
         .await

@@ -125,13 +125,16 @@ fn create_schedule_json(target: &SessionRef, due: i64, op_key: u32) -> Result<Va
     }))
 }
 
-async fn accept_schedule_start(
+async fn receive_schedule_start(
     socket: &mut WebSocket,
     expected_org: &OrganizationId,
     expected_machine: &MachineHandle,
     expected_session: &BoundSession,
     expected_schedule: &ScheduleSummaryView,
-) -> Result<StartScheduleRun> {
+) -> Result<(
+    central_link_protocol::CorrelationId,
+    Envelope<central_link_protocol::schedule_rpc::ScheduleRunTarget, StartScheduleRun>,
+)> {
     let LinkFrame::Data(DataFrame::CallMac {
         correlation_id,
         request,
@@ -142,7 +145,7 @@ async fn accept_schedule_start(
     let MacCall::StartScheduleRun(envelope) = *request else {
         return Err(format!("expected StartScheduleRun, got {request:?}").into());
     };
-    let start = envelope.body;
+    let start = &envelope.body;
     if &envelope.target.organization_id != expected_org
         || envelope.target.machine_id != expected_machine.machine_id
         || start.schedule_id != *expected_schedule.schedule_id()
@@ -154,6 +157,16 @@ async fn accept_schedule_start(
         )
         .into());
     }
+    Ok((correlation_id, envelope))
+}
+
+async fn reply_schedule_start(
+    socket: &mut WebSocket,
+    correlation_id: central_link_protocol::CorrelationId,
+    envelope: Envelope<central_link_protocol::schedule_rpc::ScheduleRunTarget, StartScheduleRun>,
+    admission: StartScheduleRunAdmission,
+) -> Result<StartScheduleRun> {
+    let start = envelope.body;
     send_machine_frame(
         socket,
         LinkFrame::Data(DataFrame::MacCallReply {
@@ -164,7 +177,7 @@ async fn accept_schedule_start(
                     body: StartScheduleRunReceipt {
                         run_id: start.run_id.clone(),
                         attempt: start.attempt,
-                        admission: StartScheduleRunAdmission::Accepted,
+                        admission,
                     },
                 }),
             }),
@@ -172,6 +185,30 @@ async fn accept_schedule_start(
     )
     .await?;
     Ok(start)
+}
+
+async fn accept_schedule_start(
+    socket: &mut WebSocket,
+    expected_org: &OrganizationId,
+    expected_machine: &MachineHandle,
+    expected_session: &BoundSession,
+    expected_schedule: &ScheduleSummaryView,
+) -> Result<StartScheduleRun> {
+    let (correlation_id, envelope) = receive_schedule_start(
+        socket,
+        expected_org,
+        expected_machine,
+        expected_session,
+        expected_schedule,
+    )
+    .await?;
+    reply_schedule_start(
+        socket,
+        correlation_id,
+        envelope,
+        StartScheduleRunAdmission::Accepted,
+    )
+    .await
 }
 
 async fn assert_run_dispatched_attachment(
@@ -653,5 +690,214 @@ pub async fn run_starting_schedule_recovery_fencing(
         return Err("expected B(g8) runShow for S3".into());
     };
     assert_eq!(run_3.state(), ScheduleRunStateKind::Finished);
+
+    // --- 4. Held recovery CapacityFull across move A(g9) -> B(g10): stays Starting, zero second start on B, settles to StartUnconfirmed ---
+    let mut owner_sock = open_fresh_owner(fixture, &org).await?;
+    let (s_g9_a, _) = reattach_and_bind_capturing(
+        fixture,
+        &mut owner_sock,
+        &mut sock_a,
+        &s_g8_b,
+        &machine_a,
+        "starting-s",
+        0xd540,
+    )
+    .await?;
+    assert_eq!(s_g9_a.generation, AttachmentGeneration::try_from(9_u64)?);
+
+    let due4 = next_five_minute_mark(fixture.now_seconds());
+    let ScheduleResult::Answered(ScheduleAnswer::Created { schedule: s4, .. }) = schedule_command(
+        &mut sock_a,
+        &org,
+        &s_g9_a,
+        create_schedule_json(&s_g9_a.address, due4, 0xd542)?,
+        0xd544,
+    )
+    .await?
+    else {
+        return Err("expected S4 Created".into());
+    };
+    let s4 = *s4;
+    advance_keeping_links_alive(
+        fixture,
+        due4,
+        &mut [(&machine_a, &mut sock_a), (&machine_b, &mut sock_b)],
+    )
+    .await?;
+    let ((), start_4) = futures_util::try_join!(
+        fixture.observe_due_alarm(),
+        accept_schedule_start(&mut sock_a, &org, &machine_a, &s_g9_a, &s4)
+    )?;
+    assert_run_dispatched_attachment(fixture, &start_4.run_id, "starting", &machine_a, 9).await?;
+
+    // Advance to the recovery mark so a recovery StartScheduleRun crosses A(g9)'s socket,
+    // hold A's CapacityFull reply across a committed move A(g9) -> B(g10), then release it.
+    advance_keeping_links_alive(
+        fixture,
+        due4 + 61,
+        &mut [(&machine_a, &mut sock_a), (&machine_b, &mut sock_b)],
+    )
+    .await?;
+    let mut owner_sock = open_fresh_owner(fixture, &org).await?;
+    let s_g10_b = {
+        let alarm_fut = fixture.observe_due_alarm();
+        tokio::pin!(alarm_fut);
+        let (correlation_id, envelope) = {
+            let recv_fut = receive_schedule_start(&mut sock_a, &org, &machine_a, &s_g9_a, &s4);
+            tokio::pin!(recv_fut);
+            tokio::select! {
+                early = &mut alarm_fut => {
+                    return Err(format!("S4 recovery alarm finished before StartScheduleRun crossed A: {early:?}").into());
+                }
+                received = &mut recv_fut => {
+                    received?
+                }
+            }
+        };
+        assert_eq!(envelope.body.run_id, start_4.run_id);
+        assert_eq!(envelope.body.attempt, start_4.attempt);
+        let (moved, _) = reattach_and_bind_capturing(
+            fixture,
+            &mut owner_sock,
+            &mut sock_b,
+            &s_g9_a,
+            &machine_b,
+            "starting-b-10",
+            0xd546,
+        )
+        .await?;
+        reply_schedule_start(
+            &mut sock_a,
+            correlation_id,
+            envelope,
+            StartScheduleRunAdmission::CapacityFull,
+        )
+        .await?;
+        alarm_fut.await?;
+        moved
+    };
+    assert_eq!(s_g10_b.generation, AttachmentGeneration::try_from(10_u64)?);
+    // Late CapacityFull from retired A(g9) MUST NOT transition Starting -> Retrying.
+    assert_run_dispatched_attachment(fixture, &start_4.run_id, "starting", &machine_a, 9).await?;
+    assert_no_pending_frames(&mut sock_a).await?;
+    assert_no_pending_frames(&mut sock_b).await?;
+    // At the 5-minute retry mark (where a buggy Retrying transition would dispatch to B)
+    // and all subsequent recovery marks, ZERO actionable start may reach A or B.
+    for mark in [due4 + FIVE_MINUTES, due4 + 481, due4 + 901] {
+        advance_keeping_links_alive(
+            fixture,
+            mark,
+            &mut [(&machine_a, &mut sock_a), (&machine_b, &mut sock_b)],
+        )
+        .await?;
+        fixture.observe_due_alarm().await?;
+        assert_no_pending_frames(&mut sock_a).await?;
+        assert_no_pending_frames(&mut sock_b).await?;
+        assert_run_dispatched_attachment(fixture, &start_4.run_id, "starting", &machine_a, 9)
+            .await?;
+    }
+    advance_keeping_links_alive(
+        fixture,
+        due4 + 956,
+        &mut [(&machine_a, &mut sock_a), (&machine_b, &mut sock_b)],
+    )
+    .await?;
+    fixture.observe_due_alarm().await?;
+    assert_no_pending_frames(&mut sock_a).await?;
+    assert_no_pending_frames(&mut sock_b).await?;
+    let ScheduleResult::Answered(ScheduleAnswer::RunShown { run: run_4, .. }) = schedule_command(
+        &mut sock_b,
+        &org,
+        &s_g10_b,
+        json!({"kind": "runShow", "runId": start_4.run_id}),
+        0xd548,
+    )
+    .await?
+    else {
+        return Err("expected B(g10) runShow for S4".into());
+    };
+    assert_eq!(run_4.state(), ScheduleRunStateKind::StartUnconfirmed);
+
+    // --- 5. Positive control: valid CapacityFull while attachment B(g10) is current retries and finishes ---
+    let due5 = next_five_minute_mark(fixture.now_seconds());
+    let ScheduleResult::Answered(ScheduleAnswer::Created { schedule: s5, .. }) = schedule_command(
+        &mut sock_b,
+        &org,
+        &s_g10_b,
+        create_schedule_json(&s_g10_b.address, due5, 0xd54a)?,
+        0xd54c,
+    )
+    .await?
+    else {
+        return Err("expected S5 Created".into());
+    };
+    let s5 = *s5;
+    advance_keeping_links_alive(
+        fixture,
+        due5,
+        &mut [(&machine_a, &mut sock_a), (&machine_b, &mut sock_b)],
+    )
+    .await?;
+    let ((), start_5_busy) = futures_util::try_join!(fixture.observe_due_alarm(), async {
+        let (correlation_id, envelope) =
+            receive_schedule_start(&mut sock_b, &org, &machine_b, &s_g10_b, &s5).await?;
+        reply_schedule_start(
+            &mut sock_b,
+            correlation_id,
+            envelope,
+            StartScheduleRunAdmission::CapacityFull,
+        )
+        .await
+    })?;
+    assert_run_dispatched_attachment(fixture, &start_5_busy.run_id, "retrying", &machine_b, 10)
+        .await?;
+    advance_keeping_links_alive(
+        fixture,
+        due5 + FIVE_MINUTES,
+        &mut [(&machine_a, &mut sock_a), (&machine_b, &mut sock_b)],
+    )
+    .await?;
+    let ((), start_5_retry) = futures_util::try_join!(
+        fixture.observe_due_alarm(),
+        accept_schedule_start(&mut sock_b, &org, &machine_b, &s_g10_b, &s5)
+    )?;
+    assert_eq!(start_5_retry.run_id, start_5_busy.run_id);
+    assert_eq!(start_5_retry.attempt.get(), 1);
+    assert_eq!(
+        report_schedule_outcome(
+            &mut sock_b,
+            &org,
+            &start_5_retry,
+            ScheduleRunOutcome::TurnAccepted {
+                accepted_at: utc(fixture.now_seconds())?,
+            },
+            0xd54e,
+        )
+        .await?,
+        ScheduleRunReportResult::Recorded {}
+    );
+    assert_eq!(
+        report_schedule_outcome(
+            &mut sock_b,
+            &org,
+            &start_5_retry,
+            ScheduleRunOutcome::TurnFinished {},
+            0xd550,
+        )
+        .await?,
+        ScheduleRunReportResult::Recorded {}
+    );
+    let ScheduleResult::Answered(ScheduleAnswer::RunShown { run: run_5, .. }) = schedule_command(
+        &mut sock_b,
+        &org,
+        &s_g10_b,
+        json!({"kind": "runShow", "runId": start_5_retry.run_id}),
+        0xd552,
+    )
+    .await?
+    else {
+        return Err("expected B(g10) runShow for S5".into());
+    };
+    assert_eq!(run_5.state(), ScheduleRunStateKind::Finished);
     Ok(())
 }

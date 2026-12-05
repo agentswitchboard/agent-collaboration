@@ -80,10 +80,10 @@ pub(crate) struct StoredScheduleEntry {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct DispatchedRunAttachment {
-    pub(crate) target: SessionRef,
-    pub(crate) enrollment_id: Option<String>,
-    pub(crate) attachment_generation: Option<i64>,
+pub struct DispatchedRunAttachment {
+    pub target: SessionRef,
+    pub enrollment_id: Option<String>,
+    pub attachment_generation: Option<i64>,
 }
 
 pub(crate) struct StoredRunEntry {

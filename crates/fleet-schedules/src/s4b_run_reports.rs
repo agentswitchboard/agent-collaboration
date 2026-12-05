@@ -91,11 +91,12 @@ where
     let Some(entry) = repository.run_entry(run_id.as_str()).await? else {
         return Ok(RunReportResult::UnknownRun);
     };
-    let run = entry.record;
     let authorized_machine = entry
         .dispatched_attachment
         .as_ref()
-        .map_or(&run.target.machine_id, |saved| &saved.target.machine_id);
+        .map_or(&entry.record.target.machine_id, |saved| {
+            &saved.target.machine_id
+        });
     if authorized_machine != machine {
         return Ok(RunReportResult::WrongMachine);
     }
@@ -115,7 +116,7 @@ where
             RunReportResult::StaleAttempt
         });
     }
-    if run.retry_count != attempt {
+    if entry.record.retry_count != attempt {
         return Ok(RunReportResult::StaleAttempt);
     }
     // While an attempt is still `Starting`, a retired/moved/ABA old attachment
@@ -123,22 +124,15 @@ where
     // remain `Starting` and settle to `StartUnconfirmed` at the takeup deadline.
     // Once Central already recorded `Running`, the original holder's settlement
     // (`TurnFinished` / `TurnFailed`) remains authorized above.
-    if matches!(run.state, crate::ScheduleRunState::Starting { .. })
-        && let Some(central_session_id) = entry.target_central_session_id.as_ref()
+    if matches!(entry.record.state, crate::ScheduleRunState::Starting { .. })
+        && !crate::s4b_schedule_execution::starting_attempt_matches_current_attachment(
+            repository, &entry, attempt, None,
+        )
+        .await?
     {
-        let Some(saved) = entry.dispatched_attachment.as_ref() else {
-            return Ok(RunReportResult::StaleAttempt);
-        };
-        let Some(live) = repository
-            .resolve_live_session_attachment(central_session_id)
-            .await?
-        else {
-            return Ok(RunReportResult::StaleAttempt);
-        };
-        if &live != saved {
-            return Ok(RunReportResult::StaleAttempt);
-        }
+        return Ok(RunReportResult::StaleAttempt);
     }
+    let run = entry.record;
     let Some((next, _)) = checked(ScheduleRunMachine::transition(
         &run,
         outcome.event(attempt),

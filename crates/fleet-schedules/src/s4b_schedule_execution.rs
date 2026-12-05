@@ -12,7 +12,7 @@ use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
 use workspace_ids::{AutomationId, CentralSessionId, MachineId, SessionRef};
 
 use crate::s4b_schedule_repository::ScheduleRepository;
-use crate::s4b_schedule_store_rows::DispatchedRunAttachment;
+use crate::s4b_schedule_store_rows::{DispatchedRunAttachment, StoredRunEntry};
 use crate::{
     MacConnection, PreviousRun, RunStart, ScheduleEffect, ScheduleEvent, ScheduleLifecycleState,
     ScheduleMachine, ScheduleRefusal, ScheduleRunEffect, ScheduleRunEvent, ScheduleRunId,
@@ -24,6 +24,27 @@ pub enum ScheduleDueResult {
     Applied {
         recorded_run: bool,
         start: Option<RunStart>,
+        dispatched_attachment: Option<Box<DispatchedRunAttachment>>,
+    },
+}
+
+/// Authoritative classification of a failed schedule start dispatch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StartDispatchFailure {
+    /// Proved before any wire write that the initial offer never reached the Mac.
+    /// Deliberately allows a genuinely undelivered first start to enter `Retrying`
+    /// even if the session has since moved to another attachment.
+    UnsentFirstOffer {
+        reason: StartFailureReason,
+        dispatched_attachment: Option<DispatchedRunAttachment>,
+    },
+    /// Mac-originated admission refusal (such as `CapacityFull`) returned over
+    /// the link for a start that crossed the wire. Authorized to mutate a
+    /// `Starting` run only while the original dispatched attachment still
+    /// matches both the persisted attempt and the session's live attachment.
+    MacAdmissionRefused {
+        reason: StartFailureReason,
+        replied_attachment: DispatchedRunAttachment,
     },
 }
 
@@ -61,6 +82,7 @@ where
         return Ok(ScheduleDueResult::Applied {
             recorded_run: false,
             start: None,
+            dispatched_attachment: None,
         });
     }
     if schedule.next_due_at != Some(occurrence) || context.now < occurrence {
@@ -101,6 +123,7 @@ where
         return Ok(ScheduleDueResult::Stale);
     };
     let mut start = None;
+    let mut dispatched_attachment = None;
     let mut recorded_run = false;
     for effect in effects {
         match effect {
@@ -118,15 +141,16 @@ where
                         .ok_or_else(|| corrupt("new schedule run"))?;
                 let dispatched_start =
                     run_start(effects, live_attachment.as_ref().map(|d| &d.target));
-                let dispatched_attachment = dispatched_start.as_ref().and(live_attachment.as_ref());
+                let recorded_attachment = dispatched_start.as_ref().and(live_attachment.as_ref());
                 repository
                     .save_run(
                         None,
                         &next,
                         target_central_session_id.as_ref(),
-                        dispatched_attachment,
+                        recorded_attachment,
                     )
                     .await?;
+                dispatched_attachment = recorded_attachment.cloned().map(Box::new);
                 start = dispatched_start;
                 recorded_run = true;
             }
@@ -145,6 +169,7 @@ where
     Ok(ScheduleDueResult::Applied {
         recorded_run,
         start,
+        dispatched_attachment,
     })
 }
 
@@ -231,6 +256,7 @@ where
             return Ok(ScheduleDueResult::Applied {
                 recorded_run: false,
                 start: None,
+                dispatched_attachment: None,
             });
         }
     };
@@ -239,22 +265,99 @@ where
         return Ok(ScheduleDueResult::Stale);
     };
     let dispatched_start = run_start(effects, live_attachment.as_ref().map(|d| &d.target));
-    let dispatched_attachment = dispatched_start
-        .as_ref()
-        .and(live_attachment.as_ref())
-        .or(entry.dispatched_attachment.as_ref());
+    let start_attachment = dispatched_start.as_ref().and(live_attachment.as_ref());
+    let persisted_attachment = start_attachment.or(entry.dispatched_attachment.as_ref());
     repository
         .save_run(
             Some(&run),
             &next,
             entry.target_central_session_id.as_ref(),
-            dispatched_attachment,
+            persisted_attachment,
         )
         .await?;
     Ok(ScheduleDueResult::Applied {
         recorded_run: false,
         start: dispatched_start,
+        dispatched_attachment: start_attachment.cloned().map(Box::new),
     })
+}
+
+fn attachment_matches_saved(
+    caller: &DispatchedRunAttachment,
+    saved: &DispatchedRunAttachment,
+) -> bool {
+    if caller.target != saved.target {
+        return false;
+    }
+    if let Some(saved_enrollment) = saved.enrollment_id.as_deref()
+        && caller.enrollment_id.as_deref() != Some(saved_enrollment)
+    {
+        return false;
+    }
+    if let Some(caller_generation) = caller.attachment_generation
+        && saved.attachment_generation != Some(caller_generation)
+    {
+        return false;
+    }
+    true
+}
+
+/// Shared applying check for `Starting` schedule-run effects that depend on a
+/// Mac socket or reply: first wire write, typed outcome report while `Starting`,
+/// and Mac-originated admission refusal (`CapacityFull`).
+pub(crate) async fn starting_attempt_matches_current_attachment<T: CentralTransaction>(
+    repository: &mut ScheduleRepository<'_, T>,
+    entry: &StoredRunEntry,
+    attempt: StartAttempt,
+    caller_attachment: Option<&DispatchedRunAttachment>,
+) -> Result<bool, StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    let ScheduleRunState::Starting {
+        attempt: stored_attempt,
+    } = entry.record.state
+    else {
+        return Ok(false);
+    };
+    if stored_attempt != attempt {
+        return Ok(false);
+    }
+    if let Some(central_session_id) = entry.target_central_session_id.as_ref() {
+        let Some(saved) = entry.dispatched_attachment.as_ref() else {
+            return Ok(false);
+        };
+        if let Some(caller) = caller_attachment
+            && !attachment_matches_saved(caller, saved)
+        {
+            return Ok(false);
+        }
+        let Some(live) = repository
+            .resolve_live_session_attachment(central_session_id)
+            .await?
+        else {
+            return Ok(false);
+        };
+        return Ok(&live == saved);
+    }
+    if let Some(caller) = caller_attachment {
+        if entry.record.target != caller.target {
+            return Ok(false);
+        }
+        if let Some(saved) = entry.dispatched_attachment.as_ref()
+            && !attachment_matches_saved(caller, saved)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) async fn schedule_start_is_owed<T: CentralTransaction>(
@@ -278,54 +381,22 @@ where
     let Some(entry) = repository.run_entry(id.as_str()).await? else {
         return Ok(false);
     };
-    let ScheduleRunState::Starting {
-        attempt: stored_attempt,
-    } = entry.record.state
-    else {
-        return Ok(false);
+    let caller = DispatchedRunAttachment {
+        target: SessionRef {
+            machine_id: machine.clone(),
+            session_id: session_id.clone(),
+        },
+        enrollment_id: Some(enrollment.to_owned()),
+        attachment_generation: None,
     };
-    if stored_attempt != attempt {
-        return Ok(false);
-    }
-    if let Some(central_session_id) = entry.target_central_session_id.as_ref() {
-        let Some(saved) = entry.dispatched_attachment.as_ref() else {
-            return Ok(false);
-        };
-        if &saved.target.machine_id != machine
-            || saved.enrollment_id.as_deref() != Some(enrollment)
-            || &saved.target.session_id != session_id
-        {
-            return Ok(false);
-        }
-        let Some(live) = repository
-            .resolve_live_session_attachment(central_session_id)
-            .await?
-        else {
-            return Ok(false);
-        };
-        return Ok(&live == saved);
-    }
-    if &entry.record.target.machine_id != machine || &entry.record.target.session_id != session_id {
-        return Ok(false);
-    }
-    if let Some(saved) = entry.dispatched_attachment.as_ref()
-        && (&saved.target.machine_id != machine
-            || saved
-                .enrollment_id
-                .as_deref()
-                .is_some_and(|saved_enrollment| saved_enrollment != enrollment)
-            || &saved.target.session_id != session_id)
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    starting_attempt_matches_current_attachment(repository, &entry, attempt, Some(&caller)).await
 }
 
 pub(crate) async fn record_start_dispatch_failed<T: CentralTransaction>(
     repository: &mut ScheduleRepository<'_, T>,
     id: &ScheduleRunId,
     attempt: StartAttempt,
-    reason: StartFailureReason,
+    failure: StartDispatchFailure,
     context: &mut Context<'_>,
 ) -> Result<(), StoreFailure>
 where
@@ -340,6 +411,41 @@ where
 {
     let Some(entry) = repository.run_entry(id.as_str()).await? else {
         return Ok(());
+    };
+    let reason = match failure {
+        StartDispatchFailure::UnsentFirstOffer {
+            reason,
+            dispatched_attachment,
+        } => {
+            if !matches!(
+                entry.record.state,
+                ScheduleRunState::Starting { attempt: stored } if stored == attempt
+            ) {
+                return Ok(());
+            }
+            if let Some(expected) = dispatched_attachment.as_ref()
+                && entry.dispatched_attachment.as_ref() != Some(expected)
+            {
+                return Ok(());
+            }
+            reason
+        }
+        StartDispatchFailure::MacAdmissionRefused {
+            reason,
+            replied_attachment,
+        } => {
+            if !starting_attempt_matches_current_attachment(
+                repository,
+                &entry,
+                attempt,
+                Some(&replied_attachment),
+            )
+            .await?
+            {
+                return Ok(());
+            }
+            reason
+        }
     };
     let run = entry.record;
     let event = ScheduleRunEvent::StartRejected { attempt, reason };

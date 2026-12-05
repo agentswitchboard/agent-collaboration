@@ -7,7 +7,7 @@ use central_link_protocol::schedule_rpc::StartScheduleRunAdmission;
 use fleet_contracts::EngineSubject;
 use fleet_engine::FleetEngine;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
-use fleet_schedules::StartFailureReason;
+use fleet_schedules::{StartDispatchFailure, StartFailureReason};
 
 use crate::WorkspaceRuntime;
 use crate::s4b_schedule_composition::{FailedScheduleStart, S4bDueKind, S4bDueWork, wire_start};
@@ -40,6 +40,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         };
         let mut recorded_run = false;
         let mut start = None;
+        let mut dispatched_attachment = None;
         let (_, down) = engine
             .run_checked_due_machine_instance(
                 &subject,
@@ -47,6 +48,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     let applied = transactions.apply_due(work).await?;
                     recorded_run = applied.recorded_run;
                     start = applied.start;
+                    dispatched_attachment = applied.dispatched_attachment;
                     Ok(applied.unit)
                 },
                 |rejected, _| transactions.charge_rejected_due(rejected),
@@ -64,22 +66,34 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             Err(_) => Err(fleet_rpc::CallFailure::NeverReached),
         };
         // A recovery may have reached the Mac on an earlier send. Only a proved
-        // non-send of the first offer authorizes a different attempt.
+        // non-send of the first offer authorizes retrying across a move, while a
+        // Mac-originated CapacityFull reply must pass the current-attachment
+        // check inside the settlement transaction.
         let rejection = match send {
-            Ok(StartScheduleRunAdmission::CapacityFull) => Some(StartFailureReason::SessionBusy),
+            Ok(StartScheduleRunAdmission::CapacityFull) => {
+                dispatched_attachment.map(|replied_attachment| {
+                    StartDispatchFailure::MacAdmissionRefused {
+                        reason: StartFailureReason::SessionBusy,
+                        replied_attachment,
+                    }
+                })
+            }
             Err(fleet_rpc::CallFailure::NeverReached) if !start.recovery => {
-                Some(StartFailureReason::MacOffline)
+                Some(StartDispatchFailure::UnsentFirstOffer {
+                    reason: StartFailureReason::MacOffline,
+                    dispatched_attachment,
+                })
             }
             Ok(StartScheduleRunAdmission::Accepted)
             | Err(fleet_rpc::CallFailure::NeverReached | fleet_rpc::CallFailure::AnswerLost) => {
                 None
             }
         };
-        if let Some(reason) = rejection {
+        if let Some(failure) = rejection {
             let failed = FailedScheduleStart {
                 run_id: start.run_id,
                 attempt: start.attempt,
-                reason,
+                failure,
                 clock,
                 ids,
             };
