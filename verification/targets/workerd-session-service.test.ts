@@ -85,6 +85,7 @@ test("Workerd registers an address once, rotates only an unused secret, and ends
   assert.deepEqual((await command(object, byAddress, { now: fixtureTime + 2 })).reply, {
     result: "noSuchSession",
   });
+  assert.deepEqual((await authenticate(fixtureSecret(3))).reply, { admitted: true });
   const byId = endCommand({
     kind: "centralId",
     sessionId: first.centralSessionId,
@@ -184,7 +185,14 @@ test("Workerd orders creator authentication first and keeps a delegate in its pa
     ).reply,
     { result: "refused", reason: { kind: "creatorNotAllowed" } },
   );
-  await command(object, endCommand({ kind: "centralId", sessionId: parent.centralSessionId }));
+  await command(
+    object,
+    endCommand({
+      kind: "centralId",
+      sessionId: parent.centralSessionId,
+      attachmentGeneration: 1,
+    }),
+  );
   assert.deepEqual(
     (await command(object, { ...routeRequest, sessionId: parent.centralSessionId })).reply,
     { live: false, route: null },
@@ -283,6 +291,8 @@ test("Workerd fails a typed read when a stored session state is unknown", async 
   );
 });
 
+const measuredBudgetsBySize = new Map<number, readonly number[]>();
+
 for (const size of [20, 10_000]) {
   test(`Workerd row ceilings with ${size} actor sessions`, async (context) => {
     const object = `session-budget-${size}`;
@@ -312,7 +322,14 @@ for (const size of [20, 10_000]) {
     const delegateReads = measuredRows(liveDelegate);
     const live = await command(object, { kind: "facts", sessionId: first.centralSessionId });
     assert.deepEqual(live.reply, { state: "live" });
-    await command(object, endCommand({ kind: "centralId", sessionId: first.centralSessionId }));
+    await command(
+      object,
+      endCommand({
+        kind: "centralId",
+        sessionId: first.centralSessionId,
+        attachmentGeneration: 1,
+      }),
+    );
     const ended = await command(object, { kind: "facts", sessionId: first.centralSessionId });
     const missing = await command(object, { kind: "facts", sessionId: sessionId(999) });
     assert.deepEqual(ended.reply, { state: "unavailable" });
@@ -328,22 +345,43 @@ for (const size of [20, 10_000]) {
       sessionId: second.centralSessionId,
     });
     assert.deepEqual(endedDelegate.reply, { state: "unavailable" });
-    assert.ok(measuredRows(endedDelegate) <= 3, JSON.stringify(endedDelegate.reads));
-    context.diagnostic("ended-enrollment delegate admission = " + measuredRows(endedDelegate));
+    const endedDelegateReads = measuredRows(endedDelegate);
+    assert.ok(endedDelegateReads <= 3, JSON.stringify(endedDelegate.reads));
+    context.diagnostic("ended-enrollment delegate admission = " + endedDelegateReads);
 
     const admission = [measuredRows(live), measuredRows(ended), measuredRows(missing)] as const;
+    const vector = [
+      addressFound,
+      addressMiss,
+      admission[0],
+      admission[1],
+      admission[2],
+      delegateReads,
+      endedDelegateReads,
+    ] as const;
+    measuredBudgetsBySize.set(size, vector);
     context.diagnostic(
       `address found/missing = ${addressFound}/${addressMiss}; admission live/ended/missing = ${admission.join("/")}`,
     );
     context.diagnostic(`live delegate admission = ${delegateReads}`);
     // A live delegate also reads its parent's and its own workspace allowance (R48).
     assert.ok(delegateReads <= 7, JSON.stringify(liveDelegate.reads));
-    // Claimed-address lookup joins the unique claim index (1 row) to the owning
-    // session primary key (1 row) on a hit, and reads 0 rows on a miss (D111).
-    assert.ok(addressFound <= 2 && addressMiss <= 1);
+    // session_by_claimed_address.sql seeks the unique claim index (1 row) and joins
+    // actor_machine_sessions by PK (1 row) on a hit; misses read <= 1 row.
+    assert.ok(addressFound <= 2 && addressMiss <= 1, JSON.stringify({ addressFound, addressMiss }));
     assert.ok(
       admission[0] <= 5 && admission[1] <= 3 && admission[2] <= 1,
       JSON.stringify({ live: live.reads, ended: ended.reads, missing: missing.reads }),
     );
+    if (size === 10_000) {
+      const baseline = measuredBudgetsBySize.get(20);
+      if (baseline !== undefined) {
+        assert.deepEqual(
+          vector,
+          baseline,
+          "row reads grew between 20 and 10,000 sessions (address found/missing, live/ended/missing, delegate live/ended-enrollment)",
+        );
+      }
+    }
   });
 }

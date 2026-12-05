@@ -126,6 +126,7 @@ enum SessionCommand {
         request_id: String,
     },
     SeedOldSession {
+        claim_id: uuid::Uuid,
         session_id: CentralSessionId,
         agent_session_id: SessionId,
         registered_at: String,
@@ -187,7 +188,7 @@ pub(super) async fn apply(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(QueryRowsRead {
-                statement: if sql == ADDRESS_QUERY {
+                statement: if sql.trim() == ADDRESS_QUERY.trim() {
                     "address"
                 } else {
                     "other"
@@ -383,7 +384,7 @@ async fn apply_command(
             Ok(json!({ "count": count }))
         }
         SessionCommand::StoredRow { session_id } => {
-            session_list_cases::stored_row_json(transaction, &session_id).await
+            session_list_cases::stored_session_row_json(transaction, &session_id).await
         }
         SessionCommand::CorruptState { session_id } => {
             query("UPDATE actor_machine_sessions SET session_state = 'unrecognized' WHERE central_session_id = ?")
@@ -464,13 +465,18 @@ async fn apply_command(
             Ok(json!({ "added": true }))
         }
         SessionCommand::SeedOldSession {
+            claim_id,
             session_id,
             agent_session_id,
             registered_at,
         } => {
+            if claim_id.get_version_num() != 7 {
+                return Err(SessionCaseError::InvalidFixture);
+            }
             session_list_cases::seed_old_session(
                 transaction,
                 &caller,
+                &claim_id.to_string(),
                 &session_id,
                 &agent_session_id,
                 &registered_at,

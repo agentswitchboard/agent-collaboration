@@ -74,22 +74,25 @@ function isDelegate(kind: JsonValue): boolean {
 }
 
 export type EndTarget =
-  | { readonly kind: "address"; readonly agentSessionId: string }
   | {
       readonly kind: "centralId";
       readonly sessionId: string;
       readonly attachmentGeneration?: number;
+    }
+  | {
+      readonly kind: "address";
+      readonly agentSessionId: string;
     };
 
 export function endCommand(target: EndTarget): JsonValue {
-  const wireTarget =
+  const wireTarget: JsonValue =
     target.kind === "centralId"
       ? {
           kind: "centralId",
           sessionId: target.sessionId,
           attachmentGeneration: target.attachmentGeneration ?? 1,
         }
-      : target;
+      : { kind: "address", agentSessionId: target.agentSessionId };
   return { kind: "end", request: { target: wireTarget, cause: endCause } };
 }
 

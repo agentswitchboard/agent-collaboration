@@ -275,6 +275,7 @@ async function seedWalkFixture(object: string): Promise<WalkFixture> {
   const oldId = sessionId(50);
   await command(object, {
     kind: "seedOldSession",
+    claimId: sessionId(51),
     sessionId: oldId,
     agentSessionId: "do-old-31d",
     registeredAt: "2026-10-22T09:59:59.000Z",

@@ -6,8 +6,8 @@ use fleet_actor_identity::{
 };
 use fleet_identity_protocol::{EnrollmentId, SessionKind};
 use serde_json::{Value, json};
-use sqlx_core::{query::query, query_as::query_as};
-use sqlx_durable_object::DoTransaction;
+use sqlx_core::query::query;
+use sqlx_durable_object::{Do, DoTransaction};
 use workspace_ids::{CentralSessionId, MachineId, SessionId};
 
 use super::{FIXED_TIME, FIXTURE_WORKSPACE, SessionCaseError};
@@ -70,6 +70,34 @@ pub(super) fn list_page_json(result: Result<ListSessionsPage, SessionListError>)
             "message": failure.to_string(),
         }),
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredSessionRowSnapshot {
+    session_state: String,
+    attachment_generation: i64,
+    settled_cause: Option<String>,
+    settled_at: Option<String>,
+}
+
+pub(super) async fn stored_session_row_json(
+    transaction: &DoTransaction,
+    session_id: &CentralSessionId,
+) -> std::result::Result<Value, SessionCaseError> {
+    let row = sqlx::query_as::<Do, StoredSessionRowSnapshot>(
+        "SELECT session_state, attachment_generation, settled_cause, settled_at FROM actor_machine_sessions WHERE central_session_id = ?",
+    )
+    .bind(session_id.as_str())
+    .fetch_optional(transaction)
+    .await?;
+    Ok(row.map_or(Value::Null, |stored| {
+        json!({
+            "sessionState": stored.session_state,
+            "attachmentGeneration": stored.attachment_generation,
+            "settledCause": stored.settled_cause,
+            "settledAt": stored.settled_at,
+        })
+    }))
 }
 
 /// The caller's machine, enrolled, with the fixture workspace allowed, and
@@ -177,6 +205,7 @@ async fn insert_identities(
 pub(super) async fn seed_old_session(
     transaction: &DoTransaction,
     caller: &SessionLookupScope,
+    claim_id: &str,
     session_id: &CentralSessionId,
     agent_session_id: &SessionId,
     registered_at: &str,
@@ -198,7 +227,6 @@ pub(super) async fn seed_old_session(
         .bind(registered_at)
         .bind(registered_at)
         .execute(transaction).await?;
-    let claim_id = uuid::Uuid::now_v7().to_string();
     query("INSERT INTO actor_session_address_claims (claim_id,central_session_id,machine_id,agent_session_id,created_at,updated_at) VALUES (?,?,?,?,?,?)")
         .bind(claim_id)
         .bind(session_id.as_str())
@@ -208,27 +236,6 @@ pub(super) async fn seed_old_session(
         .bind(registered_at)
         .execute(transaction).await?;
     Ok(())
-}
-
-pub(super) async fn stored_row_json(
-    transaction: &DoTransaction,
-    session_id: &CentralSessionId,
-) -> std::result::Result<Value, SessionCaseError> {
-    let row: Option<(String, i64, Option<String>, Option<String>)> = query_as(
-        "SELECT session_state, attachment_generation, settled_cause, settled_at FROM actor_machine_sessions WHERE central_session_id = ?",
-    )
-    .bind(session_id.as_str())
-    .fetch_optional(transaction)
-    .await?;
-    Ok(match row {
-        Some((session_state, attachment_generation, settled_cause, settled_at)) => json!({
-            "sessionState": session_state,
-            "attachmentGeneration": attachment_generation,
-            "settledCause": settled_cause,
-            "settledAt": settled_at,
-        }),
-        None => Value::Null,
-    })
 }
 
 /// 10,000 sessions: 1,000 recent on the caller's machine, 8,500 on another
