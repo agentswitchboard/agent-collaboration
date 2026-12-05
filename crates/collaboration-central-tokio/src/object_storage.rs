@@ -223,10 +223,21 @@ impl ObjectStorage {
         if let Some(failure) = self.faults.take_alarm_batch_failure(&batch) {
             return Err(failure);
         }
+        #[cfg(not(feature = "test-support"))]
         let (mut outcome, alarm) = self
             .opened()
             .await?
             .run_batch(batch, Self::read_engine_inputs)
+            .await?;
+        #[cfg(feature = "test-support")]
+        let (mut outcome, alarm) = self
+            .opened()
+            .await?
+            .run_batch_holding_before_commit(batch, Self::read_engine_inputs, async || {
+                self.central_publication_pauses
+                    .reached_central(fleet_runtime::PausePoint::BeforeStoreCommit)
+                    .await;
+            })
             .await?;
         #[cfg(feature = "test-support")]
         if matches!(outcome, BatchOutcome::Applied { .. }) {
@@ -435,6 +446,17 @@ impl ObjectStorage {
         self.publication_status.subscribe()
     }
 
+    /// Holds this object's next statement batch with every statement applied
+    /// inside its open transaction, before `COMMIT`.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn hold_before_store_commit(&self) -> fleet_runtime::HeldPause {
+        self.central_publication_pauses
+            .hold_central(fleet_runtime::PausePoint::BeforeStoreCommit)
+    }
+
+    /// Holds this object's next applied statement batch after `COMMIT`,
+    /// before its alarm is published and its outcome returned.
     #[cfg(feature = "test-support")]
     #[must_use]
     pub fn hold_alarm_publication(&self) -> fleet_runtime::HeldPause {

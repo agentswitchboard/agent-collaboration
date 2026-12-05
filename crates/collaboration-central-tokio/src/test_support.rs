@@ -19,6 +19,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 mod machine_grants;
+mod root_owner;
+pub use root_owner::RootOwner;
 
 /// The enrolled machine on the fixture organization link.
 pub const MACHINE_LINK_FIXTURE_MACHINE: &str = "019f0000-0000-7000-8000-00000000ce01";
@@ -271,6 +273,20 @@ impl MachineLinkFixture {
         }
         let listener = tokio::net::TcpListener::bind(self.address).await?;
         self.served = Some(ServedLink::serve(self.host.clone(), listener));
+        Ok(())
+    }
+
+    /// Stops serving both links and closes every store, leaving the files under
+    /// [`Self::root_path`] for another process to own. [`Self::restart_host`]
+    /// opens them here again.
+    pub async fn release_stores(&mut self) -> Result<()> {
+        if let Some(served) = self.served.take() {
+            served.stop().await?;
+        }
+        if let Some(signin) = self.signin_link.take() {
+            signin.shutdown().await?;
+        }
+        self.host.close().await;
         Ok(())
     }
 

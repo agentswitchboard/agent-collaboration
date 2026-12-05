@@ -43,6 +43,7 @@ pub(crate) struct Controls {
 enum Point {
     AfterReads,
     AfterStoreApplied,
+    BeforeStoreCommit,
     BeforeWorkspaceRequestApplying,
     BeforeCentralMailApplying,
     AfterWorkspaceExecute,
@@ -101,6 +102,7 @@ impl From<Point> for PausePoint {
         match point {
             Point::AfterReads => Self::AfterReads,
             Point::AfterStoreApplied => Self::AfterStoreApplied,
+            Point::BeforeStoreCommit => Self::BeforeStoreCommit,
             Point::BeforeWorkspaceRequestApplying => Self::BeforeWorkspaceRequestApplying,
             Point::BeforeCentralMailApplying => Self::BeforeCentralMailApplying,
             Point::AfterWorkspaceExecute => Self::AfterWorkspaceExecute,

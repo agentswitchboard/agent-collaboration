@@ -187,6 +187,18 @@ organization and machine boundaries. People dial the public `/ws/web` and
 sign-in socket answers 404 for every WebSocket route (`/person-link` included),
 that a public person link creates a workspace, and that shutdown closes it.
 
+`workspace_link::approval_writer_crash_cuts` is the V12 physical crash-cut
+proof for the governance-side writers: R45 Workspace Bot raise, R46
+collaboration accept and R47 recorded owner decision. A re-executed child
+(selector from `module_path!`) opens the parent's released root through
+`test_support::RootOwner`, holds the writer's owning store before `COMMIT`
+or after it with the reply withheld, and is killed with `SIGKILL`. The first
+read is a read-only `sqlite3` image of every owner (Central and each
+Workspace), compared with an uncut control imaged at the same cut on a byte
+copy; R47 compares Central and the Workspace as separate owners, because its
+atomic boundary is the Workspace batch. A retry reaches the control's final
+image and a replay writes nothing but its connection's admission row.
+
 `codex-router central serve --config FILE` starts the same link and a private
 `signin.sock`. In the JSONC file, `listen` is the TCP address and port the
 carrier should reach. Configure a private interface or loopback address for
