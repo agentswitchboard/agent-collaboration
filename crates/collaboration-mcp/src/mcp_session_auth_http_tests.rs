@@ -253,3 +253,116 @@ async fn bearerless_http_call_cannot_impersonate_hop1_bound_session_on_coordinat
 
     api.stop().await;
 }
+
+#[tokio::test]
+async fn settings_tools_enforce_hop1_caller_binding_and_prevent_bearerless_impersonation() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let registry = Arc::new(SessionMcpTokenRegistry::new());
+    let bound_session = test_session("session-settings-bound");
+    let other_session = test_session("session-settings-parent");
+    let bound = registry
+        .mint_bound(bound_session.clone(), None)
+        .expect("mint bound");
+    let auth = format!("Bearer {}", bound.bearer_token());
+    let mut config = api_config(test_identity().build(), directory.path());
+    config.mcp_token_authenticator = Some(Arc::clone(&registry) as _);
+    let api = ServedApi::tcp(&config).await;
+    let url = api.url(McpEndpoint::Session);
+
+    let bound_actor = serde_json::to_value(collaboration_protocol::ProviderIdentity::Session(
+        bound_session.clone(),
+    ))
+    .expect("bound actor json");
+    let other_actor = serde_json::to_value(collaboration_protocol::ProviderIdentity::Session(
+        other_session,
+    ))
+    .expect("other actor json");
+    let human_actor = serde_json::to_value(collaboration_protocol::ProviderIdentity::Human {
+        human_id: message_board::HumanId::try_from("owner-human".to_owned()).expect("human id"),
+    })
+    .expect("human actor json");
+    let target_json = serde_json::to_value(&bound_session).expect("target json");
+
+    let settings_set_call = |id: u64, actor: serde_json::Value| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": "conversation_settings_set",
+                "arguments": {
+                    "target": target_json,
+                    "actor": actor,
+                    "setting": "mode",
+                    "value": "plan"
+                }
+            }
+        })
+    };
+    let settings_accept_call = |id: u64, actor: serde_json::Value| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": "conversation_settings_accept",
+                "arguments": {
+                    "target": target_json,
+                    "actor": actor
+                }
+            }
+        })
+    };
+
+    // 1. Authenticated Hop 1 session spoofing another session OR a human Owner -> callerMismatch.
+    for (label, call) in [
+        (
+            "set/other-session",
+            settings_set_call(1, other_actor.clone()),
+        ),
+        ("set/human-owner", settings_set_call(2, human_actor.clone())),
+        ("accept/other-session", settings_accept_call(3, other_actor)),
+        ("accept/human-owner", settings_accept_call(4, human_actor)),
+    ] {
+        let (status, body) = post_mcp(&url, Some(&auth), call).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {body}");
+        assert_eq!(body["result"]["isError"], json!(true), "{label}: {body}");
+        assert_eq!(
+            body["result"]["structuredContent"]["kind"],
+            json!("callerMismatch"),
+            "{label} must fail closed with callerMismatch: {body}"
+        );
+    }
+
+    // 2. Bearerless caller claiming a Hop-1-bound session's actor -> authenticationRequired.
+    for (label, call) in [
+        ("bearerless/set", settings_set_call(5, bound_actor.clone())),
+        (
+            "bearerless/accept",
+            settings_accept_call(6, bound_actor.clone()),
+        ),
+    ] {
+        let (status, body) = post_mcp(&url, None, call).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {body}");
+        assert_eq!(body["result"]["isError"], json!(true), "{label}: {body}");
+        assert_eq!(
+            body["result"]["structuredContent"]["kind"],
+            json!("authenticationRequired"),
+            "{label} must fail closed with authenticationRequired: {body}"
+        );
+    }
+
+    // 3. Authenticated Hop 1 session calling with its OWN matching actor passes the Hop 1 gate.
+    for (label, call) in [
+        ("matching/set", settings_set_call(7, bound_actor.clone())),
+        ("matching/accept", settings_accept_call(8, bound_actor)),
+    ] {
+        let (status, body) = post_mcp(&url, Some(&auth), call).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {body}");
+        let kind = &body["result"]["structuredContent"]["kind"];
+        assert_ne!(kind, &json!("callerMismatch"), "{label}: {body}");
+        assert_ne!(kind, &json!("authenticationRequired"), "{label}: {body}");
+    }
+
+    api.stop().await;
+}

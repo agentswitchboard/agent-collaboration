@@ -12,7 +12,17 @@ impl CollaborationMcpServer {
     pub(super) async fn conversation_settings_set(
         &self,
         Parameters(request): Parameters<ProviderSettingsSetRequest>,
+        context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
+        let authenticated = super::caller_auth::authenticated_caller(&context);
+        if let Err(refused) = super::caller_auth::enforce_settings_caller(
+            self.owner_socket,
+            &authenticated,
+            self.mcp_token_authenticator.as_deref(),
+            &request.actor,
+        ) {
+            return *refused;
+        }
         let transport = if self.owner_socket {
             collaboration_contracts::SettingsTransportAuthority::OwnerSocket
         } else {
@@ -31,7 +41,17 @@ impl CollaborationMcpServer {
     pub(super) async fn conversation_settings_accept(
         &self,
         Parameters(request): Parameters<ProviderSettingsAcceptRequest>,
+        context: rmcp::service::RequestContext<rmcp::service::RoleServer>,
     ) -> CallToolResult {
+        let authenticated = super::caller_auth::authenticated_caller(&context);
+        if let Err(refused) = super::caller_auth::enforce_settings_caller(
+            self.owner_socket,
+            &authenticated,
+            self.mcp_token_authenticator.as_deref(),
+            &request.actor,
+        ) {
+            return *refused;
+        }
         let transport = if self.owner_socket {
             collaboration_contracts::SettingsTransportAuthority::OwnerSocket
         } else {

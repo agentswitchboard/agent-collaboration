@@ -97,6 +97,43 @@ fn caller_mismatch_error() -> CallToolResult {
     }))
 }
 
+/// Enforces Hop 1 caller identity on `conversation_settings_set` and
+/// `conversation_settings_accept`:
+/// - When a verified Hop 1 bearer token is present (`Session(bound)`), `actor`
+///   must name that exact bound `SessionRef` (spoofing another session or a human
+///   Owner fails closed with `callerMismatch`).
+/// - On the model-facing listener (`!owner_socket`), an `Unproven` (bearerless)
+///   caller claiming a `SessionRef` that has an active bound Hop 1 token fails
+///   closed with `authenticationRequired` so bearerless calls cannot downgrade or
+///   impersonate a Hop-1-protected session.
+pub(super) fn enforce_settings_caller(
+    owner_socket: bool,
+    caller: &McpAuthenticatedCaller,
+    authenticator: Option<&dyn SessionMcpTokenAuthenticator>,
+    actor: &ProviderIdentity,
+) -> Result<(), Box<CallToolResult>> {
+    let claimed_session = actor.session();
+    match caller {
+        McpAuthenticatedCaller::Session(bound) => {
+            if claimed_session == Some(bound) {
+                Ok(())
+            } else {
+                Err(Box::new(caller_mismatch_error()))
+            }
+        }
+        McpAuthenticatedCaller::Unproven => {
+            if !owner_socket
+                && let Some(session) = claimed_session
+                && let Some(authenticator) = authenticator
+                && authenticator.session_requires_bearer_token(&session.session_id)
+            {
+                return Err(Box::new(bearer_required_for_bound_session_error()));
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Resolves whether a `conversation_create` / `conversation_create_and_prompt`
 /// call carries a verified Hop 1 live session creator whose claimed `createdBy`
 /// matches the authenticated session.
