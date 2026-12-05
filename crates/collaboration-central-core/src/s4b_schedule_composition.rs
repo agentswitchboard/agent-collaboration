@@ -16,7 +16,8 @@ use fleet_identity_protocol::OrganizationId;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{Clock, IdSource, workspace_decode_error::corrupt};
 use fleet_schedules::{
-    RunStart, ScheduleDueResult, ScheduleRunId, ScheduleService, StartAttempt, StartFailureReason,
+    DispatchedRunAttachment, RunStart, ScheduleDueResult, ScheduleRunId, ScheduleService,
+    StartAttempt, StartDispatchFailure,
 };
 use futures_util::future::BoxFuture;
 use sqlx_core::{
@@ -98,7 +99,7 @@ impl ScheduleStartWriteCheck {
 pub struct FailedScheduleStart {
     pub(crate) run_id: ScheduleRunId,
     pub(crate) attempt: StartAttempt,
-    pub(crate) reason: StartFailureReason,
+    pub(crate) failure: StartDispatchFailure,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) ids: Arc<dyn IdSource>,
 }
@@ -120,7 +121,7 @@ impl FailedScheduleStart {
         let mut ids = EngineIds(self.ids.as_ref());
         let mut context = Context { now, ids: &mut ids };
         ScheduleService::new(tx)
-            .record_start_dispatch_failed(&self.run_id, self.attempt, self.reason, &mut context)
+            .record_start_dispatch_failed(&self.run_id, self.attempt, self.failure, &mut context)
             .await
     }
 }
@@ -285,6 +286,7 @@ pub struct S4bDueApplied {
     pub unit: CheckedDueUnit<Box<RejectedS4bDue>>,
     pub recorded_run: bool,
     pub start: Option<RunStart>,
+    pub dispatched_attachment: Option<DispatchedRunAttachment>,
 }
 
 /// A due unit rolled back, charged afterwards to its own subject while its due row still
@@ -308,6 +310,7 @@ impl S4bDueRollback {
                 unit: CheckedDueUnit::Rejected(rejected),
                 recorded_run: false,
                 start: None,
+                dispatched_attachment: None,
             }),
             Self::Failed(failure) => Err(failure),
         }
@@ -330,11 +333,13 @@ fn applied(
     unit: CheckedDueUnit<Box<RejectedS4bDue>>,
     recorded_run: bool,
     start: Option<RunStart>,
+    dispatched_attachment: Option<DispatchedRunAttachment>,
 ) -> S4bDueApplied {
     S4bDueApplied {
         unit,
         recorded_run,
         start,
+        dispatched_attachment,
     }
 }
 
@@ -381,7 +386,9 @@ impl S4bDueWork {
             .await
             .map_err(failed)?
         {
-            CheckedAttempt::Deferred => return Ok(applied(CheckedDueUnit::Stale, false, None)),
+            CheckedAttempt::Deferred => {
+                return Ok(applied(CheckedDueUnit::Stale, false, None, None));
+            }
             CheckedAttempt::Ready(previous) => previous,
             CheckedAttempt::Corrupt(class) => {
                 return record_checked_attempt(
@@ -397,6 +404,7 @@ impl S4bDueWork {
                     applied(
                         saved.map_or(CheckedDueUnit::Stale, CheckedDueUnit::Failed),
                         false,
+                        None,
                         None,
                     )
                 })
@@ -428,10 +436,11 @@ impl S4bDueWork {
             },
         };
         match result {
-            Ok(ScheduleDueResult::Stale) => Ok(applied(CheckedDueUnit::Stale, false, None)),
+            Ok(ScheduleDueResult::Stale) => Ok(applied(CheckedDueUnit::Stale, false, None, None)),
             Ok(ScheduleDueResult::Applied {
                 recorded_run,
                 start,
+                dispatched_attachment,
             }) => Ok(applied(
                 CheckedDueUnit::Applied {
                     ready: None,
@@ -439,6 +448,7 @@ impl S4bDueWork {
                 },
                 recorded_run,
                 start,
+                dispatched_attachment.map(|attachment| *attachment),
             )),
             // A damaged schedule or run fails only its own subject, after the rollback.
             Err(StoreFailure::Corrupt { reason }) => {
