@@ -12,7 +12,7 @@ pub type PackageGraphs = BTreeMap<String, Vec<ModuleGraph>>;
 #[serde(transparent)]
 pub struct CycleBaseline(BTreeMap<String, Vec<FrozenComponent>>);
 
-#[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 struct FrozenComponent {
     modules: Vec<String>,
@@ -109,6 +109,16 @@ impl CycleBaseline {
             path: path.to_owned(),
             source,
         })
+    }
+
+    pub fn scoped_to(&self, packages: &BTreeSet<String>) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|(package, _)| packages.contains(*package))
+                .map(|(package, components)| (package.clone(), components.clone()))
+                .collect(),
+        )
     }
 
     pub fn compare(&self, packages: &PackageGraphs) -> Result<(), RatchetViolation> {
@@ -266,4 +276,5 @@ impl fmt::Display for RatchetViolation {
 impl std::error::Error for RatchetViolation {}
 
 #[cfg(test)]
+#[path = "cycle_baseline_test.rs"]
 mod tests;

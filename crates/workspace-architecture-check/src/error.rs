@@ -40,6 +40,10 @@ pub enum ArchitectureError {
     InvalidBaseline(String),
     #[error("expected cargo-modules 0.28.0, found {0}")]
     ToolVersion(String),
+    #[error("unknown architecture package filter: {0}")]
+    UnknownPackages(String),
+    #[error("ARCHITECTURE_BLESS=1 cannot be combined with ARCHITECTURE_PACKAGES")]
+    PartialBlessForbidden,
     #[error("architecture scan worker panicked")]
     WorkerPanicked,
 }
