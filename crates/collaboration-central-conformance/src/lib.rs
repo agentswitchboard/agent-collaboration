@@ -16,6 +16,8 @@ pub mod approval_erasure_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod approval_link_scenarios;
 #[cfg(feature = "session-link-test-support")]
+pub mod approval_machine_provenance_scenarios;
+#[cfg(feature = "session-link-test-support")]
 pub mod approval_provider_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod d99_keep_warm_rpc_scenarios;
