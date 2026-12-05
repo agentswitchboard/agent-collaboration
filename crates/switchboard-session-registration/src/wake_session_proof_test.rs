@@ -7,6 +7,7 @@ use super::{WakeSessionProof, project_wake_link_refusal};
 use switchboard_message_system::session_proof::{
     RequestSessionProofProvider, RequestSessionProofRefusal,
 };
+use switchboard_message_system::wake_tool_port::{AdmittedLocalSession, LocalSessionProofProvider};
 
 #[tokio::test]
 async fn a_missing_registrar_leaves_ordinary_proof_and_local_custody_retryable() {
@@ -71,5 +72,59 @@ fn enrollment_absence_ending_and_mismatch_are_definitive() {
             Ok(None),
             "{status:?} must remain definitive"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_retired_interactive_owner_keeps_custody_retryable_instead_of_unadmitted() {
+    let interactive = std::sync::Arc::new(std::sync::OnceLock::new());
+    let proof = WakeSessionProof::default()
+        .with_interactive_sessions(std::sync::Arc::downgrade(&interactive));
+    let address = workspace_ids::SessionRef {
+        machine_id: "019f0000-0000-7000-8000-000000000011".parse().unwrap(),
+        session_id: "interactive-chat".parse().unwrap(),
+    };
+    // Configured but not yet installed: startup has not reached it.
+    assert_eq!(
+        proof.current_proof(&address).await,
+        Err(RequestSessionProofRefusal::TemporarilyUnavailable)
+    );
+
+    drop(interactive);
+
+    assert_eq!(
+        proof.current_proof(&address).await,
+        Err(RequestSessionProofRefusal::TemporarilyUnavailable)
+    );
+    assert_eq!(
+        proof.current_local_binding(&address).await,
+        Err(RequestSessionProofRefusal::TemporarilyUnavailable)
+    );
+}
+
+#[tokio::test]
+async fn a_retiring_or_absent_proof_owner_keeps_wake_retryable_instead_of_unadmitted() {
+    let address = workspace_ids::SessionRef {
+        machine_id: "019f0000-0000-7000-8000-000000000011".parse().unwrap(),
+        session_id: "interactive-chat".parse().unwrap(),
+    };
+    let caller = AdmittedLocalSession::admitted_by_local_session_directory(address);
+    let registrar = std::sync::Arc::new(std::sync::OnceLock::new());
+    let interactive = std::sync::Arc::new(std::sync::OnceLock::new());
+    let retiring_registrar = WakeSessionProof::new(std::sync::Arc::downgrade(&registrar));
+    let retiring_interactive = WakeSessionProof::default()
+        .with_interactive_sessions(std::sync::Arc::downgrade(&interactive));
+    drop(registrar);
+    drop(interactive);
+
+    for proof in [
+        retiring_registrar,
+        retiring_interactive,
+        WakeSessionProof::default(),
+    ] {
+        assert!(matches!(
+            proof.proof_for(&caller).await,
+            Err(WakeToolRefusal::NoCentralLink)
+        ));
     }
 }

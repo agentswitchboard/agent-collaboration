@@ -46,6 +46,7 @@ switchboard-session-store.workspace = true
 switchboard-message-custody.workspace = true
 switchboard-message-system.workspace = true
 switchboard-session-registration.workspace = true
+interactive-session-token-file.workspace = true
 workspace-ids.workspace = true
 collaboration-contracts = { version = "0.1.105", path = "../collaboration-contracts" }
 sqlx = { workspace = true, features = ["sqlite"] }

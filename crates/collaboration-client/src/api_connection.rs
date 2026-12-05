@@ -19,6 +19,7 @@ use rmcp::{
 };
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc, time::Duration};
+use zeroize::Zeroizing;
 
 /// The authority every call names; the socket, not the host, selects the server.
 const API_AUTHORITY: &str = "http://localhost";
@@ -42,8 +43,9 @@ pub(crate) struct ApiConnection {
 
 struct ApiConnectionConfig {
     clock: Arc<dyn router_clock::RuntimeClock>,
-    #[cfg(feature = "test-support")]
-    bearer_token: Option<String>,
+    /// The caller session's Hop 1 bearer token, presented as `Authorization: Bearer` on
+    /// every call when set. Never printed.
+    bearer_token: Option<Zeroizing<String>>,
 }
 
 impl ApiConnection {
@@ -52,14 +54,13 @@ impl ApiConnection {
             client: UnixSocketHttpClient::new(socket, API_AUTHORITY),
             config: Arc::new(ApiConnectionConfig {
                 clock,
-                #[cfg(feature = "test-support")]
                 bearer_token: None,
             }),
         }
     }
 
-    #[cfg(feature = "test-support")]
-    pub(crate) fn set_bearer_token(&mut self, token: String) {
+    /// Presents `token` as `Authorization: Bearer` on every later call.
+    pub(crate) fn set_bearer_token(&mut self, token: Zeroizing<String>) {
         self.config = Arc::new(ApiConnectionConfig {
             clock: Arc::clone(&self.config.clock),
             bearer_token: Some(token),
@@ -157,10 +158,14 @@ impl ApiConnection {
             http::HeaderName::from_static("mcp-protocol-version"),
             http::HeaderValue::from_static(API_PROTOCOL_VERSION),
         );
-        #[cfg(feature = "test-support")]
-        if let Some(token) = &self.config.bearer_token
-            && let Ok(value) = http::HeaderValue::from_str(&format!("Bearer {token}"))
-        {
+        if let Some(token) = &self.config.bearer_token {
+            let header = Zeroizing::new(format!("Bearer {}", token.as_str()));
+            let Ok(mut value) = http::HeaderValue::from_str(&header) else {
+                return Err(ClientError::InvalidRequest(
+                    "session bearer token is not a valid header value",
+                ));
+            };
+            value.set_sensitive(true);
             headers.insert(http::header::AUTHORIZATION, value);
         }
         let response = self
@@ -274,6 +279,9 @@ fn transport_failure(
         StreamableHttpError::UnexpectedServerResponse(_) => {
             ClientError::Protocol("API refused the request")
         }
+        StreamableHttpError::AuthRequired(_) => ClientError::Protocol(
+            "API refused the session bearer token; re-run `codex-router session admit`",
+        ),
         _ => ClientError::Protocol("API transport failed"),
     }
 }

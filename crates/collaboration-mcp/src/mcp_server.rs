@@ -418,7 +418,7 @@ impl ServerHandler for CollaborationMcpServer {
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let caller = context.ct.clone();
         let authenticated = caller_auth::authenticated_caller(&context);
-        if let Err(refused) = caller_auth::enforce_bound_caller_session_id(
+        let bearerless_call = match caller_auth::enforce_bound_caller_session_id(
             self.surface.endpoint,
             self.owner_socket,
             request.name.as_ref(),
@@ -426,8 +426,9 @@ impl ServerHandler for CollaborationMcpServer {
             self.mcp_token_authenticator.as_deref(),
             &mut request.arguments,
         ) {
-            return Ok(CallToolResponse::Complete(*refused));
-        }
+            Ok(bearerless_call) => bearerless_call,
+            Err(refused) => return Ok(CallToolResponse::Complete(*refused)),
+        };
         let admission = context
             .extensions
             .get::<http::request::Parts>()
@@ -438,8 +439,10 @@ impl ServerHandler for CollaborationMcpServer {
             .router
             .call(ToolCallContext::new(self, request, context));
         let routed = async move {
-            // The listener's request slot belongs to the call until the call ends.
+            // The listener's request slot belongs to the call until the call ends, and so
+            // does a bearerless call's hold on the session it names.
             let _admitted = admission;
+            let _bearerless_call = bearerless_call;
             routed.await
         };
         self.tool_calls

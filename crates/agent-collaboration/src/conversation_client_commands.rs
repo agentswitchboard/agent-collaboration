@@ -19,8 +19,7 @@ use reporting::{
     emit_cancel_submission, emit_create_outcome, emit_create_start, emit_operation_outcome,
     emit_operation_start, endpoint_has_provider_channel, operation_result_exit,
     parse_cli_generation, parse_cli_operation_id, parse_optional_session_ref, parse_session_ref,
-    report_conversation_failure, report_create_client_error,
-    report_uninspectable_codex_operation_id, resolve_create_endpoint,
+    report_create_client_error, report_uninspectable_codex_operation_id, resolve_create_endpoint,
 };
 
 #[path = "conversation_client_lifecycle.rs"]
@@ -143,6 +142,18 @@ pub(super) fn run_create(args: CreateArguments) -> i32 {
             Ok(value) => value,
             Err(error) => return report_create_client_error(error, &operation_id, args.json),
         };
+        // A create on another Mac names that Mac's endpoint, whose service ID may be the other
+        // Router's; the creator is a session on this Mac, so it binds to this Router's service.
+        let creator_service_id = if args.target_machine_id.is_some() {
+            match crate::caller_token::connect_as_caller(&directory).await {
+                Ok(client) => client.identity().service_id.clone(),
+                Err(error) => {
+                    return report_create_client_error(error.into(), &operation_id, args.json);
+                }
+            }
+        } else {
+            endpoint.service_id.clone()
+        };
         let creator = match args.from.as_deref() {
             Some(value) => match serde_json::from_str::<ConversationActor>(value) {
                 Ok(value) => value,
@@ -155,17 +166,13 @@ pub(super) fn run_create(args: CreateArguments) -> i32 {
                     );
                 }
             },
-            None => match current_session_ref(&endpoint.service_id, None) {
+            None => match current_session_ref(&creator_service_id, None) {
                 Ok(value) => value.into(),
-                Err(_) => {
-                    return report_conversation_failure(
-                        operation_failure_from_client_error(
-                            ClientError::Protocol(
-                                "current session identity unavailable; run agent-collaboration whoami --json or pass --from SessionRef JSON",
-                            ),
-                            OperationEffect::None,
-                        ),
-                        None,
+                Err(message) => {
+                    return crate::endpoint_commands::report_failure(
+                        "identityUnavailable",
+                        &message,
+                        2,
                         args.json,
                     );
                 }
@@ -231,19 +238,31 @@ pub(super) fn run_create(args: CreateArguments) -> i32 {
             approver,
             root_message_id,
         };
-        if let Err(error) = ConversationClient::validate_create_input(&request, timeout) {
+        let validated = if args.target_machine_id.is_some() {
+            ConversationClient::validate_remote_create_input(&request, &creator_service_id, timeout)
+        } else {
+            ConversationClient::validate_create_input(&request, timeout)
+        };
+        if let Err(error) = validated {
             return report_create_client_error(error, &operation_id, args.json);
         }
         if emit_create_start(&operation_id, args.json).is_err() {
             return 3;
         }
-        let client = match ConversationClient::connect(&collaboration_client::CollaborationAccess::api(&directory), &endpoint).await {
-            Ok(value) => value,
-            Err(error) => {
-                return report_create_client_error(error, &operation_id, args.json);
-            }
+        let created = match args.target_machine_id.as_deref() {
+            Some(target_machine_id) => match crate::caller_token::caller_access(&directory) {
+                Ok(access) => {
+                    ConversationClient::create_on_machine(&access, request, target_machine_id, timeout)
+                        .await
+                }
+                Err(error) => Err(error.into()),
+            },
+            None => match crate::caller_token::connect_conversation_as_caller(&directory, &endpoint).await {
+                Ok(client) => client.create(request, timeout).await,
+                Err(error) => Err(error),
+            },
         };
-        match client.create(request, timeout).await {
+        match created {
             Ok(outcome) => emit_create_outcome(&outcome, args.json).map_or(3, |()| {
                 if matches!(outcome, ConversationCreateOutcome::CreatedWithoutSettings { .. }) {
                     4
@@ -412,19 +431,19 @@ pub(super) fn run_new_prompt(args: PromptArguments) -> i32 {
             message,
             prompt_effort: args.effort,
         };
+        let access = match crate::caller_token::caller_access(&directory) {
+            Ok(access) => access,
+            Err(error) => {
+                return report_create_client_error(error.into(), &create_operation_id, args.json);
+            }
+        };
         let cancel = CancellationToken::new();
         let signal = cancel.clone();
         let signal_task = tokio::spawn(async move {
             let _signal = tokio::signal::ctrl_c().await;
             signal.cancel();
         });
-        let result = ConversationClient::create_and_prompt(
-            &collaboration_client::CollaborationAccess::api(&directory),
-            input,
-            timeout,
-            cancel,
-        )
-        .await;
+        let result = ConversationClient::create_and_prompt(&access, input, timeout, cancel).await;
         signal_task.abort();
         let _joined = signal_task.await;
         match result {
@@ -547,15 +566,13 @@ pub(super) fn run_existing_prompt(args: PromptArguments) -> i32 {
                 );
             }
         };
-        let client = match ConversationClient::connect(
-            &collaboration_client::CollaborationAccess::api(&directory),
-            &target.endpoint,
-        )
-        .await
-        {
-            Ok(value) => value,
-            Err(error) => return report_create_client_error(error, &operation_id, args.json),
-        };
+        let client =
+            match crate::caller_token::connect_conversation_as_caller(&directory, &target.endpoint)
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => return report_create_client_error(error, &operation_id, args.json),
+            };
         if matches!(client, ConversationClient::CodexAcp(_)) && args.operation_id.is_some() {
             return report_uninspectable_codex_operation_id(args.json);
         }
@@ -659,15 +676,13 @@ pub(super) fn run_load(args: LoadArguments) -> i32 {
             },
             None => None,
         };
-        let client = match ConversationClient::connect(
-            &collaboration_client::CollaborationAccess::api(&directory),
-            &target.endpoint,
-        )
-        .await
-        {
-            Ok(value) => value,
-            Err(error) => return report_create_client_error(error, &operation_id, args.json),
-        };
+        let client =
+            match crate::caller_token::connect_conversation_as_caller(&directory, &target.endpoint)
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => return report_create_client_error(error, &operation_id, args.json),
+            };
         if matches!(client, ConversationClient::CodexAcp(_)) && args.operation_id.is_some() {
             return report_uninspectable_codex_operation_id(args.json);
         }
@@ -764,15 +779,13 @@ pub(super) fn run_cancel(args: CancelArguments) -> i32 {
             approver: approver.map(Into::into),
             generation,
         };
-        let client = match ConversationClient::connect(
-            &collaboration_client::CollaborationAccess::api(&directory),
-            &target.endpoint,
-        )
-        .await
-        {
-            Ok(value) => value,
-            Err(error) => return report_create_client_error(error, &operation_id, args.json),
-        };
+        let client =
+            match crate::caller_token::connect_conversation_as_caller(&directory, &target.endpoint)
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => return report_create_client_error(error, &operation_id, args.json),
+            };
         if matches!(client, ConversationClient::ExternalProvider(_))
             && emit_operation_start(&operation_id, args.json).is_err()
         {

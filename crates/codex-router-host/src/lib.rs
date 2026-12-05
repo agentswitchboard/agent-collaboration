@@ -22,6 +22,11 @@ mod codex_conversation_recording_composition;
 mod host_manifest_publication_tests;
 pub use claude_code_peer_delivery_route::ClaudeCodePeerDeliveryRoute;
 mod codex_update_preparation;
+mod interactive_session_bearers;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) use interactive_session_bearers::HostInteractiveSessionBearers;
+#[cfg(any(test, feature = "test-support"))]
+pub use interactive_session_bearers::HostInteractiveSessionBearers;
 mod explicit_app_server_restart;
 mod explicit_router_restart;
 mod external_provider_runtime;
@@ -219,6 +224,7 @@ pub use router_executable_observation::{
 pub use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
 };
+pub use switchboard_session_registration::AdmittedSessionSummary;
 mod backend_publication;
 pub use backend_publication::BackendPublication;
 mod collaboration_runtime;

@@ -7,7 +7,7 @@ use crate::{
 };
 use clap::Parser;
 use collaboration_client::{
-    ClientError, CollaborationClient,
+    ClientError,
     switchboard_coordination_ports::keep_warm_tools::{
         KeepWarmSetOutput, KeepWarmToolRefusal, KeepWarmToolResult, MessageCallerRefusal,
         SessionId, keep_warm_clear_text, keep_warm_effective_text, keep_warm_list_text,
@@ -67,13 +67,7 @@ pub fn run_keep_warm_command(arguments: Vec<OsString>) -> i32 {
     };
     let is_write = call.is_write();
     runtime.block_on(async {
-        let client = match CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await
-        {
+        let client = match crate::caller_token::connect_as_caller(&directory).await {
             Ok(client) => client,
             Err(_) => {
                 return report_refusal(KeepWarmToolRefusal::TransportUnavailable {}, args.json, 3);
@@ -106,10 +100,13 @@ fn caller() -> Result<SessionId, KeepWarmToolRefusal> {
             reason: MessageCallerRefusal::CallerRequired,
         },
         CurrentSessionIdentityError::Ambiguous { .. }
-        | CurrentSessionIdentityError::NotUnicode { .. } => KeepWarmToolRefusal::InvalidArguments {
-            detail: "caller session identity environment variable is ambiguous or invalid"
-                .to_owned(),
-        },
+        | CurrentSessionIdentityError::NotUnicode { .. }
+        | CurrentSessionIdentityError::OverrideWithoutEndpoint => {
+            KeepWarmToolRefusal::InvalidArguments {
+                detail: "caller session identity environment variable is ambiguous or invalid"
+                    .to_owned(),
+            }
+        }
     })?;
     identity
         .session_id

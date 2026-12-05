@@ -306,28 +306,65 @@ impl ConversationClient {
         input: &ConversationCreateInput,
         timeout: Duration,
     ) -> Result<(), ConversationClientError> {
-        if timeout.is_zero() || !input.working_directory.is_absolute() {
-            return Err(ConversationClientError::InvalidInput(
-                "create requires a positive timeout and absolute working directory",
-            ));
-        }
-        if input
-            .created_by
-            .session()?
-            .is_some_and(|creator| creator.endpoint.service_id != input.endpoint.service_id)
-            || input
-                .approver
-                .as_ref()
-                .map(ConversationActor::session)
-                .transpose()?
-                .flatten()
-                .is_some_and(|approver| approver.endpoint.service_id != input.endpoint.service_id)
-        {
+        validate_create_shape(input, timeout)?;
+        if actors_outside_service(input, &input.endpoint.service_id)? {
             return Err(ConversationClientError::InvalidInput(
                 "creator and approver must belong to the selected service",
             ));
         }
         Ok(())
+    }
+
+    /// Validates a create for another Mac. The destination endpoint belongs to that Mac's
+    /// Router, so its service ID is not this Mac's; the creator and approver sessions are
+    /// sessions on this Mac and must belong to `local_service_id`.
+    pub fn validate_remote_create_input(
+        input: &ConversationCreateInput,
+        local_service_id: &UuidIdentity,
+        timeout: Duration,
+    ) -> Result<(), ConversationClientError> {
+        validate_create_shape(input, timeout)?;
+        if actors_outside_service(input, local_service_id)? {
+            return Err(ConversationClientError::InvalidInput(
+                "for a create on another Mac, the creator and approver must be sessions on this Mac's Router",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Starts `input` on another enrolled Mac through Central. The creator is the calling
+    /// session on this Mac, proven by the bearer token `access` presents; this Mac's Router
+    /// asks Central to start the session on `target_machine_id`, using `input.endpoint`'s
+    /// endpoint ID there.
+    pub async fn create_on_machine(
+        access: &CollaborationAccess,
+        input: ConversationCreateInput,
+        target_machine_id: &str,
+        timeout: Duration,
+    ) -> Result<ConversationCreateOutcome, ConversationClientError> {
+        validate_create_shape(&input, timeout)?;
+        if target_machine_id.is_empty() || target_machine_id.chars().any(char::is_whitespace) {
+            return Err(ConversationClientError::InvalidInput(
+                "target machine ID must be non-empty without whitespace",
+            ));
+        }
+        let crate::collaboration_access::EndpointDirectoryReader::Api(client) =
+            access.endpoint_directory("conversation-client").await?
+        else {
+            return Err(ConversationClientError::InvalidInput(
+                "cross-Mac session creation goes through the Router's collaboration API",
+            ));
+        };
+        Self::validate_remote_create_input(&input, &client.identity().service_id, timeout)?;
+        let operation_id = input.operation_id.clone();
+        let mut arguments = composite_arguments(&input, timeout)?;
+        if let Some(fields) = arguments.as_object_mut() {
+            fields.insert(
+                "targetMachineId".to_owned(),
+                serde_json::Value::from(target_machine_id),
+            );
+        }
+        create_through_api(&client, arguments, timeout, operation_id).await
     }
 
     pub async fn connect(
@@ -715,6 +752,37 @@ fn advertised_conversation_transport(
         }
     }
     selected.ok_or(ClientError::UnsupportedCapability("conversation transport"))
+}
+
+fn validate_create_shape(
+    input: &ConversationCreateInput,
+    timeout: Duration,
+) -> Result<(), ConversationClientError> {
+    if timeout.is_zero() || !input.working_directory.is_absolute() {
+        return Err(ConversationClientError::InvalidInput(
+            "create requires a positive timeout and absolute working directory",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the creator or approver is a session outside `service_id`.
+fn actors_outside_service(
+    input: &ConversationCreateInput,
+    service_id: &UuidIdentity,
+) -> Result<bool, ConversationClientError> {
+    let creator_outside = input
+        .created_by
+        .session()?
+        .is_some_and(|creator| creator.endpoint.service_id != *service_id);
+    let approver_outside = input
+        .approver
+        .as_ref()
+        .map(ConversationActor::session)
+        .transpose()?
+        .flatten()
+        .is_some_and(|approver| approver.endpoint.service_id != *service_id);
+    Ok(creator_outside || approver_outside)
 }
 
 #[cfg(test)]

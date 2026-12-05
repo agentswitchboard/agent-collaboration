@@ -145,7 +145,7 @@ impl WakeCoordinator {
         self.proof_provider
             .proof_for(caller)
             .await?
-            .ok_or(WakeToolRefusal::NoCentralLink)
+            .ok_or(WakeToolRefusal::SessionNotAdmitted)
     }
 }
 

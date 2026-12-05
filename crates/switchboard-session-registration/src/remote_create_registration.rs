@@ -304,6 +304,21 @@ impl ProviderSessionRegistration {
             .provider_registration_state(session)
             .await
             .map_err(|_| RegistrationFailure::Store)?;
+        if state.is_none() {
+            // An admitted interactive parent proves itself from `credentials.sqlite`.
+            let facts = self
+                .interactive_sessions()
+                .creator_facts(&link, session)
+                .await?
+                .ok_or(RegistrationFailure::Authority)?;
+            return Ok((
+                link,
+                SessionRequestProof {
+                    central_session_id: facts.central_session_id,
+                    secret: facts.secret,
+                },
+            ));
+        }
         let Some(ProviderRegistrationState::Registered {
             attachment,
             binding,

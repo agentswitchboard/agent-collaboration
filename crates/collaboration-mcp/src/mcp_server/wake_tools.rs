@@ -248,6 +248,7 @@ fn wake_result<Answer: Serialize>(result: &WakeToolResult<Answer>, text: String)
         result,
         WakeToolResult::Refused(
             WakeToolRefusal::NoCentralLink
+                | WakeToolRefusal::SessionNotAdmitted
                 | WakeToolRefusal::Front(_)
                 | WakeToolRefusal::TransportUnavailable
                 | WakeToolRefusal::AnswerLost(_)

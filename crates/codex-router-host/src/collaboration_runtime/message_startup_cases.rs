@@ -30,6 +30,10 @@ mod shipping_keep_warm_startup;
 #[path = "wake_caller_refusal_test.rs"]
 mod wake_caller_refusal;
 
+#[cfg(all(debug_assertions, feature = "runtime-test-support"))]
+#[path = "interactive_admission_startup_test.rs"]
+mod interactive_admission_startup;
+
 fn private_root() -> tempfile::TempDir {
     let root = tempfile::tempdir().expect("isolated Host root");
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))
@@ -351,7 +355,7 @@ async fn shipping_host_refuses_wake_for_unknown_legacy_provisional_and_ended_cal
             .wake_send(input.clone())
             .await
             .expect("served wake_send result on coordination"),
-        WakeToolResult::Refused(WakeToolRefusal::NoCentralLink),
+        WakeToolResult::Refused(WakeToolRefusal::SessionNotAdmitted),
     );
     {
         use switchboard_coordination_ports::schedule_tools::{
@@ -365,7 +369,7 @@ async fn shipping_host_refuses_wake_for_unknown_legacy_provisional_and_ended_cal
                 .schedule_list(schedule)
                 .await
                 .expect("served schedule result on coordination"),
-            ScheduleToolResult::Refused(ScheduleToolRefusal::NoCentralLink),
+            ScheduleToolResult::Refused(ScheduleToolRefusal::SessionNotAdmitted),
         );
     }
     wake_caller_refusal::assert_no_wake_proof_or_command(

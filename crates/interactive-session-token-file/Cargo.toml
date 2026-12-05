@@ -1,0 +1,21 @@
+[package]
+name = "interactive-session-token-file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[dependencies]
+getrandom = "0.3.4"
+rustix.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

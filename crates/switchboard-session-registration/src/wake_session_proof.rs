@@ -1,11 +1,11 @@
 //! Wake authorization from the registrar's current durable session binding.
 
-use std::sync::{OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use central_link_protocol::SessionRequestProof;
 use codex_router_secret_store::model::SecretStoreError;
 use switchboard_message_system::{
-    CentralWorkNextMove, CentralWorkRefusal, RegisteredWorkLink,
+    RegisteredWorkLink,
     session_proof::{
         LocalSessionBindingFuture, RequestSessionProofFuture, RequestSessionProofProvider,
         RequestSessionProofRefusal,
@@ -20,18 +20,62 @@ use switchboard_session_store::{
 };
 use workspace_ids::SessionRef;
 
+use crate::wake_link_refusal::project_wake_link_refusal;
+
 use super::{
-    ProviderSessionRegistration, attachment_uses_enrollment, attachment_uses_link,
-    credential_matches_binding, secret_context,
+    InteractiveSessionCredentials, ProviderSessionRegistration, attachment_uses_enrollment,
+    attachment_uses_link, credential_matches_binding, secret_context,
 };
 
-/// Uses the Host's registrar slot once startup has installed the read scope.
+/// Uses the Host's registrar slot once startup has installed the read scope, then the
+/// admitted interactive sessions' credentials for any session the registrar does not own.
 #[derive(Default)]
-pub struct WakeSessionProof(Weak<OnceLock<ProviderSessionRegistration>>);
+pub struct WakeSessionProof {
+    registrar: Option<Weak<OnceLock<ProviderSessionRegistration>>>,
+    interactive: Option<Weak<OnceLock<InteractiveSessionCredentials>>>,
+}
+
+/// The live owners custody consults, registrar first.
+struct CustodyOwners {
+    registrar: Option<Arc<OnceLock<ProviderSessionRegistration>>>,
+    interactive: Option<Arc<OnceLock<InteractiveSessionCredentials>>>,
+}
+
+/// One proof owner as this provider sees it.
+enum ProofOwner<Owner> {
+    /// Never configured for this Host.
+    Absent,
+    /// Configured, but its Host run has dropped it: the Host is shutting down. Both wake
+    /// proof and custody keep the caller retryable.
+    Retired,
+    /// Configured and alive; installed once startup reaches it.
+    Live(Arc<OnceLock<Owner>>),
+}
+
+fn proof_owner<Owner>(slot: Option<&Weak<OnceLock<Owner>>>) -> ProofOwner<Owner> {
+    match slot.map(Weak::upgrade) {
+        None => ProofOwner::Absent,
+        Some(None) => ProofOwner::Retired,
+        Some(Some(live)) => ProofOwner::Live(live),
+    }
+}
 
 impl WakeSessionProof {
     pub fn new(registrar: Weak<OnceLock<ProviderSessionRegistration>>) -> Self {
-        Self(registrar)
+        Self {
+            registrar: Some(registrar),
+            interactive: None,
+        }
+    }
+
+    /// Also answers for interactive sessions admitted with `codex-router session admit`.
+    #[must_use]
+    pub fn with_interactive_sessions(
+        mut self,
+        interactive: Weak<OnceLock<InteractiveSessionCredentials>>,
+    ) -> Self {
+        self.interactive = Some(interactive);
+        self
     }
 
     fn proof_for_address<'call>(
@@ -39,11 +83,106 @@ impl WakeSessionProof {
         address: &'call SessionRef,
     ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
         Box::pin(async move {
-            let Some(slot) = self.0.upgrade() else {
-                return Ok(None);
-            };
-            let registrar = slot.get().ok_or(WakeToolRefusal::NoCentralLink)?;
-            registrar.proof_for_address(address).await
+            // `None` means the caller is not admitted. A retired owner means this Host run is
+            // shutting down, and no owner at all means none was composed: neither says
+            // anything about the caller, so both stay retryable, as custody keeps them.
+            let registrar = proof_owner(self.registrar.as_ref());
+            let interactive = proof_owner(self.interactive.as_ref());
+            if matches!(registrar, ProofOwner::Retired)
+                || matches!(interactive, ProofOwner::Retired)
+                || (matches!(registrar, ProofOwner::Absent)
+                    && matches!(interactive, ProofOwner::Absent))
+            {
+                return Err(WakeToolRefusal::NoCentralLink);
+            }
+            if let ProofOwner::Live(slot) = registrar {
+                let registrar = slot.get().ok_or(WakeToolRefusal::NoCentralLink)?;
+                if let Some(proof) = registrar.proof_for_address(address).await? {
+                    return Ok(Some(proof));
+                }
+            }
+            match interactive {
+                ProofOwner::Live(slot) => match slot.get() {
+                    Some(interactive) => interactive.proof_for_address(address).await,
+                    None => Err(WakeToolRefusal::NoCentralLink),
+                },
+                ProofOwner::Absent | ProofOwner::Retired => Ok(None),
+            }
+        })
+    }
+
+    /// Custody answers only once every configured owner is alive and something is
+    /// configured; a retiring Host's calls stay retryable.
+    fn custody_owners(&self) -> Result<CustodyOwners, RequestSessionProofRefusal> {
+        let registrar = match proof_owner(self.registrar.as_ref()) {
+            ProofOwner::Retired => {
+                return Err(RequestSessionProofRefusal::TemporarilyUnavailable);
+            }
+            ProofOwner::Live(slot) => Some(slot),
+            ProofOwner::Absent => None,
+        };
+        let interactive = match proof_owner(self.interactive.as_ref()) {
+            ProofOwner::Retired => {
+                return Err(RequestSessionProofRefusal::TemporarilyUnavailable);
+            }
+            ProofOwner::Live(slot) => Some(slot),
+            ProofOwner::Absent => None,
+        };
+        if registrar.is_none() && interactive.is_none() {
+            return Err(RequestSessionProofRefusal::TemporarilyUnavailable);
+        }
+        Ok(CustodyOwners {
+            registrar,
+            interactive,
+        })
+    }
+
+    async fn registrar_local_binding(
+        registrar: &ProviderSessionRegistration,
+        address: &SessionRef,
+    ) -> Result<(), RequestSessionProofRefusal> {
+        let enrollment = registrar
+            .calls
+            .current_local_enrollment()
+            .await
+            .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
+        let (target, attachment) = registrar
+            .store
+            .lock()
+            .await
+            .lookup_registered_attachment(&address.session_id)
+            .await
+            .map_err(|error| match error {
+                ProviderOperationStoreError::InvalidRecord
+                | ProviderOperationStoreError::InvalidIdentity => {
+                    RequestSessionProofRefusal::NotRegistered
+                }
+                _ => RequestSessionProofRefusal::TemporarilyUnavailable,
+            })?
+            .ok_or(RequestSessionProofRefusal::NotRegistered)?;
+        if attachment.machine_id != address.machine_id
+            || !attachment_uses_enrollment(&attachment, &enrollment)
+        {
+            return Err(RequestSessionProofRefusal::NotRegistered);
+        }
+        if !registrar.read_custody.allows(&target) {
+            return Err(RequestSessionProofRefusal::TemporarilyUnavailable);
+        }
+        Ok(())
+    }
+
+    async fn registrar_proof(
+        registrar: &ProviderSessionRegistration,
+        address: &SessionRef,
+    ) -> Result<SessionRequestProof, RequestSessionProofRefusal> {
+        let proof = registrar
+            .proof_for_address(address)
+            .await
+            .map_err(|_| RequestSessionProofRefusal::TemporarilyUnavailable)?
+            .ok_or(RequestSessionProofRefusal::NotRegistered)?;
+        Ok(SessionRequestProof {
+            central_session_id: proof.central_session_id,
+            secret: proof.secret,
         })
     }
 }
@@ -54,41 +193,24 @@ impl RequestSessionProofProvider for WakeSessionProof {
         address: &'call SessionRef,
     ) -> LocalSessionBindingFuture<'call> {
         Box::pin(async move {
-            let slot = self
-                .0
-                .upgrade()
-                .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
-            let registrar = slot
+            let CustodyOwners {
+                registrar,
+                interactive,
+            } = self.custody_owners()?;
+            if let Some(slot) = registrar {
+                let registrar = slot
+                    .get()
+                    .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
+                match Self::registrar_local_binding(registrar, address).await {
+                    Err(RequestSessionProofRefusal::NotRegistered) => {}
+                    answered => return answered,
+                }
+            }
+            let slot = interactive.ok_or(RequestSessionProofRefusal::NotRegistered)?;
+            let interactive = slot
                 .get()
                 .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
-            let enrollment = registrar
-                .calls
-                .current_local_enrollment()
-                .await
-                .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
-            let (target, attachment) = registrar
-                .store
-                .lock()
-                .await
-                .lookup_registered_attachment(&address.session_id)
-                .await
-                .map_err(|error| match error {
-                    ProviderOperationStoreError::InvalidRecord
-                    | ProviderOperationStoreError::InvalidIdentity => {
-                        RequestSessionProofRefusal::NotRegistered
-                    }
-                    _ => RequestSessionProofRefusal::TemporarilyUnavailable,
-                })?
-                .ok_or(RequestSessionProofRefusal::NotRegistered)?;
-            if attachment.machine_id != address.machine_id
-                || !attachment_uses_enrollment(&attachment, &enrollment)
-            {
-                return Err(RequestSessionProofRefusal::NotRegistered);
-            }
-            if !registrar.read_custody.allows(&target) {
-                return Err(RequestSessionProofRefusal::TemporarilyUnavailable);
-            }
-            Ok(())
+            interactive.current_local_binding(address).await
         })
     }
 
@@ -97,14 +219,24 @@ impl RequestSessionProofProvider for WakeSessionProof {
         address: &'call SessionRef,
     ) -> RequestSessionProofFuture<'call> {
         Box::pin(async move {
-            let slot = self
-                .0
-                .upgrade()
-                .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
-            let registrar = slot
+            let CustodyOwners {
+                registrar,
+                interactive,
+            } = self.custody_owners()?;
+            if let Some(slot) = registrar {
+                let registrar = slot
+                    .get()
+                    .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
+                match Self::registrar_proof(registrar, address).await {
+                    Err(RequestSessionProofRefusal::NotRegistered) => {}
+                    answered => return answered,
+                }
+            }
+            let slot = interactive.ok_or(RequestSessionProofRefusal::NotRegistered)?;
+            let interactive = slot
                 .get()
                 .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
-            let proof = registrar
+            let proof = interactive
                 .proof_for_address(address)
                 .await
                 .map_err(|_| RequestSessionProofRefusal::TemporarilyUnavailable)?
@@ -260,18 +392,6 @@ impl ProviderSessionRegistration {
             ProviderRegistrationRead::Withheld(_) => Err(WakeToolRefusal::NoCentralLink),
             ProviderRegistrationRead::Readable(registration) => Ok(Some((registration, link))),
         }
-    }
-}
-
-fn project_wake_link_refusal(
-    refusal: CentralWorkRefusal,
-) -> Result<Option<RegisteredWorkLink>, WakeToolRefusal> {
-    match refusal.valid_move() {
-        // A later Host run can still hand off the durable Wake after this run stops.
-        CentralWorkNextMove::Wait | CentralWorkNextMove::NoneForThisRun => {
-            Err(WakeToolRefusal::NoCentralLink)
-        }
-        CentralWorkNextMove::EnrollThisMac | CentralWorkNextMove::EnrollThisMacAgain => Ok(None),
     }
 }
 

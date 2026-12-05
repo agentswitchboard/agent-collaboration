@@ -245,6 +245,7 @@ fn refusals_round_trip_with_distinct_words_and_never_echo_instruction_text() {
         ScheduleToolRefusal::Caller(MessageCallerRefusal::UnknownSession),
         ScheduleToolRefusal::Front(MessageFrontRefusal::NotEnrolled),
         ScheduleToolRefusal::NoCentralLink,
+        ScheduleToolRefusal::SessionNotAdmitted,
         ScheduleToolRefusal::OperationIdUnavailable,
         ScheduleToolRefusal::UnexpectedReply,
         ScheduleToolRefusal::AnswerLost(LostAnswer::of(&operation)),
@@ -369,4 +370,22 @@ fn a_schedule_unit_answers_through_the_port() {
     );
     assert!(text.contains(OPERATION), "{text}");
     assert_eq!(*unit.seen.lock().unwrap(), [ScheduleOperationKind::Create]);
+}
+
+#[test]
+fn an_unadmitted_schedule_caller_is_told_to_admit_the_session_not_that_central_is_unreachable() {
+    // Arrange
+    let refused =
+        ScheduleToolResult::<ScheduleAnswer>::Refused(ScheduleToolRefusal::SessionNotAdmitted);
+
+    // Act
+    let encoded = serde_json::to_value(ScheduleToolRefusal::SessionNotAdmitted).unwrap();
+    let text = schedule_answer_text(&refused);
+
+    // Assert
+    assert_eq!(encoded, json!({"kind":"sessionNotAdmitted"}));
+    assert_eq!(
+        text,
+        "Session not admitted: this session is not registered with Central on this Mac. Run `codex-router session admit --workspace <workspace> --session <session-id>` to admit this session, then try again."
+    );
 }

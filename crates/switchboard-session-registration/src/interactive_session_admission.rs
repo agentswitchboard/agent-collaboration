@@ -1,0 +1,370 @@
+//! `codex-router session admit`: admit a directly opened interactive chat on this Mac.
+//!
+//! Admission registers the session with Central through [`InteractiveSessionCredentials`],
+//! keeps its sealed secret in `credentials.sqlite`, and gives the session a persistent Hop 1
+//! bearer token through an [`InteractiveSessionBearers`] port, bound to the exact
+//! `SessionRef` the MCP endpoints check.
+//!
+//! Five rules hold the security of an admitted session:
+//! - One admission runs at a time, from the credential lookup through the token file write
+//!   to the live binding, so two concurrent admits of one session can never leave the file
+//!   on disk and the live binding holding different tokens.
+//! - An admitted session is marked bearer-required before its credential is looked up or
+//!   saved, and admission then waits until every bearerless call that named the session
+//!   before the mark has ended. So no call that passed the bearer check before admission
+//!   can act on the credential admission commits. The mark stays even when the token
+//!   cannot be issued or reloaded.
+//! - No interactive credential proves anything until a reload has marked every stored
+//!   interactive credential bearer-required. A reload that cannot read the store leaves
+//!   every interactive proof refused; the next admission tries the reload again.
+//! - A retired service writes and binds nothing: the Host retires it before revoking the
+//!   registry it binds into, and the check runs under the admission lock.
+//! - A session whose credential already matches this Mac's stored enrollment is
+//!   re-admitted without Central: its token is repaired locally even while the link is down.
+
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, sync::OnceLock};
+
+use collaboration_protocol::{EndpointId, EndpointRef, SessionId, SessionRef, UuidIdentity};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+use workspace_ids::{CentralSessionId, WorkspaceId};
+
+use crate::{
+    InteractiveAdmissionDisposition, InteractiveAdmissionFailure, InteractiveAdmissionRequest,
+    InteractiveHarness, InteractiveSessionCredentials, UnknownInteractiveHarness,
+};
+
+/// Why an admitted session's token file could not be issued or reloaded, and what the
+/// operator does about it. The token is never included.
+#[derive(Debug, thiserror::Error)]
+#[error("{refusal}")]
+pub struct BearerFileRefusal {
+    refusal: Box<dyn std::error::Error + Send + Sync>,
+    next_step: String,
+}
+
+impl BearerFileRefusal {
+    /// `next_step` is the operator's repair for this exact refusal: a refused token file,
+    /// its directory and the Router root each need a different fix.
+    pub fn new(refusal: impl std::error::Error + Send + Sync + 'static, next_step: String) -> Self {
+        Self {
+            refusal: Box::new(refusal),
+            next_step,
+        }
+    }
+
+    /// The operator's repair for this refusal.
+    #[must_use]
+    pub fn next_step(&self) -> &str {
+        &self.next_step
+    }
+}
+
+/// Whether a reload found the admitted session's token file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BearerAdoption {
+    Rebound,
+    Missing,
+}
+
+/// Resolves once no bearerless call naming the session is in flight.
+pub type BearerlessCallsEnded<'call> = Pin<Box<dyn Future<Output = ()> + Send + 'call>>;
+
+/// The persistent Hop 1 bearer custody the Host composes for admission.
+pub trait InteractiveSessionBearers: Send + Sync {
+    /// Requires a bearer token on every coordination and workspace call naming `session`.
+    /// Answers whether the requirement is new.
+    fn require_bearer(&self, session: &SessionRef) -> bool;
+    /// Resolves once no bearerless call naming `session` is in flight. Called after
+    /// [`Self::require_bearer`], so no new one can start.
+    fn bearerless_calls_ended<'call>(
+        &'call self,
+        session: &'call SessionRef,
+    ) -> BearerlessCallsEnded<'call>;
+    /// Lifts a requirement this admission added before the session held any credential.
+    fn release_bearer_requirement(&self, session: &SessionRef);
+    /// Binds `session`'s private token file, writing a fresh token when none exists; an
+    /// existing unsafe or malformed file is refused, never overwritten. Answers the file.
+    fn issue(&self, session: &SessionRef) -> Result<PathBuf, BearerFileRefusal>;
+    /// Re-binds `session`'s existing token file; never writes one.
+    fn adopt(&self, session: &SessionRef) -> Result<BearerAdoption, BearerFileRefusal>;
+}
+
+/// The operator's admission request before validation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InteractiveAdmissionInput {
+    pub session_id: String,
+    pub workspace_id: String,
+    pub harness: Option<String>,
+}
+
+/// One admitted session, as the operator is told about it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InteractiveAdmission {
+    pub session: SessionRef,
+    pub central_session_id: CentralSessionId,
+    pub workspace_id: WorkspaceId,
+    pub harness: InteractiveHarness,
+    pub token_file: PathBuf,
+    pub disposition: InteractiveAdmissionDisposition,
+}
+
+/// What `codex-router session admit` reports for one admitted session: the Host's
+/// operator-socket answer, and the CLI's `--json` output.
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AdmittedSessionSummary {
+    pub session_id: String,
+    pub central_session_id: String,
+    pub workspace_id: String,
+    pub harness: String,
+    pub endpoint_id: String,
+    pub token_file_path: PathBuf,
+    pub already_admitted: bool,
+}
+
+impl From<InteractiveAdmission> for AdmittedSessionSummary {
+    fn from(admitted: InteractiveAdmission) -> Self {
+        Self {
+            session_id: String::from(admitted.session.session_id),
+            central_session_id: admitted.central_session_id.as_str().to_owned(),
+            workspace_id: admitted.workspace_id.as_str().to_owned(),
+            harness: admitted.harness.as_str().to_owned(),
+            endpoint_id: String::from(admitted.session.endpoint.endpoint_id),
+            token_file_path: admitted.token_file,
+            already_admitted: admitted.disposition
+                == InteractiveAdmissionDisposition::AlreadyAdmitted,
+        }
+    }
+}
+
+/// Why the session was not admitted.
+#[derive(Debug, thiserror::Error)]
+pub enum InteractiveAdmissionRefusal {
+    #[error("invalid session ID {0:?}")]
+    InvalidSessionId(String),
+    #[error("invalid workspace ID {0:?}")]
+    InvalidWorkspaceId(String),
+    #[error("a harness is required: pass --harness antigravity, claude, codex or cursor")]
+    HarnessRequired,
+    #[error(transparent)]
+    UnknownHarness(#[from] UnknownInteractiveHarness),
+    #[error(
+        "this Host's Central message system has not started; check `codex-router central status`"
+    )]
+    NotReady,
+    #[error(
+        "this Host's collaboration runtime is stopping; run `codex-router session admit` again once it has restarted"
+    )]
+    Retired,
+    #[error(
+        "the admitted sessions stored in credentials.sqlite could not be read ({0}); every admitted session's proof stays refused until they can be. Check `codex-router central status`, then run `codex-router session admit` again"
+    )]
+    StoredSessionsUnreadable(InteractiveAdmissionFailure),
+    #[error("{0}")]
+    Admission(#[from] InteractiveAdmissionFailure),
+    #[error(
+        "the session is admitted, but its token file was refused: {0}. Bearerless calls naming this session are refused until it is fixed. {next}",
+        next = .0.next_step()
+    )]
+    BearerFile(BearerFileRefusal),
+}
+
+/// What a token reload found.
+#[derive(Debug, Default)]
+pub struct BearerReloadReport {
+    /// Admitted sessions whose token file was bound again.
+    pub rebound: usize,
+    /// Admitted sessions with no token file; bearerless calls naming them stay refused.
+    pub missing: usize,
+    /// Admitted sessions whose token file was refused; bearerless calls stay refused.
+    pub refused: Vec<(SessionRef, BearerFileRefusal)>,
+    /// Interactive credentials outside this Mac's active enrollment. They prove nothing
+    /// and no token is bound for them; bearerless calls naming them stay refused.
+    pub outside_active_enrollment: usize,
+}
+
+/// The Host's interactive-session admission service, shared by the operator socket and
+/// startup.
+pub struct InteractiveSessionAdmissionService {
+    credentials: Arc<OnceLock<InteractiveSessionCredentials>>,
+    bearers: Arc<dyn InteractiveSessionBearers>,
+    service_id: UuidIdentity,
+    admissions: Mutex<()>,
+    /// Cancelled when the collaboration runtime that composed this service stops.
+    retired: CancellationToken,
+}
+
+impl InteractiveSessionAdmissionService {
+    /// `retired` is cancelled when the collaboration runtime stops; after that the service
+    /// writes and binds nothing.
+    pub fn new(
+        credentials: Arc<OnceLock<InteractiveSessionCredentials>>,
+        bearers: Arc<dyn InteractiveSessionBearers>,
+        service_id: UuidIdentity,
+        retired: CancellationToken,
+    ) -> Self {
+        Self {
+            credentials,
+            bearers,
+            service_id,
+            admissions: Mutex::new(()),
+            retired,
+        }
+    }
+
+    /// Retires the service and waits for any admission's critical section to end. Once
+    /// this resolves, no admission of this service writes a token file or binds a token.
+    pub async fn retire(&self) {
+        self.retired.cancel();
+        let _no_admission_running = self.admissions.lock().await;
+    }
+
+    /// Admits one interactive session: registers it with Central when needed and binds its
+    /// persistent Hop 1 token. Re-admitting an admitted session keeps its credential and
+    /// token, and repairs a missing token file.
+    pub async fn admit(
+        &self,
+        input: InteractiveAdmissionInput,
+    ) -> Result<InteractiveAdmission, InteractiveAdmissionRefusal> {
+        let workspace_id = input.workspace_id.parse::<WorkspaceId>().map_err(|_| {
+            InteractiveAdmissionRefusal::InvalidWorkspaceId(input.workspace_id.clone())
+        })?;
+        let harness = InteractiveHarness::parse(
+            input
+                .harness
+                .as_deref()
+                .ok_or(InteractiveAdmissionRefusal::HarnessRequired)?,
+        )?;
+        let session = self.session_ref(harness, &input.session_id)?;
+        let credentials = self
+            .credentials
+            .get()
+            .ok_or(InteractiveAdmissionRefusal::NotReady)?;
+        let _admitting = self.admissions.lock().await;
+        if self.retired.is_cancelled() {
+            return Err(InteractiveAdmissionRefusal::Retired);
+        }
+        if !credentials.interactive_proofs_open() {
+            // The startup reload could not protect every stored credential; try again
+            // before anything new is stored.
+            self.reload_locked(credentials)
+                .await
+                .map_err(InteractiveAdmissionRefusal::StoredSessionsUnreadable)?;
+        }
+        let newly_required = self.bearers.require_bearer(&session);
+        // A bearerless call that passed the bearer check before the mark may still be
+        // running; it must end before the credential it could use is committed.
+        tokio::select! {
+            () = self.retired.cancelled() => return Err(InteractiveAdmissionRefusal::Retired),
+            () = self.bearers.bearerless_calls_ended(&session) => {}
+        }
+        let admitted = tokio::select! {
+            // A stopping runtime abandons the exchange; Central rotates an unconfirmed
+            // secret on the next admission, and the mark stays with the retiring registry.
+            () = self.retired.cancelled() => return Err(InteractiveAdmissionRefusal::Retired),
+            admitted = credentials.admit(InteractiveAdmissionRequest {
+                session: session.clone(),
+                workspace_id,
+                harness,
+            }) => admitted,
+        };
+        let admitted = match admitted {
+            Ok(admitted) => admitted,
+            Err(failure) => {
+                // Lift a requirement this attempt added only when no credential exists, so
+                // nothing can prove the session; a held credential stays bearer-protected.
+                if newly_required
+                    && let Ok(agent_session_id) =
+                        workspace_ids::SessionId::try_from(input.session_id.clone())
+                    && matches!(
+                        credentials.holds_credential(&agent_session_id).await,
+                        Ok(false)
+                    )
+                {
+                    self.bearers.release_bearer_requirement(&session);
+                }
+                return Err(failure.into());
+            }
+        };
+        // Checked under the admission lock: `retire` waits for it, then the Host revokes
+        // the registry, so a stopping runtime's admission never writes or binds a token.
+        if self.retired.is_cancelled() {
+            return Err(InteractiveAdmissionRefusal::Retired);
+        }
+        let token_file = self
+            .bearers
+            .issue(&session)
+            .map_err(InteractiveAdmissionRefusal::BearerFile)?;
+        Ok(InteractiveAdmission {
+            session,
+            central_session_id: admitted.central_session_id,
+            workspace_id: admitted.workspace_id,
+            harness: admitted.harness,
+            token_file,
+            disposition: admitted.disposition,
+        })
+    }
+
+    /// Requires a bearer for every stored interactive credential, binds the token file of
+    /// each one under the active enrollment again, and only then lets interactive
+    /// credentials prove anything. Runs before the MCP endpoints serve. On an error every
+    /// interactive proof stays refused.
+    pub async fn reload_bearers(&self) -> Result<BearerReloadReport, InteractiveAdmissionFailure> {
+        let Some(credentials) = self.credentials.get() else {
+            return Ok(BearerReloadReport::default());
+        };
+        let _admitting = self.admissions.lock().await;
+        if self.retired.is_cancelled() {
+            return Ok(BearerReloadReport::default());
+        }
+        self.reload_locked(credentials).await
+    }
+
+    async fn reload_locked(
+        &self,
+        credentials: &InteractiveSessionCredentials,
+    ) -> Result<BearerReloadReport, InteractiveAdmissionFailure> {
+        let stored = credentials.stored_interactive_sessions().await?;
+        let mut report = BearerReloadReport::default();
+        // A credential outside the active enrollment proves nothing, but it is still marked:
+        // the enrollment read can fail, and a credential misjudged as stale must never be
+        // left provable without a bearer once the enrollment reads again.
+        for session in &stored.outside_active_enrollment {
+            self.bearers.require_bearer(session);
+        }
+        report.outside_active_enrollment = stored.outside_active_enrollment.len();
+        for admitted in stored.active {
+            let session = admitted.session;
+            self.bearers.require_bearer(&session);
+            match self.bearers.adopt(&session) {
+                Ok(BearerAdoption::Rebound) => report.rebound += 1,
+                Ok(BearerAdoption::Missing) => report.missing += 1,
+                Err(refusal) => report.refused.push((session, refusal)),
+            }
+        }
+        credentials.open_interactive_proofs();
+        Ok(report)
+    }
+
+    fn session_ref(
+        &self,
+        harness: InteractiveHarness,
+        session_id: &str,
+    ) -> Result<SessionRef, InteractiveAdmissionRefusal> {
+        let invalid = || InteractiveAdmissionRefusal::InvalidSessionId(session_id.to_owned());
+        workspace_ids::SessionId::try_from(session_id.to_owned()).map_err(|_| invalid())?;
+        Ok(SessionRef {
+            endpoint: EndpointRef {
+                service_id: self.service_id.clone(),
+                endpoint_id: EndpointId::try_from(harness.endpoint_id().to_owned())
+                    .map_err(|_| InteractiveAdmissionRefusal::HarnessRequired)?,
+            },
+            session_id: SessionId::try_from(session_id.to_owned()).map_err(|_| invalid())?,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "interactive_session_admission_test.rs"]
+mod tests;

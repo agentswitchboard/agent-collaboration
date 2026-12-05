@@ -14,6 +14,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::HostSnapshot;
+use switchboard_session_registration::AdmittedSessionSummary;
 
 /// Current private operator protocol version.
 pub const OPERATOR_PROTOCOL_VERSION: u16 = 1;
@@ -41,6 +42,14 @@ pub enum OperatorRequest {
     UpdateCodex,
     /// Restart the retained router child.
     RestartRouter,
+    /// Admit a directly opened interactive chat: register it with Central and give it a
+    /// persistent Hop 1 bearer token. Not a lifecycle mutation.
+    AdmitSession {
+        session_id: String,
+        workspace_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness: Option<String>,
+    },
 }
 
 impl OperatorRequest {
@@ -118,6 +127,9 @@ pub struct HostTerminalResponse {
     classification: TerminalClassification,
     snapshot: Box<HostSnapshot>,
     message: String,
+    /// The admitted session, on a successful `AdmitSession` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    admitted_session: Option<Box<AdmittedSessionSummary>>,
 }
 
 impl HostTerminalResponse {
@@ -134,7 +146,21 @@ impl HostTerminalResponse {
             classification,
             snapshot: Box::new(snapshot),
             message,
+            admitted_session: None,
         }
+    }
+
+    /// Attaches the session a successful `AdmitSession` admitted.
+    #[must_use]
+    pub fn with_admitted_session(mut self, admitted: AdmittedSessionSummary) -> Self {
+        self.admitted_session = Some(Box::new(admitted));
+        self
+    }
+
+    /// The session a successful `AdmitSession` admitted.
+    #[must_use]
+    pub fn admitted_session(&self) -> Option<&AdmittedSessionSummary> {
+        self.admitted_session.as_deref()
     }
 
     /// Returns the terminal classification.
@@ -187,6 +213,7 @@ impl OperatorFrame {
             classification: TerminalClassification::Busy,
             snapshot: Box::new(snapshot),
             message,
+            admitted_session: None,
         })
     }
 }

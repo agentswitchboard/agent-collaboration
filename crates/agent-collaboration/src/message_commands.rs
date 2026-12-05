@@ -2,7 +2,6 @@ use std::{ffi::OsString, io::Write, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 use collaboration_client::{
-    CollaborationClient,
     central_tool_port::MessageCallerRefusal,
     switchboard_coordination_ports::message_tools::{
         MessageInboxArguments, MessageSendArguments, MessageSendOutcome, MessageStatusArguments,
@@ -85,7 +84,8 @@ impl MessageCommand {
                     }
                     | crate::current_session_identity::CurrentSessionIdentityError::NotUnicode {
                         ..
-                    } => MessageToolRefusal::InvalidCaller,
+                    }
+                    | crate::current_session_identity::CurrentSessionIdentityError::OverrideWithoutEndpoint => MessageToolRefusal::InvalidCaller,
                 })?
                 .session_id
                 .parse()
@@ -167,13 +167,7 @@ pub fn run_message_command(arguments: Vec<OsString>) -> i32 {
         return report_transport(args.json);
     };
     runtime.block_on(async {
-        let Ok(client) = CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await
-        else {
+        let Ok(client) = crate::caller_token::connect_as_caller(&directory).await else {
             return report_transport(args.json);
         };
         match command {

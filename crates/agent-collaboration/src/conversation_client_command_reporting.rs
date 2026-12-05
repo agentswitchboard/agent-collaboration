@@ -1,9 +1,9 @@
 //! Endpoint resolution, operation identity, output, and failure rendering for conversation CLI.
 use super::{
-    ClientError, CodexGeneration, CollaborationClient, ConversationClientError,
-    ConversationCreateOutcome, ConversationOperationFailure, ConversationOperationFailureKind,
-    ConversationOperationResult, ConversationRecord, ConversationStopReason, EndpointRef,
-    OperationEffect, OperationFailure, OperationId, SessionRef, Write, io, operation_failure_exit,
+    ClientError, CodexGeneration, ConversationClientError, ConversationCreateOutcome,
+    ConversationOperationFailure, ConversationOperationFailureKind, ConversationOperationResult,
+    ConversationRecord, ConversationStopReason, EndpointRef, OperationEffect, OperationFailure,
+    OperationId, SessionRef, Write, io, operation_failure_exit,
     operation_failure_from_client_error,
 };
 
@@ -20,9 +20,7 @@ pub(super) async fn resolve_create_endpoint(
         .to_owned()
         .try_into()
         .map_err(|_| ConversationClientError::InvalidInput("invalid endpoint ID"))?;
-    let client =
-        CollaborationClient::connect(directory, "agent-collaboration", env!("CARGO_PKG_VERSION"))
-            .await?;
+    let client = crate::caller_token::connect_as_caller(directory).await?;
     let resolved = EndpointRef {
         service_id: client.identity().service_id.clone(),
         endpoint_id,
@@ -34,9 +32,7 @@ pub(super) async fn endpoint_has_provider_channel(
     directory: &std::path::Path,
     endpoint: &EndpointRef,
 ) -> Result<bool, ConversationClientError> {
-    let client =
-        CollaborationClient::connect(directory, "agent-collaboration", env!("CARGO_PKG_VERSION"))
-            .await?;
+    let client = crate::caller_token::connect_as_caller(directory).await?;
     if client.identity().service_id != endpoint.service_id {
         return Err(
             ClientError::Protocol("conversation endpoint belongs to another service").into(),

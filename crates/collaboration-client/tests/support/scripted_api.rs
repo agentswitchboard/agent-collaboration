@@ -38,6 +38,8 @@ pub struct ScriptedCalls {
 pub struct ScriptedCall {
     pub tool: String,
     pub arguments: Value,
+    /// The request's `Authorization` header values, in the order they arrived.
+    pub authorization: Vec<String>,
     answer: oneshot::Sender<ScriptedAnswer>,
 }
 
@@ -134,7 +136,11 @@ impl ScriptedCall {
 
 async fn answer_connection(mut stream: UnixStream, calls: mpsc::UnboundedSender<ScriptedCall>) {
     // A connection that sends nothing is the client's reachability probe.
-    let Ok(Some(body)) = read_request_body(&mut stream).await else {
+    let Ok(Some(ScriptedRequest {
+        authorization,
+        body,
+    })) = read_request(&mut stream).await
+    else {
         return;
     };
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
@@ -152,6 +158,7 @@ async fn answer_connection(mut stream: UnixStream, calls: mpsc::UnboundedSender<
             .pointer("/params/arguments")
             .cloned()
             .unwrap_or(Value::Null),
+        authorization,
         answer,
     };
     if calls.send(call).is_err() {
@@ -184,8 +191,14 @@ async fn answer_connection(mut stream: UnixStream, calls: mpsc::UnboundedSender<
     let _ignored = stream.shutdown().await;
 }
 
-/// Reads one HTTP/1.1 request and answers its body; `None` when the peer sent nothing.
-async fn read_request_body(stream: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
+/// One HTTP/1.1 request's `Authorization` header values and body.
+struct ScriptedRequest {
+    authorization: Vec<String>,
+    body: Vec<u8>,
+}
+
+/// Reads one HTTP/1.1 request; `None` when the peer sent nothing.
+async fn read_request(stream: &mut UnixStream) -> io::Result<Option<ScriptedRequest>> {
     let mut buffer = Vec::new();
     let mut chunk = [0_u8; 8192];
     let header_end = loop {
@@ -202,6 +215,12 @@ async fn read_request_body(stream: &mut UnixStream) -> io::Result<Option<Vec<u8>
         }
     };
     let headers = String::from_utf8_lossy(buffer.get(..header_end).unwrap_or_default());
+    let authorization = headers
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.trim().to_owned())
+        .collect();
     let length = headers
         .lines()
         .filter_map(|line| line.split_once(':'))
@@ -220,5 +239,8 @@ async fn read_request_body(stream: &mut UnixStream) -> io::Result<Option<Vec<u8>
         body.extend(chunk.iter().take(count));
     }
     body.truncate(length);
-    Ok(Some(body))
+    Ok(Some(ScriptedRequest {
+        authorization,
+        body,
+    }))
 }

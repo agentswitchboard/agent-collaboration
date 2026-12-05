@@ -8,6 +8,15 @@ cargo nextest run --locked --profile ci -p agent-collaboration --features quota-
 
 - `integration/main.rs` gathers the 62 former CLI, protocol, fixture and opt-in
   live-debug roots. Each root retains its module namespace and ignore policy.
+  `caller_session_token_cli` runs the real CLI inside an admitted session's
+  Router layout and checks that it presents, omits or refuses the session's
+  `mcp-tokens` file. `conversation_create_target_machine_cli` checks that
+  `conversation create --target-machine-id` asks the Router for a cross-Mac
+  session instead of a local one, accepts the destination's exact `EndpointRef`
+  with a creator on this Mac (by default or by `--from`), and refuses a creator
+  on the destination's service before any call. The successful compiled run
+  through two Macs and Central is the Host's ignored
+  `joined_remote_create_stack::interactive_admission_cli_case`.
 - `e2e/main.rs` gathers the eight real local Host/central/CLI/MCP journey roots:
   board records, central, takeover, installation directory, messaging rules,
   local mail, reconciliation and retirement. CI prepares the CLI and

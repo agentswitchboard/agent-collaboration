@@ -183,6 +183,10 @@ pub enum CliError {
     #[error("host command requires native async dispatch")]
     HostRequiresAsyncDispatch,
 
+    /// `codex-router session` failed.
+    #[error(transparent)]
+    Session(#[from] crate::session_command::SessionCommandError),
+
     /// Doctor command failed to parse.
     #[error("{message}")]
     DoctorParse {

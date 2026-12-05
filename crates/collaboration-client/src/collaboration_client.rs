@@ -22,6 +22,7 @@ use switchboard_coordination_ports::message_tools::{
     MessageStatusArguments, MessageToolResult, MessageWriteStatus,
 };
 use tokio::net::UnixStream;
+use zeroize::Zeroizing;
 
 const PERMISSION_DIAGNOSTIC_MESSAGE: &str = "Request automated approval review through your tool, or ask the user to grant the required command/socket access. Retry only after access is granted.";
 
@@ -193,12 +194,19 @@ impl CollaborationClient {
         Self::connect_with_clock(directory, name, "1", clock).await
     }
 
+    /// Presents the caller session's Hop 1 bearer token as `Authorization: Bearer` on
+    /// every API call this client makes.
+    #[must_use]
+    pub fn with_bearer_token(mut self, bearer_token: Zeroizing<String>) -> Self {
+        self.connection.set_bearer_token(bearer_token);
+        self
+    }
+
     /// Attaches a Hop 1 session bearer token to a fixture client's API calls.
     #[cfg(feature = "test-support")]
     #[must_use]
-    pub fn with_fixture_bearer_token(mut self, bearer_token: String) -> Self {
-        self.connection.set_bearer_token(bearer_token);
-        self
+    pub fn with_fixture_bearer_token(self, bearer_token: String) -> Self {
+        self.with_bearer_token(Zeroizing::new(bearer_token))
     }
 
     pub(crate) async fn connect_with_clock(

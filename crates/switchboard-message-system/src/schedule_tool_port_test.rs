@@ -45,3 +45,15 @@ fn a_dropped_driver_preserves_the_id_of_a_write_that_may_have_left() {
         Err(ScheduleToolRefusal::AnswerLost(lost)),
     );
 }
+
+#[test]
+fn a_proof_owner_that_cannot_answer_keeps_schedule_retryable() {
+    assert_eq!(
+        schedule_proof_refusal(WakeToolRefusal::NoCentralLink),
+        ScheduleToolRefusal::NoCentralLink
+    );
+    assert_eq!(
+        schedule_proof_refusal(WakeToolRefusal::TransportUnavailable),
+        ScheduleToolRefusal::TransportUnavailable
+    );
+}

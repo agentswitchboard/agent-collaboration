@@ -126,6 +126,7 @@ fn every_link_refusal() -> Vec<LinkRefusal> {
     .map(|state| LinkRefusal::RouterNotReady { state });
     [
         LinkRefusal::CentralUnavailable,
+        LinkRefusal::SessionNotAdmitted,
         LinkRefusal::OutboxUnavailable,
         LinkRefusal::RequestIdConflict,
         LinkRefusal::InvalidArguments,
@@ -201,7 +202,7 @@ fn every_router_refusal_and_lost_answer_names_its_state_and_a_next_step() {
     let refusals = every_link_refusal();
     assert_eq!(
         distinct_values(&refusals),
-        36,
+        37,
         "one sample per Router refusal"
     );
     let unanswered = [
@@ -530,4 +531,30 @@ fn every_removed_input_refusal_is_the_same_output_the_command_line_prints() {
         // Assert
         assert_eq!(tool, LinkToolOutput::removed_input(field), "{field:?}");
     }
+}
+
+#[test]
+fn an_unadmitted_session_is_told_to_admit_itself_not_that_central_is_unavailable() {
+    // Arrange
+    let code = LinkRefusal::SessionNotAdmitted;
+
+    // Act
+    let wording = refusal_wording(&code);
+    let output = link_tool_output(LinkToolResult::Refused { code });
+
+    // Assert
+    assert_eq!(
+        wording.state,
+        "Session not admitted: this session is not registered with Central on this Mac"
+    );
+    assert_eq!(
+        wording.next_step,
+        "Run `codex-router session admit --workspace <workspace> --session <session-id>` to admit this session, then try again."
+    );
+    assert!(
+        !output.text.contains("Central unavailable"),
+        "{}",
+        output.text
+    );
+    assert!(!output.result.succeeded());
 }

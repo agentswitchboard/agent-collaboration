@@ -127,6 +127,82 @@ fn request_mutability_supports_immediate_busy_classification() {
 }
 
 #[test]
+fn session_admission_is_read_only_and_its_wire_is_exact() -> Result<(), Box<dyn std::error::Error>>
+{
+    let request = OperatorRequest::AdmitSession {
+        session_id: "chat-1".to_owned(),
+        workspace_id: "019f0000-0000-7000-8000-000000000701".to_owned(),
+        harness: Some("claude".to_owned()),
+    };
+    check(
+        !request.is_mutating(),
+        "admission must not contend with lifecycle mutations",
+    )?;
+    check_equal(
+        String::from_utf8(encode_operator_request(&request)?)?,
+        "{\"protocol_version\":1,\"request\":{\"admit_session\":{\"session_id\":\"chat-1\",\"workspace_id\":\"019f0000-0000-7000-8000-000000000701\",\"harness\":\"claude\"}}}\n".to_owned(),
+        "admission request wire must stay exact",
+    )?;
+    check_equal(
+        decode_operator_request(
+            b"{\"protocol_version\":1,\"request\":{\"admit_session\":{\"session_id\":\"chat-1\",\"workspace_id\":\"w\"}}}\n",
+        )?,
+        OperatorRequest::AdmitSession {
+            session_id: "chat-1".to_owned(),
+            workspace_id: "w".to_owned(),
+            harness: None,
+        },
+        "an omitted harness decodes as absent",
+    )?;
+
+    let plain = OperatorFrame::terminal(HostTerminalResponse::new(
+        OperatorRequest::Status,
+        TerminalClassification::Ready,
+        ready_snapshot(),
+        "ready".to_owned(),
+    ));
+    let plain_bytes = encode_operator_frame(&plain)?;
+    check(
+        !String::from_utf8(plain_bytes.clone())?.contains("admitted_session"),
+        "a terminal without an admission must not carry the field",
+    )?;
+    check_equal(
+        decode_operator_frame(&plain_bytes)?,
+        plain,
+        "plain terminal round trips",
+    )?;
+
+    let admitted = codex_router_host::AdmittedSessionSummary {
+        session_id: "chat-1".to_owned(),
+        central_session_id: "019f0000-0000-7000-8000-000000000999".to_owned(),
+        workspace_id: "019f0000-0000-7000-8000-000000000701".to_owned(),
+        harness: "claude".to_owned(),
+        endpoint_id: "claude-local".to_owned(),
+        token_file_path: PathBuf::from("/router/mcp-tokens/chat-1"),
+        already_admitted: true,
+    };
+    let answered = OperatorFrame::terminal(
+        HostTerminalResponse::new(
+            request,
+            TerminalClassification::Succeeded,
+            ready_snapshot(),
+            "session chat-1 was already admitted".to_owned(),
+        )
+        .with_admitted_session(admitted.clone()),
+    );
+    let OperatorFrame::Terminal(decoded) =
+        decode_operator_frame(&encode_operator_frame(&answered)?)?
+    else {
+        return Err(std::io::Error::other("expected a terminal frame").into());
+    };
+    check_equal(
+        decoded.admitted_session().cloned(),
+        Some(admitted),
+        "the admitted session round trips on the terminal frame",
+    )
+}
+
+#[test]
 fn runtime_startup_deadlines_compose_to_thirty_seconds() {
     assert_eq!(
         HostDeadlines::production().startup_total(),

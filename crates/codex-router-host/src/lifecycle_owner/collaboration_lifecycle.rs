@@ -219,6 +219,14 @@ impl CollaborationLifecycle {
             .map(CollaborationRuntime::mcp_listen_address)
     }
 
+    pub(super) fn interactive_session_admission(
+        &self,
+    ) -> Option<Arc<switchboard_session_registration::InteractiveSessionAdmissionService>> {
+        self.runtime
+            .as_ref()
+            .and_then(CollaborationRuntime::interactive_session_admission)
+    }
+
     pub(super) fn message_system_status(&self) -> Option<crate::MessageSystemObservation> {
         self.runtime
             .as_ref()

@@ -357,7 +357,7 @@ async fn unregistered_session_proof_stand_in_refuses_wake_calls_without_forging_
         .unwrap();
     assert_eq!(
         outcome,
-        WakeToolResult::Refused(WakeToolRefusal::NoCentralLink)
+        WakeToolResult::Refused(WakeToolRefusal::SessionNotAdmitted)
     );
     stack.assert_no_wakes().await;
     stack.close().await;

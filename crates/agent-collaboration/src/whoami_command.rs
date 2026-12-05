@@ -5,7 +5,7 @@ use crate::current_session_identity::{
 };
 use crate::endpoint_commands::{report_failure, resolve_directory, result_envelope};
 use clap::Parser;
-use collaboration_client::{ClientError, CollaborationClient, protocol::SessionRef};
+use collaboration_client::{ClientError, protocol::SessionRef};
 use serde_json::json;
 use std::{
     ffi::OsString,
@@ -103,10 +103,9 @@ async fn resolve_current_session(
     directory: &std::path::Path,
     caller: &CallerSessionIdentity,
 ) -> Result<ResolvedCurrentSession, ResolveFailure> {
-    let client =
-        CollaborationClient::connect(directory, "agent-collaboration", env!("CARGO_PKG_VERSION"))
-            .await
-            .map_err(ResolveFailure::Client)?;
+    let client = crate::caller_token::connect_as_caller(directory)
+        .await
+        .map_err(ResolveFailure::Client)?;
     let service_id = client.identity().service_id.clone();
     let machine_label = client.machine_label().as_str().to_owned();
     let inventory = client

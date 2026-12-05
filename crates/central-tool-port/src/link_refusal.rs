@@ -16,6 +16,8 @@ use crate::removed_field::RemovedField;
 pub enum LinkRefusal {
     /// Central could not be reached and nothing was sent.
     CentralUnavailable,
+    /// The calling session is not registered with Central on this Mac, so nothing was sent.
+    SessionNotAdmitted,
     /// The outbox could not store the write, so nothing was kept.
     OutboxUnavailable,
     /// The request ID names a different stored write.
@@ -55,3 +57,7 @@ pub enum InvalidRequestReason {
     UnstampedMessageRequired,
     InvalidSendTime,
 }
+
+#[cfg(test)]
+#[path = "link_refusal_test.rs"]
+mod tests;

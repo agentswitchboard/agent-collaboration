@@ -47,6 +47,7 @@ fn message_contract_keeps_exact_pair_and_distinct_outcomes() {
     .map(MessageToolRefusal::Front);
     let custody = [
         MessageSubmitRefusal::CentralUnavailable,
+        MessageSubmitRefusal::SessionNotAdmitted,
         MessageSubmitRefusal::OutboxUnavailable,
         MessageSubmitRefusal::RequestIdConflict,
         MessageSubmitRefusal::UnstampedMessageRequired,
@@ -265,4 +266,26 @@ fn inbox_exact_arguments_validate_id_exclusivity_and_both_link_identities() {
             Err(MessageToolRefusal::InvalidArguments)
         );
     }
+}
+
+#[test]
+fn an_unadmitted_sender_is_told_to_admit_the_session_not_that_central_is_unavailable() {
+    // Arrange
+    let refused = MessageToolResult::<MessageSendOutcome>::Refused(MessageToolRefusal::Submission(
+        MessageSubmitRefusal::SessionNotAdmitted,
+    ));
+
+    // Act
+    let encoded = serde_json::to_value(&refused).unwrap();
+    let text = message_send_text(&refused);
+
+    // Assert
+    assert_eq!(
+        encoded,
+        json!({"kind":"refused","value":{"kind":"submission","reason":"sessionNotAdmitted"}})
+    );
+    assert_eq!(
+        text,
+        "Session not admitted: this session is not registered with Central on this Mac. Run `codex-router session admit --workspace <workspace> --session <session-id>` to admit this session, then try again."
+    );
 }

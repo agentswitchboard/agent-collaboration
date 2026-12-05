@@ -31,7 +31,7 @@ pub use session_mcp_token_custody::{
 };
 pub use session_mcp_tokens::{
     BoundSessionMcpToken, PendingMcpTokenGuard, PendingMcpTokenHandle, PendingSessionMcpToken,
-    SessionMcpTokenLease, SessionMcpTokenRegistry,
+    PersistentTokenError, PersistentTokenIssue, SessionMcpTokenLease, SessionMcpTokenRegistry,
 };
 #[cfg(test)]
 mod native_control_failure_tests;

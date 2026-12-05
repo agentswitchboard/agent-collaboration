@@ -37,6 +37,7 @@ switchboard-workspace-ports.workspace = true
 claude-code-peer-messaging = { path = "../claude-code-peer-messaging", version = "0.1.37" }
 serde.workspace = true
 serde_json.workspace = true
+interactive-session-token-file.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

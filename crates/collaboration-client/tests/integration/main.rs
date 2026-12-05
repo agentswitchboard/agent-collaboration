@@ -22,5 +22,6 @@ mod native_endpoint_resolution;
 mod native_transport_connection;
 mod permission_diagnostic;
 mod service_directory_resolution;
+mod session_bearer_header;
 mod session_history_special_files;
 mod stored_repository_scope;

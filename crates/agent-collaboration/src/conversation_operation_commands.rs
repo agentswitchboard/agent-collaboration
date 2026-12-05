@@ -100,13 +100,7 @@ pub(crate) fn run_conversation_operation_command(command: ConversationOperationC
         Err(_) => return 3,
     };
     runtime.block_on(async move {
-        let mut client = match CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await
-        {
+        let mut client = match crate::caller_token::connect_as_caller(&directory).await {
             Ok(client) => client,
             Err(error) => {
                 return crate::provider_conversation_commands::report_client_failure(

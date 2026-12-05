@@ -30,6 +30,8 @@ pub(super) enum CliCommand {
     Live(LiveCommand),
     Host(HostCommand),
     Doctor(crate::doctor_command::DoctorCommand),
+    /// `codex-router session admit`: admit a directly opened interactive chat.
+    Session(crate::session_command::SessionCommand),
     #[cfg(unix)]
     Central(super::central_command::CentralCommand),
     #[cfg(unix)]
@@ -126,6 +128,9 @@ impl CliCommand {
                     _ => Err(EnrollCommandError::StatusArguments.into()),
                 }
             }
+            "session" => Ok(Self::Session(
+                crate::session_command::SessionCommand::parse(parser.remaining_arguments())?,
+            )),
             "host" => Ok(Self::Host(
                 HostCommand::parse(parser.remaining_arguments())
                     .map_err(|message| CliError::HostParse { message })?,

@@ -233,12 +233,9 @@ async fn registered_wake_proof_distinguishes_pending_owner_scope_and_startup_cus
         "live registrar slot is still initializing",
     );
     drop(owner);
-    assert!(
-        deferred
-            .proof_for(&fixture.address)
-            .await
-            .unwrap()
-            .is_none()
+    assert_deferred(
+        deferred.proof_for(&fixture.address).await,
+        "a retired registrar keeps the Wake retryable, never unadmitted",
     );
     let reads_before_scope = fixture.keychain.reads();
     assert_deferred(

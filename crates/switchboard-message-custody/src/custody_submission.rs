@@ -21,7 +21,10 @@ use workspace_model::{
     },
 };
 
-use crate::outbox_wire::{fits_one_member, request_for_write};
+use crate::{
+    outbox_wire::{fits_one_member, request_for_write},
+    session_proof::RequestSessionProofRefusal,
+};
 
 /// A tool supplies an unstamped send, a workspace operation or an immediate mail operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,6 +61,8 @@ pub enum Submission {
 #[derive(Debug)]
 pub enum SubmitRefusal {
     CentralUnavailable,
+    /// The calling session is not registered with Central on this Mac, so it has no proof to send.
+    SessionNotAdmitted,
     OutboxUnavailable,
     RequestIdConflict,
     UnstampedMessageRequired,
@@ -106,6 +111,15 @@ impl QueuedWriteSubmission {
             ),
             Self::ExistingOrRefused(reply) => (reply, None),
         }
+    }
+}
+
+/// A caller with no Central registration on this Mac is told so; only a proof owner that
+/// cannot answer right now means Central cannot be reached for this call.
+pub(crate) fn proof_refusal(refusal: RequestSessionProofRefusal) -> SubmitRefusal {
+    match refusal {
+        RequestSessionProofRefusal::NotRegistered => SubmitRefusal::SessionNotAdmitted,
+        RequestSessionProofRefusal::TemporarilyUnavailable => SubmitRefusal::CentralUnavailable,
     }
 }
 

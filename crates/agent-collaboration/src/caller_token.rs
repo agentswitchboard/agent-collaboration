@@ -1,0 +1,113 @@
+//! Presents the calling session's Hop 1 bearer token on its collaboration API calls.
+//!
+//! `codex-router session admit` writes an admitted interactive session's token under
+//! `<router_root>/mcp-tokens/`. A command run inside that session finds its own file from
+//! the session identity its harness exports (or `SWITCHBOARD_SESSION_ID`) and sends the
+//! token as `Authorization: Bearer`, so an already-open chat authenticates without any
+//! setup. A session that was never admitted has no file and calls unproven, as before. A
+//! file, directory or Router root that exists but cannot be trusted fails the command loudly
+//! instead of calling unproven.
+use crate::current_session_identity::resolve_caller_session_identity;
+use collaboration_client::{
+    ClientError, CollaborationAccess, CollaborationClient, ConversationClient,
+    ConversationClientError,
+    interactive_session_token::{TokenFileError, Zeroizing, token_files_for_service_directory},
+    protocol::EndpointRef,
+};
+use std::{ffi::OsString, io, path::Path};
+
+/// The client name every caller-bearing command connects under.
+const CLIENT_NAME: &str = "agent-collaboration";
+/// The discovery stage a refused token file reports through `ClientError::Discovery`.
+const CALLER_TOKEN_STAGE: &str = "caller-session-token";
+
+/// The caller session's token file exists but cannot be used. The token is never included.
+#[derive(Debug, thiserror::Error)]
+#[error("{refusal}. {}", refusal.next_step())]
+pub(crate) struct CallerTokenError {
+    refusal: TokenFileError,
+}
+
+/// The calling session's bearer token, when its harness names an admitted session.
+///
+/// `Ok(None)` when no single caller session resolves, the service directory is not the
+/// standard `<router_root>/agent-communication`, or no token file exists.
+pub(crate) fn caller_bearer_token(
+    service_directory: &Path,
+    read_variable: impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<Zeroizing<String>>, CallerTokenError> {
+    let Ok(caller) = resolve_caller_session_identity(read_variable) else {
+        return Ok(None);
+    };
+    let Some(files) = token_files_for_service_directory(service_directory) else {
+        return Ok(None);
+    };
+    files
+        .read(&caller.session_id)
+        .map_err(|refusal| CallerTokenError { refusal })
+}
+
+/// Connects to the collaboration API in `directory` as the calling session.
+///
+/// A refused token file is written to standard error with its path, because several
+/// commands fold every connect failure into one typed refusal, then answered as a
+/// `ClientError::Discovery` so each command's own failure report still runs.
+pub(crate) async fn connect_as_caller(
+    directory: &Path,
+) -> Result<CollaborationClient, ClientError> {
+    connect_with_caller_token(directory, read_process_variable).await
+}
+
+/// Carrier access to the collaboration API in `directory`, presenting the calling
+/// session's token on its API calls. Failures report as in [`connect_as_caller`].
+pub(crate) fn caller_access(directory: &Path) -> Result<CollaborationAccess, ClientError> {
+    Ok(
+        match caller_token_or_report(directory, read_process_variable)? {
+            Some(token) => CollaborationAccess::api_with_bearer_token(directory, token),
+            None => CollaborationAccess::api(directory),
+        },
+    )
+}
+
+/// Connects a conversation client to `endpoint` through [`caller_access`].
+pub(crate) async fn connect_conversation_as_caller(
+    directory: &Path,
+    endpoint: &EndpointRef,
+) -> Result<ConversationClient, ConversationClientError> {
+    ConversationClient::connect(&caller_access(directory)?, endpoint).await
+}
+
+async fn connect_with_caller_token(
+    directory: &Path,
+    read_variable: impl Fn(&str) -> Option<OsString>,
+) -> Result<CollaborationClient, ClientError> {
+    let token = caller_token_or_report(directory, read_variable)?;
+    let client =
+        CollaborationClient::connect(directory, CLIENT_NAME, env!("CARGO_PKG_VERSION")).await?;
+    Ok(match token {
+        Some(token) => client.with_bearer_token(token),
+        None => client,
+    })
+}
+
+fn caller_token_or_report(
+    directory: &Path,
+    read_variable: impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<Zeroizing<String>>, ClientError> {
+    caller_bearer_token(directory, read_variable).map_err(|error| {
+        let message = error.to_string();
+        eprintln!("agent-collaboration: {message}");
+        ClientError::Discovery {
+            stage: CALLER_TOKEN_STAGE,
+            source: io::Error::new(io::ErrorKind::InvalidData, message),
+        }
+    })
+}
+
+fn read_process_variable(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+}
+
+#[cfg(test)]
+#[path = "caller_token_test.rs"]
+mod tests;

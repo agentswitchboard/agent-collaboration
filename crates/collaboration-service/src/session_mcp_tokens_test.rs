@@ -129,14 +129,20 @@ fn pending_guard_revokes_on_drop_without_bind_and_startup_sweep_cleans_stale_fil
     let dir = tempfile::tempdir().expect("tempdir");
     let token_dir = dir.path().join("mcp-tokens");
     fs::create_dir_all(&token_dir).expect("mkdir");
-    let stale = token_dir.join("stale.token");
+    let stale = token_dir.join("mcp-00112233445566778899aabbccddeeff.token");
     fs::write(&stale, "old-secret").expect("write stale");
+    let persistent = token_dir.join(interactive_session_token_file::token_file_name("chat-1"));
+    fs::write(&persistent, "admitted-session-token").expect("write persistent");
 
     let registry =
         Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir.clone()).expect("boot"));
     assert!(
         !stale.exists(),
         "startup sweep must remove stale token files"
+    );
+    assert!(
+        persistent.exists(),
+        "startup sweep must never remove an admitted session's persistent token file"
     );
 
     let pending = registry
@@ -334,4 +340,27 @@ fn settle_for_activation_binds_only_when_live_session_is_retained() {
         McpTokenAuthOutcome::Rejected
     );
     assert!(!file_live.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_stdio_token_directory_is_refused_and_its_target_left_unchanged() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().expect("tempdir");
+    let elsewhere = tempfile::tempdir().expect("elsewhere");
+    fs::set_permissions(elsewhere.path(), fs::Permissions::from_mode(0o755)).expect("mode");
+    let token_dir = root.path().join("mcp-tokens");
+    std::os::unix::fs::symlink(elsewhere.path(), &token_dir).expect("symlink");
+
+    let refused = SessionMcpTokenRegistry::with_stdio_token_dir(token_dir);
+
+    assert!(refused.is_err());
+    assert_eq!(
+        fs::metadata(elsewhere.path())
+            .expect("target")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
 }

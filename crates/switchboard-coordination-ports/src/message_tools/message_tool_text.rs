@@ -9,6 +9,11 @@ use super::{
 use workspace_model::central_mail::{MessageBody, TimingRequirement};
 
 pub const ADDRESS_FORMAT: &str = "Use machineId and sessionId.";
+/// What a session without a Central registration on this Mac is told, before its next step.
+pub const SESSION_NOT_ADMITTED_STATE: &str =
+    "Session not admitted: this session is not registered with Central on this Mac";
+/// The one command that registers an interactive session with Central.
+pub const SESSION_NOT_ADMITTED_NEXT_STEP: &str = "Run `codex-router session admit --workspace <workspace> --session <session-id>` to admit this session, then try again.";
 pub const MESSAGE_CLI_HELP: &str = "  message send --to PAIR_JSON --body TEXT [--request-id UUID] [--json]\n  message status --request-id UUID [--json]\n  message inbox [--limit N | --message-id UUID | --link ROUTER_LINK] [--json]\n";
 pub const MESSAGE_SEND_DESCRIPTION: &str = "Sends one direct message to an exact machineId and sessionId. Report your own harness session ID as callerSessionId. An outbox receipt confirms this Mac kept the write for a scheduled send.";
 pub const MESSAGE_STATUS_DESCRIPTION: &str = "Checks your original write by requestId. Report your own harness session ID as callerSessionId. A write accepted by central also shows the current delivery observation.";
@@ -149,7 +154,7 @@ impl std::fmt::Display for MessageToolRefusal {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID (or one of CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID) and verify with `agent-collaboration whoami`."
                 }
                 MessageCallerRefusal::UnknownSession => {
-                    "No session on this Mac matches the reported id. Check SWITCHBOARD_SESSION_ID or CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID with `agent-collaboration whoami`."
+                    "No session on this Mac matches the reported id. Check SWITCHBOARD_SESSION_ID or CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID with `agent-collaboration whoami`. A directly opened chat must first be admitted with `codex-router session admit --workspace <workspace-id> --session <session-id>`."
                 }
                 MessageCallerRefusal::AmbiguousSession => {
                     "Two sessions on this Mac match the reported id. Set SWITCHBOARD_SESSION_ID to a unique session id on this Mac and verify with `agent-collaboration whoami`."
@@ -177,6 +182,12 @@ impl std::fmt::Display for MessageToolRefusal {
             },
             Self::Submission(reason) => match reason {
                 MessageSubmitRefusal::CentralUnavailable => "Central is unavailable.",
+                MessageSubmitRefusal::SessionNotAdmitted => {
+                    return write!(
+                        formatter,
+                        "{SESSION_NOT_ADMITTED_STATE}. {SESSION_NOT_ADMITTED_NEXT_STEP}"
+                    );
+                }
                 MessageSubmitRefusal::OutboxUnavailable => {
                     "This Mac could not admit the write to its outbox."
                 }

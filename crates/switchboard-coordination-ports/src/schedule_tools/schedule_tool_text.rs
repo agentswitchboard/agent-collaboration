@@ -10,6 +10,7 @@
 use super::{
     LostAnswer, MessageCallerRefusal, MessageFrontRefusal, ScheduleToolRefusal, ScheduleToolResult,
 };
+use crate::message_tools::{SESSION_NOT_ADMITTED_NEXT_STEP, SESSION_NOT_ADMITTED_STATE};
 use serde::Serialize;
 use workspace_model::Timestamp;
 use workspace_model::s4b_schedule_wire::{
@@ -388,7 +389,7 @@ impl std::fmt::Display for ScheduleToolRefusal {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID and verify with `agent-collaboration whoami`."
                 }
                 MessageCallerRefusal::UnknownSession => {
-                    "No session on this Mac matches the reported id."
+                    "No session on this Mac matches the reported id. A directly opened chat must first be admitted with `codex-router session admit --workspace <workspace-id> --session <session-id>`."
                 }
                 MessageCallerRefusal::AmbiguousSession => {
                     "Two sessions on this Mac match the reported id. Set SWITCHBOARD_SESSION_ID to a unique session id."
@@ -417,6 +418,12 @@ impl std::fmt::Display for ScheduleToolRefusal {
                 }
             },
             Self::NoCentralLink => "This Router has no link to Central.",
+            Self::SessionNotAdmitted => {
+                return write!(
+                    formatter,
+                    "{SESSION_NOT_ADMITTED_STATE}. {SESSION_NOT_ADMITTED_NEXT_STEP}"
+                );
+            }
             Self::OperationIdUnavailable => "This Mac could not create an operation id.",
             Self::UnexpectedReply => "Central returned a reply for a different schedule request.",
             // A write's lost answer, which names its operation id, returned above.

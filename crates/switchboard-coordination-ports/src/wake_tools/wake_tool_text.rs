@@ -11,6 +11,7 @@
 use super::{
     LostAnswer, MessageCallerRefusal, MessageFrontRefusal, WakeToolRefusal, WakeToolResult,
 };
+use crate::message_tools::{SESSION_NOT_ADMITTED_NEXT_STEP, SESSION_NOT_ADMITTED_STATE};
 use workspace_model::automation_timing::FinishReason;
 use workspace_model::s4a_wake_wire::{
     CancelDeliveryOutcome, DeliveryEvidence, FirstFireAnswer, WakeAnswer, WakeDeliveryState,
@@ -482,7 +483,7 @@ impl std::fmt::Display for WakeToolRefusal {
                     "Report your current session id: set SWITCHBOARD_SESSION_ID and verify with `agent-collaboration whoami`."
                 }
                 MessageCallerRefusal::UnknownSession => {
-                    "No session on this Mac matches the reported id."
+                    "No session on this Mac matches the reported id. A directly opened chat must first be admitted with `codex-router session admit --workspace <workspace-id> --session <session-id>`."
                 }
                 MessageCallerRefusal::AmbiguousSession => {
                     "Two sessions on this Mac match the reported id. Set SWITCHBOARD_SESSION_ID to a unique session id."
@@ -511,6 +512,12 @@ impl std::fmt::Display for WakeToolRefusal {
                 }
             },
             Self::NoCentralLink => "This Router has no link to Central.",
+            Self::SessionNotAdmitted => {
+                return write!(
+                    formatter,
+                    "{SESSION_NOT_ADMITTED_STATE}. {SESSION_NOT_ADMITTED_NEXT_STEP}"
+                );
+            }
             Self::OperationIdUnavailable => "This Mac could not create an operation id.",
             Self::WaitCapacityReached => {
                 "This Router already holds 16 first-fire waits. Try again when one ends."

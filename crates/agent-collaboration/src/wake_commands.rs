@@ -42,12 +42,7 @@ pub fn run_wake_command(arguments: Vec<OsString>) -> i32 {
         return report_refusal(WakeToolRefusal::TransportUnavailable, args.json, 3);
     };
     let result = runtime.block_on(async {
-        let client = CollaborationClient::connect(
-            &directory,
-            "agent-collaboration",
-            env!("CARGO_PKG_VERSION"),
-        )
-        .await?;
+        let client = crate::caller_token::connect_as_caller(&directory).await?;
         call.execute(&client).await
     });
     match result {
@@ -67,7 +62,8 @@ fn caller() -> Result<SessionId, WakeToolRefusal> {
             WakeToolRefusal::Caller(MessageCallerRefusal::CallerRequired)
         }
         CurrentSessionIdentityError::Ambiguous { .. }
-        | CurrentSessionIdentityError::NotUnicode { .. } => WakeToolRefusal::InvalidCaller,
+        | CurrentSessionIdentityError::NotUnicode { .. }
+        | CurrentSessionIdentityError::OverrideWithoutEndpoint => WakeToolRefusal::InvalidCaller,
     })?;
     identity
         .session_id

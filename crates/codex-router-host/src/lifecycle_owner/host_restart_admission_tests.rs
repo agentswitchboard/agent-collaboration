@@ -169,6 +169,7 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
     let mut active_update = None;
     let mut active_host_replacement = None;
     let mut active_status = None;
+    let mut connection_tasks = tokio::task::JoinSet::new();
     let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
     let (_ack, reexecuting_ack) = tokio::sync::oneshot::channel();
     handle_operator_work(
@@ -200,6 +201,8 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
             router_executable_observer: std::sync::Arc::new(tokio::sync::Mutex::new(
                 crate::RouterExecutableObserver::capture(Ok(executable), "test".to_owned()),
             )),
+            interactive_admission: None,
+            connection_tasks: &mut connection_tasks,
         },
     )
     .await;

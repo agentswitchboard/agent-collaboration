@@ -5,6 +5,12 @@
 mod fixture;
 #[path = "joined_remote_create_stack/hardening_cases.rs"]
 mod hardening_cases;
+#[path = "joined_remote_create_stack/interactive_admission_cases.rs"]
+mod interactive_admission_cases;
+#[path = "joined_remote_create_stack/interactive_admission_cli_case.rs"]
+mod interactive_admission_cli_case;
+#[path = "joined_remote_create_stack/interactive_admission_guard_cases.rs"]
+mod interactive_admission_guard_cases;
 
 use std::time::Duration;
 

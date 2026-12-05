@@ -9,7 +9,10 @@ use central_tool_port::{
 };
 use item_wording::{inbox_text, item_view_text, marked_text, page_text};
 use outgoing_wording::{own_pending_posts_text, request_status_text};
-use switchboard_coordination_ports::notice_tools::notice_cadence_words;
+use switchboard_coordination_ports::{
+    message_tools::{SESSION_NOT_ADMITTED_NEXT_STEP, SESSION_NOT_ADMITTED_STATE},
+    notice_tools::notice_cadence_words,
+};
 use switchboard_workspace_ports::link_tool_result::{LinkToolOutput, LinkToolResult};
 use switchboard_workspace_ports::outgoing_write_tools::OwnPendingPosts;
 use workspace_refusal_wording::{mail_refusal, workspace_refusal};
@@ -221,6 +224,9 @@ pub fn refusal_wording(code: &LinkRefusal) -> Wording {
             "Central unavailable: nothing was sent",
             "Try again, or check the link.",
         ),
+        LinkRefusal::SessionNotAdmitted => {
+            Wording::new(SESSION_NOT_ADMITTED_STATE, SESSION_NOT_ADMITTED_NEXT_STEP)
+        }
         LinkRefusal::OutboxUnavailable => Wording::new(
             "Outbox unavailable: nothing was kept or sent",
             "Try again shortly; if it persists, check the Router.",
@@ -281,7 +287,7 @@ fn caller(reason: MessageCallerRefusal) -> Wording {
         ),
         MessageCallerRefusal::UnknownSession => Wording::new(
             "Unknown caller: this Mac has no session with that ID",
-            "Check SWITCHBOARD_SESSION_ID or CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID with `agent-collaboration whoami` and report a live or stored session ID on this Mac.",
+            "Check SWITCHBOARD_SESSION_ID or CODEX_THREAD_ID, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, ANTIGRAVITY_CONVERSATION_ID with `agent-collaboration whoami` and report a live or stored session ID on this Mac. A directly opened chat must first be admitted with `codex-router session admit --workspace <workspace-id> --session <session-id>`.",
         ),
         MessageCallerRefusal::AmbiguousSession => Wording::new(
             "Ambiguous caller: more than one session on this Mac has that ID",

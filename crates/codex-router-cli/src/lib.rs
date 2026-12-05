@@ -41,6 +41,7 @@ pub mod profile;
 pub mod quota;
 mod quota_reset;
 mod secret_store_factory;
+mod session_command;
 mod telemetry;
 pub mod token;
 
@@ -144,7 +145,8 @@ pub async fn run_async() -> i32 {
     }
     let uses_async_dispatch = matches!(&parsed_command, Ok(CliCommand::Quota(_)))
         || matches!(&parsed_command, Ok(CliCommand::Host(_)))
-        || matches!(&parsed_command, Ok(CliCommand::Doctor(_)));
+        || matches!(&parsed_command, Ok(CliCommand::Doctor(_)))
+        || matches!(&parsed_command, Ok(CliCommand::Session(_)));
     #[cfg(unix)]
     let uses_async_dispatch = uses_async_dispatch
         || matches!(
@@ -312,6 +314,14 @@ where
         CliCommand::Doctor(command) => {
             let router_root = router_root_or_default(command.router_root)?;
             doctor_command::run_doctor_command(&router_root, command.json, context, stdout).await?;
+            stderr.flush().map_err(CliError::Stderr)
+        }
+        CliCommand::Session(session_command::SessionCommand::Admit(arguments)) => {
+            session_command::run_session_admit(arguments, context, stdout).await?;
+            stderr.flush().map_err(CliError::Stderr)
+        }
+        CliCommand::Session(session_command::SessionCommand::Help) => {
+            write!(stdout, "{}", session_command::SESSION_ADMIT_HELP).map_err(CliError::Stdout)?;
             stderr.flush().map_err(CliError::Stderr)
         }
         _ => run_with_io(args, context, stdout, stderr),
@@ -549,7 +559,9 @@ where
         CliCommand::Account(command) => account::run_account_command(stdout, command)?,
         CliCommand::Quota(_) => return Err(QuotaCommandError::AsyncDispatchRequired.into()),
         CliCommand::Live(command) => live::run_live_command(stdout, command)?,
-        CliCommand::Host(_) => return Err(CliError::HostRequiresAsyncDispatch),
+        CliCommand::Host(_) | CliCommand::Session(_) => {
+            return Err(CliError::HostRequiresAsyncDispatch);
+        }
         CliCommand::Doctor(_) => return Err(CliError::DoctorRequiresAsyncDispatch),
         #[cfg(unix)]
         CliCommand::Central(central_command::CentralCommand::Help(text)) => {
