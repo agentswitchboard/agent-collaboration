@@ -136,6 +136,8 @@ struct SupervisorInner {
     settings_catalogs:
         Arc<Mutex<HashMap<SessionRef, provider_session_machines::ProviderSettingsCatalog>>>,
     started_at_ms: i64,
+    #[cfg(any(test, feature = "test-support"))]
+    allow_unregistered_create_for_test: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     owner_hub: Arc<switchboard_session_events::ProviderSessionEventHub>,
     #[cfg(test)]

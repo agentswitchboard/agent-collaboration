@@ -58,19 +58,21 @@ impl ComposedHost {
             &mut binding.launch.environment,
         )
         .expect("declare test-owned global Claude executable");
-        let runtime = Box::pin(CollaborationRuntime::start_with_external_providers(
-            CollaborationRuntimeInputs {
-                directory: root.path().to_owned(),
-                codex_home: root.path().to_owned(),
-                backend_socket: root.path().join("backend.sock"),
-                mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-                native_schema: None,
-                peer_registry_directory: None,
-                remote_control_server_name: None,
-                owner_human_id: None,
-            },
-            vec![ExternalProviderStartup::Launch(binding)],
-        ))
+        let runtime = Box::pin(
+            CollaborationRuntime::start_isolated_fixture_without_central_auth(
+                CollaborationRuntimeInputs {
+                    directory: root.path().to_owned(),
+                    codex_home: root.path().to_owned(),
+                    backend_socket: root.path().join("backend.sock"),
+                    mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                    native_schema: None,
+                    peer_registry_directory: None,
+                    remote_control_server_name: None,
+                    owner_human_id: None,
+                },
+                vec![ExternalProviderStartup::Launch(binding)],
+            ),
+        )
         .await
         .expect("collaboration runtime");
         let client = CollaborationClient::connect(root.path(), "send-behaviour", "1")

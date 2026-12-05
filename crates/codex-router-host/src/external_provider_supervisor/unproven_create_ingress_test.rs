@@ -259,6 +259,41 @@ async fn assert_unproven_create_refused_on_both_listeners(install_disconnected_r
         );
     }
 
+    // Direct `ProviderConversationBackend::create` without Central admission MUST also fail closed.
+    let direct_err = collaboration_contracts::ProviderConversationBackend::create(
+        supervisor.as_ref(),
+        collaboration_protocol::ConversationCreateRequest {
+            operation_id: "019c0000-0000-7000-8000-00000000d105"
+                .to_owned()
+                .try_into()
+                .expect("op"),
+            endpoint: binding.endpoint.clone(),
+            generation: None,
+            working_directory: host_root
+                .path()
+                .display()
+                .to_string()
+                .try_into()
+                .expect("cwd"),
+            created_by: collaboration_protocol::ProviderIdentity::Session(fake_session.clone()),
+            approver: collaboration_protocol::ProviderIdentity::Session(fake_session),
+            requested_policy: collaboration_protocol::ProviderRequestedPolicy {
+                access: collaboration_protocol::RouterAccess::WorkspaceWrite,
+            },
+            settings: None,
+            work_roots: Vec::new(),
+            target_machine_id: None,
+        },
+    )
+    .await
+    .expect_err("direct unproven backend.create must fail closed");
+    let expected_kind = if install_disconnected_registrar {
+        collaboration_protocol::ConversationOperationFailureKind::Unavailable
+    } else {
+        collaboration_protocol::ConversationOperationFailureKind::AuthenticationRequired
+    };
+    assert_eq!(direct_err.kind, expected_kind);
+
     assert!(
         !capture_path.exists(),
         "unproven create ingress must NEVER spawn an ACP session (registrar={install_disconnected_registrar})"

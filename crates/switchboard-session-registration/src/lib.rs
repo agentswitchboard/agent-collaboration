@@ -54,8 +54,9 @@ use local_approval_records::LocalApprovalRecordCache;
 pub use registration_state::RegistrationFailure;
 use registration_state::{RegistrationAttempt, StartupReadCustody};
 pub use remote_create_registration::{
-    LookupRemoteCreateRuntime, RemoteCreateRefusal, RunAdmittedRemoteCreate,
-    remote_create_execution_failed, remote_create_executor, remote_create_full_access_forbidden,
+    LookupRemoteCreateRuntime, RemoteCreateRefusal, RemoteCreateRuntimeTarget,
+    RunAdmittedRemoteCreate, remote_create_execution_failed, remote_create_executor,
+    remote_create_full_access_forbidden,
 };
 pub use wake_session_proof::WakeSessionProof;
 

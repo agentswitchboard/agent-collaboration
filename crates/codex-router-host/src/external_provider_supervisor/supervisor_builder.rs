@@ -233,6 +233,13 @@ impl ExternalProviderSupervisor {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn enable_unregistered_create_for_test(&self) {
+        self.inner
+            .allow_unregistered_create_for_test
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn new_with_hub(
         bindings: Vec<ExternalProviderBinding>,
         store: Arc<Mutex<ProviderOperationStore>>,
@@ -241,7 +248,10 @@ impl ExternalProviderSupervisor {
         clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> Result<Self, &'static str> {
         let mcp_tokens = Arc::new(SessionMcpTokenRegistry::new());
-        Self::new_with_mcp_tokens(bindings, store, hub, prepare_scratch, clock, mcp_tokens)
+        let supervisor =
+            Self::new_with_mcp_tokens(bindings, store, hub, prepare_scratch, clock, mcp_tokens)?;
+        supervisor.enable_unregistered_create_for_test();
+        Ok(supervisor)
     }
 
     pub(crate) fn new_with_mcp_tokens(
@@ -273,7 +283,7 @@ impl ExternalProviderSupervisor {
         clock: Arc<dyn router_clock::RuntimeClock>,
         session_token_at_creation: Arc<dyn SessionTokenAtCreation>,
     ) -> Result<Self, &'static str> {
-        Self::build(
+        let supervisor = Self::build(
             bindings,
             store,
             hub,
@@ -281,7 +291,9 @@ impl ExternalProviderSupervisor {
             clock,
             session_token_at_creation,
             None,
-        )
+        )?;
+        supervisor.enable_unregistered_create_for_test();
+        Ok(supervisor)
     }
 
     fn build(
@@ -444,6 +456,8 @@ impl ExternalProviderSupervisor {
                 prepare_scratch,
                 settings_catalogs,
                 started_at_ms,
+                #[cfg(any(test, feature = "test-support"))]
+                allow_unregistered_create_for_test: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(test)]
                 owner_hub,
                 #[cfg(test)]

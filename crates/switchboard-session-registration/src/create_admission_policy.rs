@@ -38,14 +38,21 @@ fn validation_failure(
     }
 }
 
-/// Evaluates whether an unauthenticated `ProviderConversationBackend::create` call
-/// must be refused under Central start admission.
+/// Unconditionally refuses an unauthenticated `ProviderConversationBackend::create` call.
+///
+/// Never permits unregistered managed creation when Central start admission is absent.
 #[must_use]
 pub fn check_unproven_create_refusal(
     operation_id: OperationId,
     registrar: Option<&ProviderSessionRegistration>,
-) -> Option<ConversationOperationFailure> {
-    let central = registrar?;
+) -> ConversationOperationFailure {
+    let Some(central) = registrar else {
+        return validation_failure(
+            ConversationOperationFailureKind::AuthenticationRequired,
+            "managed provider conversation creation requires Hop 1 MCP session authentication",
+            operation_id,
+        );
+    };
     let (kind, message) = match central.registered_link() {
         Err(refusal) if refusal.valid_move() == CentralWorkNextMove::EnrollThisMac => (
             ConversationOperationFailureKind::Unavailable,
@@ -64,7 +71,7 @@ pub fn check_unproven_create_refusal(
             "this start has no Central authorization for the exact caller and request",
         ),
     };
-    Some(validation_failure(kind, message, operation_id))
+    validation_failure(kind, message, operation_id)
 }
 
 /// Validates and admits an authenticated live parent session's managed provider create.
@@ -147,3 +154,7 @@ pub fn refuse_existing_operation_if_central_grant(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "create_admission_policy_test.rs"]
+mod create_admission_policy_tests;

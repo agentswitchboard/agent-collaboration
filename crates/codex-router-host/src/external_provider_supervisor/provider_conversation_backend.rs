@@ -100,15 +100,21 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
         &self,
         request: ConversationCreateRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        if let Some(refused) =
-            switchboard_session_registration::create_admission_policy::check_unproven_create_refusal(
-                request.operation_id.clone(),
-                self.inner.central_start_admission.get(),
-            )
+        #[cfg(any(test, feature = "test-support"))]
+        if self
+            .inner
+            .allow_unregistered_create_for_test
+            .load(std::sync::atomic::Ordering::Acquire)
+            && self.inner.central_start_admission.get().is_none()
         {
-            return Box::pin(async move { Err(refused) });
+            return self.create_provider(request, None);
         }
-        self.create_provider(request, None)
+        let refused =
+            switchboard_session_registration::create_admission_policy::check_unproven_create_refusal(
+                request.operation_id,
+                self.inner.central_start_admission.get(),
+            );
+        Box::pin(async move { Err(refused) })
     }
 
     fn create_from_authenticated_session(

@@ -30,7 +30,9 @@ use serde_json::{Value, json};
 use switchboard_message_system::CentralWorkOutcome;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
 
-use super::fixture::{TwoMacRemoteCreateStack, captured_token_for, post_mcp_http};
+use super::fixture::{
+    MAC_B_OWNER_HUMAN_ID, TwoMacRemoteCreateStack, captured_token_for, post_mcp_http,
+};
 
 fn settings_set_call(target: &SessionRef, actor: Value, mode: &str) -> Value {
     json!({
@@ -223,13 +225,27 @@ async fn remote_created_sessions_enforce_d76_settings_authority_and_reject_missi
         session_id: SessionId::try_from(owner_target.session_id.as_str().to_owned()).unwrap(),
     };
     assert_eq!(owner_session_ref.endpoint, stack.mac_b.endpoint);
+    // F3: Mac B must persist its real configured Owner HumanId on remote Owner creates.
+    let stored_owner_session = stack
+        .mac_b
+        .store
+        .lock()
+        .await
+        .session_record(&owner_session_ref)
+        .await
+        .unwrap()
+        .expect("stored remote Owner session record on Mac B");
+    let expected_owner = ProviderIdentity::try_human(MAC_B_OWNER_HUMAN_ID.to_owned()).unwrap();
+    assert_eq!(stored_owner_session.created_by, expected_owner);
+    assert_eq!(stored_owner_session.approver, expected_owner);
+
     let owner_session_bearer =
         captured_token_for(&stack.mac_b.capture_path, owner_target.session_id.as_str());
     assert_remote_session_d76_model_tcp(
         stack.mac_b.mcp_addr,
         &owner_session_ref,
         &owner_session_bearer,
-        "central-owner",
+        MAC_B_OWNER_HUMAN_ID,
     )
     .await;
 

@@ -106,6 +106,11 @@ rl.on('line', (line) => {
         error: { code: -32000, message: 'simulated restore failure' },
       }) + '\n');
     }
+  } else if (msg.method === 'session/prompt') {
+    if (behavior === 'crash-on-prompt') {
+      process.exit(1);
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\n');
   } else if (msg.method === 'session/close') {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
   }
@@ -259,6 +264,7 @@ async fn http_mcp_sessions_receive_unique_bound_bearer_headers_and_revoke_on_clo
         mcp_tokens.clone(),
     )
     .expect("supervisor");
+    supervisor.enable_unregistered_create_for_test();
 
     let op1 = OperationId::try_from("019c0000-0000-7000-8000-000000000111".to_owned()).expect("op");
     supervisor
@@ -419,6 +425,7 @@ async fn stdio_mcp_sessions_receive_0600_token_file_and_unlink_on_shutdown() {
         mcp_tokens.clone(),
     )
     .expect("supervisor");
+    supervisor.enable_unregistered_create_for_test();
 
     let op = OperationId::try_from("019c0000-0000-7000-8000-000000000211".to_owned()).expect("op");
     supervisor

@@ -87,6 +87,7 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
         tokens_create.clone(),
     )
     .expect("supervisor");
+    sup_create.enable_unregistered_create_for_test();
     let op_fail =
         OperationId::try_from("019c0000-0000-7000-8000-000000000311".to_owned()).expect("op");
     let mut bad_mode_req = create_request(identity.endpoint.clone(), op_fail.as_str(), root.path());
@@ -163,6 +164,7 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
         tokens_seed,
     )
     .expect("seed supervisor");
+    sup_seed.enable_unregistered_create_for_test();
     let op_seed =
         OperationId::try_from("019c0000-0000-7000-8000-000000000312".to_owned()).expect("op");
     sup_seed
@@ -330,6 +332,7 @@ async fn restore_activation_failure_after_wire_load_immediately_revokes_hop1_tok
         tokens_seed,
     )
     .expect("seed supervisor");
+    sup_seed.enable_unregistered_create_for_test();
     let op_seed =
         OperationId::try_from("019c0000-0000-7000-8000-000000000411".to_owned()).expect("op");
     let mut seed_req = create_request(identity.endpoint.clone(), op_seed.as_str(), root.path());
@@ -433,4 +436,140 @@ async fn restore_activation_failure_after_wire_load_immediately_revokes_hop1_tok
         "post-wire restore activation failure must immediately unlink 0600 stdio token file"
     );
     sup_load.shutdown().await.expect("shutdown load sup");
+}
+
+#[tokio::test]
+async fn retiring_initial_created_run_immediately_revokes_initial_hop1_token_without_close() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let token_dir = root.path().join("mcp-tokens");
+    let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
+    let store = Arc::new(Mutex::new(
+        ProviderOperationStore::open(&root.path().join("ops-initial-retire.sqlite"))
+            .await
+            .expect("store"),
+    ));
+    let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
+        store.clone(),
+        clock.clone(),
+    ));
+    let mut identity = binding_identity(
+        "019c0000-0000-7000-8000-000000000501",
+        "019c0000-0000-7000-8000-000000000502",
+    );
+    identity.capabilities = ProviderCapabilities::try_from(vec![
+        ProviderCapability {
+            name: ProviderCapabilityName::Create,
+            status: ProviderCapabilityStatus::Supported,
+            evidence: ProviderCapabilityEvidence::Advertised,
+        },
+        ProviderCapability {
+            name: ProviderCapabilityName::Prompt,
+            status: ProviderCapabilityStatus::Supported,
+            evidence: ProviderCapabilityEvidence::Advertised,
+        },
+    ])
+    .expect("capabilities");
+    let stdio_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
+        .with_stdio_bridge(acp_client_runtime::McpStdioBridge {
+            executable: "/usr/local/bin/codex-router".into(),
+            arguments: vec!["mcp-stdio-bridge".to_owned()],
+        });
+    let capture = root.path().join("crash-initial.jsonl");
+    let runtime = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
+        peer_launch_with_behavior(&capture, false, "crash-on-prompt"),
+        ProviderModelPicker::Standard,
+        vec![stdio_server],
+        hub.clone(),
+        serde_json::to_value(&identity.endpoint)
+            .and_then(serde_json::from_value)
+            .expect("hub endpoint"),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        clock.clone(),
+    )
+    .await
+    .expect("initialize runtime");
+    let tokens =
+        Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir).expect("token registry"));
+    let sup = ExternalProviderSupervisor::new_with_mcp_tokens(
+        vec![runtime.into_binding(identity.clone())],
+        store,
+        Some(hub),
+        None,
+        clock,
+        tokens.clone(),
+    )
+    .expect("supervisor");
+    sup.enable_unregistered_create_for_test();
+
+    let op_create =
+        OperationId::try_from("019c0000-0000-7000-8000-000000000511".to_owned()).expect("op");
+    sup.create(create_request(
+        identity.endpoint.clone(),
+        op_create.as_str(),
+        root.path(),
+    ))
+    .await
+    .expect("admit create");
+    let created = sup
+        .wait(ConversationOperationWaitRequest {
+            operation_id: op_create,
+            timeout_seconds: 10.try_into().expect("timeout"),
+        })
+        .await
+        .expect("create succeeds");
+    let target = created.operation.target.expect("created target");
+
+    let entry: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(&capture)
+            .expect("read capture")
+            .lines()
+            .next()
+            .expect("line"),
+    )
+    .expect("json");
+    let initial_token = entry["token"].as_str().expect("captured token");
+    let initial_file = std::path::PathBuf::from(entry["tokenFile"].as_str().expect("file"));
+    assert_eq!(
+        tokens.authenticate(initial_token),
+        McpTokenAuthOutcome::Authenticated(target.clone())
+    );
+    assert!(initial_file.exists());
+
+    // Crash the ACP subprocess on prompt -> initial created generation retires WITHOUT close()!
+    let op_prompt =
+        OperationId::try_from("019c0000-0000-7000-8000-000000000512".to_owned()).expect("op");
+    let caller = caller_identity();
+    sup.prompt(collaboration_protocol::ConversationPromptRequest {
+        operation_id: op_prompt.clone(),
+        input_id: None,
+        target,
+        generation: None,
+        requested_by: caller.clone(),
+        approver: caller,
+        prompt: collaboration_protocol::MessageContent::HumanUser {
+            text: collaboration_protocol::MessageText::try_from("trigger crash".to_owned())
+                .expect("text"),
+        },
+        delivery: Default::default(),
+    })
+    .await
+    .expect("admit prompt");
+    let _ = sup
+        .wait(ConversationOperationWaitRequest {
+            operation_id: op_prompt,
+            timeout_seconds: 10.try_into().expect("timeout"),
+        })
+        .await;
+
+    // BEFORE close() or shutdown(), retiring the initial created run MUST have revoked its token & unlinked its 0600 file!
+    assert_eq!(
+        tokens.authenticate(initial_token),
+        McpTokenAuthOutcome::Rejected,
+        "retiring initial created run must immediately revoke initial Hop 1 token"
+    );
+    assert!(
+        !initial_file.exists(),
+        "retiring initial created run must immediately unlink initial 0600 stdio token file"
+    );
+    sup.shutdown().await.expect("shutdown sup");
 }

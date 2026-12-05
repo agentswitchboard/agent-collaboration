@@ -56,6 +56,8 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
 
+pub(super) const MAC_B_OWNER_HUMAN_ID: &str = "mac-b-real-owner";
+
 pub(super) struct MacNode {
     pub(super) machine_id: MachineId,
     pub(super) endpoint: EndpointRef,
@@ -377,6 +379,9 @@ impl TwoMacRemoteCreateStack {
             "019c0000-0000-7000-8000-00000000e002",
         )
         .await;
+        mac_b.supervisor.set_owner_human_id_for_test(
+            message_board::HumanId::try_from(MAC_B_OWNER_HUMAN_ID.to_owned()).unwrap(),
+        );
         Self {
             clock,
             central,

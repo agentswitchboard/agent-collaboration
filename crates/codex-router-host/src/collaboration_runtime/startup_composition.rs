@@ -32,6 +32,27 @@ impl CollaborationRuntime {
             std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
             None,
             None,
+            true,
+        ))
+        .await
+    }
+
+    #[cfg(feature = "runtime-test-support")]
+    pub async fn start_isolated_fixture_without_central_auth(
+        inputs: CollaborationRuntimeInputs,
+        provider_launches: Vec<crate::ExternalProviderStartup>,
+    ) -> io::Result<Self> {
+        Box::pin(Self::start_with_optional_router_proxy_endpoint(
+            inputs,
+            provider_launches,
+            std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
+                RouterExecutableRelation::Match,
+            )),
+            None,
+            None,
+            std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
+            None,
+            None,
             false,
         ))
         .await
@@ -472,6 +493,10 @@ impl CollaborationRuntime {
             .with_schedules(schedule_tools)
             .with_keep_warm(keep_warm_tools);
         let shutdown = CancellationToken::new();
+        #[cfg(any(test, feature = "test-support"))]
+        if !enforce_mcp_session_auth && let Some(supervisor) = &external_provider_supervisor {
+            supervisor.enable_unregistered_create_for_test();
+        }
         let mcp_token_authenticator = enforce_mcp_session_auth.then(|| {
             std::sync::Arc::clone(&mcp_tokens)
                 as std::sync::Arc<dyn collaboration_contracts::SessionMcpTokenAuthenticator>

@@ -222,3 +222,63 @@ fn stale_generation_lease_revocation_never_clobbers_successor_generation() {
     );
     assert!(!gen2_file.exists());
 }
+
+#[test]
+fn generation_custody_adopt_initial_lease_revokes_only_initial_generation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = Arc::new(
+        SessionMcpTokenRegistry::with_stdio_token_dir(dir.path().to_path_buf()).expect("registry"),
+    );
+    let session = test_session("adopt-initial-gen");
+    let (prepared_gen1, pending) = crate::PendingCreateTokenCustody::mint_for_create(
+        Some(&registry),
+        session.endpoint.clone(),
+        OperationId::try_from("019c0000-0000-7000-8000-000000000099".to_owned()).expect("op"),
+    )
+    .expect("mint pending");
+    let prepared_gen1 = prepared_gen1.expect("prepared gen1");
+    let file_gen1 = prepared_gen1.stdio_token_file.expect("file gen1");
+    let lease_gen1 = pending.settle(Some(session.clone())).expect("bound lease");
+
+    let mut custody =
+        crate::GenerationTokenCustody::new(Some(Arc::clone(&registry)), session.clone());
+    custody.adopt_active_lease(1, lease_gen1);
+    assert_eq!(
+        registry.authenticate(prepared_gen1.bearer_token.as_str()),
+        McpTokenAuthOutcome::Authenticated(session.clone())
+    );
+    assert!(file_gen1.exists());
+
+    // Retiring generation 1 immediately revokes the initial created token & unlinks its 0600 file.
+    custody.revoke_generation(1);
+    assert_eq!(
+        registry.authenticate(prepared_gen1.bearer_token.as_str()),
+        McpTokenAuthOutcome::Rejected
+    );
+    assert!(!file_gen1.exists());
+
+    // Re-adopting a gen 1 lease, restoring gen 2, then retiring stale gen 1 must leave gen 2 live.
+    let (prepared_gen1b, pending_b) = crate::PendingCreateTokenCustody::mint_for_create(
+        Some(&registry),
+        session.endpoint.clone(),
+        OperationId::try_from("019c0000-0000-7000-8000-00000000009a".to_owned()).expect("op"),
+    )
+    .expect("mint pending b");
+    let lease_gen1b = pending_b.settle(Some(session.clone())).expect("bound b");
+    custody.adopt_active_lease(1, lease_gen1b);
+    let (prepared_gen2, _revoker_gen2) = custody
+        .mint_for_restore(2)
+        .expect("mint gen2")
+        .expect("gen2 credential");
+    let file_gen2 = prepared_gen2.stdio_token_file.expect("file gen2");
+    custody.revoke_generation(1);
+    assert_eq!(
+        registry.authenticate(prepared_gen1b.expect("b").bearer_token.as_str()),
+        McpTokenAuthOutcome::Rejected
+    );
+    assert_eq!(
+        registry.authenticate(prepared_gen2.bearer_token.as_str()),
+        McpTokenAuthOutcome::Authenticated(session)
+    );
+    assert!(file_gen2.exists());
+}

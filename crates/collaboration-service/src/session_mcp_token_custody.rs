@@ -80,6 +80,17 @@ impl GenerationTokenCustody {
         }
     }
 
+    /// Adopts an already-bound initial create `lease` under `generation` so retiring
+    /// or losing that initial live run revokes its exact Hop 1 credential without
+    /// affecting any subsequent restored generation.
+    pub fn adopt_active_lease(&mut self, generation: u64, lease: SessionMcpTokenLease) {
+        if let Some(previous) = self.leases_by_generation.insert(generation, lease)
+            && let Some(registry) = &self.registry
+        {
+            registry.revoke_lease(&self.target, &previous);
+        }
+    }
+
     /// Mints a fresh bound token tied to `generation`, returning the prepared
     /// credential material plus a lease handle for async wire-failure revocation.
     pub fn mint_for_restore(

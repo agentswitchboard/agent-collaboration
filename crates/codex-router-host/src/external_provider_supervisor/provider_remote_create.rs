@@ -76,7 +76,15 @@ impl ExternalProviderSupervisor {
                     .iter()
                     .find(|(_, binding)| binding.identity.runtime.provider == provider)
                     .map(|(endpoint, _)| endpoint.clone())?;
-                Some((registrar, endpoint))
+                Some(
+                    switchboard_session_registration::RemoteCreateRuntimeTarget {
+                        registrar,
+                        endpoint,
+                        owner_human_id: lookup_supervisor
+                            .owner_human_id()
+                            .map(|id| id.as_str().to_owned()),
+                    },
+                )
             }),
             Arc::new(move |admitted| {
                 let supervisor = Arc::clone(&run_supervisor);
@@ -128,6 +136,11 @@ impl ExternalProviderSupervisor {
         mcp_tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
     ) -> Result<Self, &'static str> {
         Self::new_with_mcp_tokens(bindings, store, Some(hub), None, clock, mcp_tokens)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_owner_human_id_for_test(&self, owner: message_board::HumanId) {
+        self.set_owner_human_id(owner);
     }
 
     #[cfg(any(test, feature = "test-support"))]

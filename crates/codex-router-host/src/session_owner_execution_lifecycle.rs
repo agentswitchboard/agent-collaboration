@@ -26,6 +26,18 @@ use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 impl SessionOwnerExecution {
+    pub(crate) fn target(&self) -> &collaboration_protocol::SessionRef {
+        &self.target
+    }
+
+    pub(crate) fn adopt_active_lease(
+        &mut self,
+        generation: u64,
+        lease: collaboration_service::SessionMcpTokenLease,
+    ) {
+        self.mcp_token_custody.adopt_active_lease(generation, lease);
+    }
+
     pub(crate) fn with_mcp_tokens(
         mut self,
         mcp_tokens: Option<Arc<collaboration_service::SessionMcpTokenRegistry>>,

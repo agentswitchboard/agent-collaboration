@@ -1,22 +1,27 @@
 //! Adopt the provider ID before releasing a provisional create.
 
+#[path = "session_owner_door_create_reply.rs"]
+mod create_reply;
+
 use super::SessionOwnerDoor;
 use crate::{
     session_owner_execution::SessionOwnerExecution,
     session_owner_lifecycle_reports::{BoundSessionHarness, LifecycleObservationScope},
 };
 use acp_client_runtime::session_owner_task::{
-    OwnerCallerWakes, OwnerCompletion, OwnerCompletionPort, OwnerTaskError, SessionOwnerPorts,
+    OwnerCallerWakes, OwnerCompletionPort, OwnerTaskError, SessionOwnerPorts,
 };
 use collaboration_protocol::{EndpointRef, OperationId, SessionId, SessionRef};
+use collaboration_service::PendingCreateTokenCustody;
+use create_reply::CreateOpeningReply;
 use provider_session_machines::session_refusal_answers::effect_in_progress_answer;
 use provider_session_machines::{
     EffectiveProviderSettings, ProviderSettingsCatalog,
     harness_lifecycle::{
         AcceptedRunSettings, ActivationRefusal, ActivationSetup, CreateAttempt,
-        CreatedSettingsFailure, CreatedSetupFact, CreationEffect, HarnessSessionId, Held,
-        InvalidRequestedSetting, OpenAttempt, OpenRequest, OpenSetup, OpeningFact, OpeningFailure,
-        PermissionModeReport, RequestedProviderSettings, ReservedReply,
+        CreatedSettingsFailure, CreatedSetupFact, HarnessSessionId, Held, InvalidRequestedSetting,
+        OpenAttempt, OpenRequest, OpenSetup, OpeningFailure, PermissionModeReport,
+        RequestedProviderSettings,
     },
     session_owner::{
         CreateOutcome, CreateProgress, CreatedSessionFacts, OwnerAddress, OwnerEffect, OwnerEvent,
@@ -74,6 +79,7 @@ struct ProvisionalCreate {
     stop: CancellationToken,
     configuring: Option<CancellationToken>,
     registration: Option<ProviderLaunchRegistration>,
+    mcp_token_custody: Option<PendingCreateTokenCustody>,
 }
 
 impl SessionOwnerDoor {
@@ -98,10 +104,16 @@ impl SessionOwnerDoor {
         requested: RequestedProviderSettings,
         work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
     ) -> Result<OwnerCreateReport, OwnerCreateFailure> {
-        self.create_with_registration(endpoint, operation, setup, requested, work_roots, None)
-            .await
+        self.create_with_registration(
+            endpoint, operation, setup, requested, work_roots, None, None,
+        )
+        .await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "provisional create receives explicit launch setup, registration, and Hop 1 token custody"
+    )]
     pub(crate) async fn create_with_registration(
         self: &Arc<Self>,
         endpoint: EndpointRef,
@@ -110,6 +122,7 @@ impl SessionOwnerDoor {
         requested: RequestedProviderSettings,
         work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
         registration: Option<ProviderLaunchRegistration>,
+        mcp_token_custody: Option<PendingCreateTokenCustody>,
     ) -> Result<OwnerCreateReport, OwnerCreateFailure> {
         if self.retired.is_cancelled() {
             return Err(OwnerCreateFailure::TransportUnavailable);
@@ -149,6 +162,7 @@ impl SessionOwnerDoor {
             stop: stop.clone(),
             configuring: None,
             registration,
+            mcp_token_custody,
         };
         let door = Arc::downgrade(self);
         let incarnation = launch.owner.address.incarnation;
@@ -438,13 +452,19 @@ impl ProvisionalCreate {
                 .settings
                 .take()
                 .ok_or(OwnerCreateFailure::TransportUnavailable),
-            CreateOutcome::SessionIdInUse => Err(OwnerCreateFailure::Operation(
-                "this session id is already in use".to_owned(),
-            )),
-            CreateOutcome::Failed(_) => match take(&self.prepared) {
-                Some(Err(error)) => Err(error),
-                _ => Err(OwnerCreateFailure::TransportUnavailable),
-            },
+            CreateOutcome::SessionIdInUse => {
+                drop(self.mcp_token_custody.take());
+                Err(OwnerCreateFailure::Operation(
+                    "this session id is already in use".to_owned(),
+                ))
+            }
+            CreateOutcome::Failed(_) => {
+                drop(self.mcp_token_custody.take());
+                match take(&self.prepared) {
+                    Some(Err(error)) => Err(error),
+                    _ => Err(OwnerCreateFailure::TransportUnavailable),
+                }
+            }
         };
         if let Some(response) = self.response.take() {
             caller_wakes.send(response, result);
@@ -520,10 +540,20 @@ impl SessionOwnerPorts for ProvisionalCreate {
                 };
                 let progress = match ports.activate(setup, accepted) {
                     Ok(()) => {
+                        let active_target = settings
+                            .settings_failure
+                            .is_none()
+                            .then(|| ports.target().clone());
+                        if let Some(custody) = self.mcp_token_custody.take()
+                            && let Some(lease) = custody.settle(active_target)
+                        {
+                            ports.adopt_active_lease(generation.number(), lease);
+                        }
                         self.settings = Some(*settings);
                         CreateProgress::Activated { operation, facts }
                     }
                     Err(reason) => {
+                        drop(self.mcp_token_custody.take());
                         save(
                             &self.prepared,
                             Some(Err(OwnerCreateFailure::Activation {
@@ -546,126 +576,6 @@ impl SessionOwnerPorts for ProvisionalCreate {
                 .ok_or(OwnerTaskError::ExecutorStopped)?
                 .execute(address, other, completions, caller_wakes),
         }
-    }
-}
-
-struct CreateOpeningReply {
-    operation: Uuid,
-    completion: OwnerCompletion,
-    prepared: Arc<Mutex<Option<PreparedCreate>>>,
-    stop: CancellationToken,
-    tasks: tokio_util::task::TaskTracker,
-    registration: Option<(EndpointRef, ProviderLaunchRegistration, OwnerCompletion)>,
-    #[cfg(test)]
-    preparation_fixture: Arc<crate::session_owner_preparation_fixture::PreparationFixture>,
-}
-
-impl ReservedReply<OpeningFact> for CreateOpeningReply {
-    fn send(mut self: Box<Self>, reply: OpeningFact) {
-        let operation = self.operation;
-        let (prepared, progress) = match reply {
-            OpeningFact::Created { attempt, session } if attempt.0 == operation => (
-                Ok(CreatePreparation::Opened),
-                CreateProgress::ProviderId {
-                    operation,
-                    provider_id: session.0,
-                },
-            ),
-            OpeningFact::CreateFailed {
-                attempt,
-                remote,
-                failure,
-            } if attempt.0 == operation => (
-                Err(OwnerCreateFailure::Opening(failure)),
-                CreateProgress::Failed {
-                    operation,
-                    remote: match remote {
-                        CreationEffect::None => RemoteEffect::None,
-                        CreationEffect::Applied => RemoteEffect::Applied,
-                        CreationEffect::Unknown => RemoteEffect::Unknown,
-                    },
-                },
-            ),
-            _ => return,
-        };
-        if let Some((endpoint, registration, waiting)) = self.registration.take()
-            && let CreateProgress::ProviderId { provider_id, .. } = &progress
-        {
-            let Ok(session_id) = SessionId::try_from(provider_id.clone()) else {
-                save(
-                    &self.prepared,
-                    Some(Err(OwnerCreateFailure::Registration(
-                        RegistrationFailure::UnsupportedProgram,
-                    ))),
-                );
-                self.completion
-                    .send(OwnerEvent::Create(CreateProgress::Failed {
-                        operation,
-                        remote: RemoteEffect::Applied,
-                    }));
-                return;
-            };
-            waiting.send(OwnerEvent::Create(CreateProgress::AwaitingRegistration {
-                operation,
-            }));
-            let Self {
-                stop,
-                tasks,
-                completion,
-                prepared: slot,
-                ..
-            } = *self;
-            tasks.spawn(async move {
-                if stop.is_cancelled() {
-                    return;
-                }
-                let result = registration
-                    .register_opening(
-                        SessionRef {
-                            endpoint,
-                            session_id,
-                        },
-                        &stop,
-                    )
-                    .await;
-                let (prepared, progress) = match result {
-                    Ok(()) => (prepared, progress),
-                    Err(failure) => (
-                        Err(OwnerCreateFailure::Registration(failure)),
-                        CreateProgress::Failed {
-                            operation,
-                            remote: RemoteEffect::Applied,
-                        },
-                    ),
-                };
-                save(&slot, Some(prepared));
-                completion.send(OwnerEvent::Create(progress));
-            });
-            return;
-        }
-        #[cfg(test)]
-        if prepared.is_ok()
-            && let Some(release) = self.preparation_fixture.hold_create()
-        {
-            let Self {
-                stop,
-                tasks,
-                completion,
-                prepared: slot,
-                ..
-            } = *self;
-            tasks.spawn(async move {
-                tokio::select! {
-                    _released = release => {}
-                    () = stop.cancelled() => return,
-                }
-                save(&slot, Some(prepared));
-                completion.send(OwnerEvent::Create(progress));
-            });
-            return;
-        }
-        save(&self.prepared, Some(prepared));
-        self.completion.send(OwnerEvent::Create(progress));
     }
 }
 

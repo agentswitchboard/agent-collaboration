@@ -64,10 +64,19 @@ pub type RunAdmittedRemoteCreate = Arc<
         + Sync,
 >;
 
-/// Resolves the active local `ProviderSessionRegistration` and local `service_id` for
-/// incoming `CallMac(CreateSession)` execution.
+/// Local target runtime resolved on Mac B when executing an incoming `CallMac(CreateSession)`.
+pub struct RemoteCreateRuntimeTarget {
+    pub registrar: ProviderSessionRegistration,
+    pub endpoint: EndpointRef,
+    /// Configured local Owner `HumanId` on Mac B, persisted as `created_by` / `approver`
+    /// when `RemoteCreateCreator::Owner` creates a session remotely.
+    pub owner_human_id: Option<String>,
+}
+
+/// Resolves the active local `ProviderSessionRegistration`, local `EndpointRef`, and
+/// configured Owner `HumanId` for incoming `CallMac(CreateSession)` execution.
 pub type LookupRemoteCreateRuntime =
-    Arc<dyn Fn(ProviderKind) -> Option<(ProviderSessionRegistration, EndpointRef)> + Send + Sync>;
+    Arc<dyn Fn(ProviderKind) -> Option<RemoteCreateRuntimeTarget> + Send + Sync>;
 
 /// Builds a [`RemoteCreateExecutionPort`] that validates incoming `CallMac(CreateSession)`
 /// requests, admits them through `ProviderSessionRegistration::admit_central_grant_start`,
@@ -112,15 +121,21 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
                     };
                 }
             };
-            let Some((registrar, endpoint)) = (lookup)(provider) else {
+            let Some(RemoteCreateRuntimeTarget {
+                registrar,
+                endpoint,
+                owner_human_id,
+            }) = (lookup)(provider)
+            else {
                 return ExecuteCreateSessionReply::Refused {
                     reason: CreateRemoteSessionRefusal::UnsupportedProgram {},
                 };
             };
-            let create_request = match build_local_create_request(&endpoint, &request) {
-                Ok(built) => built,
-                Err(reason) => return ExecuteCreateSessionReply::Refused { reason },
-            };
+            let create_request =
+                match build_local_create_request(&endpoint, owner_human_id.as_deref(), &request) {
+                    Ok(built) => built,
+                    Err(reason) => return ExecuteCreateSessionReply::Refused { reason },
+                };
             let parent = match &request.creator {
                 RemoteCreateCreator::Owner {} => None,
                 RemoteCreateCreator::ParentSession {
@@ -184,6 +199,7 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
 
 fn build_local_create_request(
     endpoint: &EndpointRef,
+    owner_human_id: Option<&str>,
     request: &ExecuteCreateSession,
 ) -> Result<ConversationCreateRequest, CreateRemoteSessionRefusal> {
     let operation_id = OperationId::try_from(request.operation_id.clone()).map_err(|_| {
@@ -208,8 +224,14 @@ fn build_local_create_request(
         .collect::<Result<Vec<_>, _>>()?;
     // Record remote Central creators as non-session attributions rather than synthetic
     // local Mac sessions so they can never be claimed by a local session caller under D76.
+    // When Mac B knows its configured Owner `HumanId`, persist that real Owner identity
+    // for `RemoteCreateCreator::Owner`. Cross-Mac Parent->Mac B settings RPC is out of
+    // scope for Slice 1c+2a; remote Parent creators stay non-session `central-parent:<id>`
+    // attributions, which Model TCP unconditionally refuses under D76.
     let actor_label = match &request.creator {
-        RemoteCreateCreator::Owner {} => "central-owner".to_owned(),
+        RemoteCreateCreator::Owner {} => owner_human_id
+            .filter(|id| !id.trim().is_empty())
+            .map_or_else(|| "central-owner".to_owned(), str::to_owned),
         RemoteCreateCreator::ParentSession {
             parent_central_session_id,
         } => format!("central-parent:{}", parent_central_session_id.as_str()),

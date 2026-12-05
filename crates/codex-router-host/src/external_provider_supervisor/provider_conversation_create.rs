@@ -288,6 +288,7 @@ impl ExternalProviderSupervisor {
                             },
                             configured_roots,
                             registration,
+                            Some(mcp_token_custody),
                         ).await;
                         if let Err(OwnerCreateFailure::RegistrationBeforeLaunch(ref reason)) = result {
                             return ProviderOperationCompletion::Failure(failure(
@@ -491,9 +492,7 @@ impl ExternalProviderSupervisor {
                             } => Some(record.target.clone()),
                             _ => None,
                         };
-                        let lease = mcp_token_custody.settle(active_created_session.clone());
                         if let Some(session) = &active_created_session {
-                            tracing::debug!(bound = lease.is_some(), "settled Hop 1 MCP token");
                             let outcome =
                                 completion_inner.session_token_at_creation.request(session).await;
                             tracing::debug!(?outcome, "session token at creation");
