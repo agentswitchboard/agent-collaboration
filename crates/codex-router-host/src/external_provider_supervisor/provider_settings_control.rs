@@ -254,9 +254,7 @@ pub(super) async fn apply(
         RemoteEffect::Unknown => {
             return Err(setting_outcome_unknown(&request.target, kind, request.value).into());
         }
-        RemoteEffect::None
-            if !(request.setting == ProviderSettingName::Fast && request.value == "auto") =>
-        {
+        RemoteEffect::None => {
             return Err(failure(
                 ProviderSettingsFailureKind::ProviderRejected,
                 &request.target,
@@ -264,7 +262,7 @@ pub(super) async fn apply(
             )
             .into());
         }
-        _ => {}
+        RemoteEffect::Applied => {}
     }
     let observed = snapshot_settings(&owner.snapshots().borrow());
     Ok(result(request.target, record, observed))

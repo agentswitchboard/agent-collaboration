@@ -1,5 +1,6 @@
+use router_clock::SystemRuntimeClock;
 use std::{io, os::unix::fs::PermissionsExt as _, path::Path, process::Stdio};
-use switchboard_credentials_store::{CREDENTIALS_DATABASE, load_or_create_machine_id};
+use switchboard_credentials_store::{CREDENTIALS_DATABASE, load_or_create_machine_id_with_clock};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
@@ -22,7 +23,9 @@ async fn two_processes_initialize_one_fresh_machine_identity() -> TestResult<()>
         if release != "start\n" {
             return Err("identity caller did not receive its start signal".into());
         }
-        let identity = load_or_create_machine_id(Path::new(&root), FIRST_START).await?;
+        let clock = SystemRuntimeClock::new();
+        let identity =
+            load_or_create_machine_id_with_clock(Path::new(&root), &clock, FIRST_START).await?;
         println!("{ID_PREFIX}{identity}");
         return Ok(());
     }
@@ -50,7 +53,9 @@ async fn two_processes_initialize_one_fresh_machine_identity() -> TestResult<()>
     if !first_exit.success() || !second_exit.success() {
         return Err(format!("identity caller exits were {first_exit} and {second_exit}").into());
     }
-    let reopened = load_or_create_machine_id(root.path(), FIRST_START + 1).await?;
+    let clock = SystemRuntimeClock::new();
+    let reopened =
+        load_or_create_machine_id_with_clock(root.path(), &clock, FIRST_START + 1).await?;
     let first_id = first_id.parse::<MachineId>()?;
     let second_id = second_id.parse::<MachineId>()?;
     if first_id != reopened || second_id != reopened {

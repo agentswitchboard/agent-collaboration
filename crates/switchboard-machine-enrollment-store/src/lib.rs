@@ -67,7 +67,7 @@ impl MachineEnrollmentStore {
             KeyDurability::Persistent => StoreDurability::Durable,
             KeyDurability::MemoryOnly => StoreDurability::MemoryOnly,
         };
-        let database = CredentialsStore::open(database).await?;
+        let database = CredentialsStore::open_with_clock(database, clock.as_ref()).await?;
         let worker = EnrollmentWorker::new(database, Arc::new(custody), machine_id, clock);
         Ok(Self::start(worker, durability))
     }

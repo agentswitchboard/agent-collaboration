@@ -91,7 +91,8 @@ pub(crate) fn verify_existing_database_for_read(
 }
 
 /// Confirms a previously verified read-only file still matches `(dev, ino)`
-/// after SQLite opens it (closing pathname-swap TOCTOU windows).
+/// after SQLite opens it (closing pathname-swap TOCTOU windows) and checks any
+/// `-wal`/`-shm` sidecars are also regular non-symlink files.
 pub(crate) fn confirm_read_identity(
     path: &Path,
     expected: FileIdentity,
@@ -99,6 +100,14 @@ pub(crate) fn confirm_read_identity(
     let observed = inspect_regular_no_follow(path)?;
     if observed != expected {
         return Err(PrivateFileError::InvalidPath);
+    }
+    for suffix in ["-wal", "-shm"] {
+        let leaf = sidecar_path(path, suffix);
+        match inspect_regular_no_follow(&leaf) {
+            Ok(_) => {}
+            Err(PrivateFileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }
@@ -125,35 +134,93 @@ fn open_and_tighten_private_file(
 ) -> Result<FileIdentity, PrivateFileError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-    let open_flags =
-        i32::try_from((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits())
-            .unwrap_or(0);
-    let mut options = fs::OpenOptions::new();
-    options
-        .read(true)
-        .write(true)
-        .create(create_if_missing)
-        .mode(0o600)
-        .custom_flags(open_flags);
-    let file = match options.open(path) {
-        Ok(file) => file,
-        Err(error) if is_symlink_or_non_regular_open_error(&error) => {
-            return Err(PrivateFileError::InvalidPath);
+    // Inspect via `lstat` first so an existing regular `0600` database or sidecar
+    // is verified without calling `open()`/`close()`. On POSIX (especially Linux),
+    // closing *any* fd for an inode drops all `fcntl` locks held by other SQLite
+    // connections in the same process on that file or `-shm`.
+    for _ in 0..2 {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_file() {
+                    return Err(PrivateFileError::InvalidPath);
+                }
+                if metadata.permissions().mode() & 0o777 == 0o600 {
+                    return Ok(FileIdentity {
+                        dev: metadata.dev(),
+                        ino: metadata.ino(),
+                    });
+                }
+                // File exists with loose permissions: tighten once via O_NOFOLLOW + fchmod.
+                let open_flags = i32::try_from(
+                    (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits(),
+                )
+                .map_err(|_| PrivateFileError::InvalidPath)?;
+                let file = match fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(open_flags)
+                    .open(path)
+                {
+                    Ok(file) => file,
+                    Err(error) if is_symlink_or_non_regular_open_error(&error) => {
+                        return Err(PrivateFileError::InvalidPath);
+                    }
+                    Err(error) => return Err(PrivateFileError::Io(error)),
+                };
+                let fd_meta = file.metadata().map_err(PrivateFileError::Io)?;
+                if !fd_meta.file_type().is_file() {
+                    return Err(PrivateFileError::InvalidPath);
+                }
+                file.set_permissions(fs::Permissions::from_mode(0o600))
+                    .map_err(PrivateFileError::Io)?;
+                return Ok(FileIdentity {
+                    dev: fd_meta.dev(),
+                    ino: fd_meta.ino(),
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !create_if_missing {
+                    return Err(PrivateFileError::Io(error));
+                }
+                let open_flags = i32::try_from(
+                    (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits(),
+                )
+                .map_err(|_| PrivateFileError::InvalidPath)?;
+                match fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .custom_flags(open_flags)
+                    .open(path)
+                {
+                    Ok(file) => {
+                        let fd_meta = file.metadata().map_err(PrivateFileError::Io)?;
+                        if !fd_meta.file_type().is_file() {
+                            return Err(PrivateFileError::InvalidPath);
+                        }
+                        if fd_meta.permissions().mode() & 0o777 != 0o600 {
+                            file.set_permissions(fs::Permissions::from_mode(0o600))
+                                .map_err(PrivateFileError::Io)?;
+                        }
+                        return Ok(FileIdentity {
+                            dev: fd_meta.dev(),
+                            ino: fd_meta.ino(),
+                        });
+                    }
+                    Err(create_err) if create_err.kind() == io::ErrorKind::AlreadyExists => {
+                        continue;
+                    }
+                    Err(create_err) if is_symlink_or_non_regular_open_error(&create_err) => {
+                        return Err(PrivateFileError::InvalidPath);
+                    }
+                    Err(create_err) => return Err(PrivateFileError::Io(create_err)),
+                }
+            }
+            Err(error) => return Err(PrivateFileError::Io(error)),
         }
-        Err(error) => return Err(PrivateFileError::Io(error)),
-    };
-    let metadata = file.metadata().map_err(PrivateFileError::Io)?;
-    if !metadata.file_type().is_file() {
-        return Err(PrivateFileError::InvalidPath);
     }
-    if metadata.permissions().mode() & 0o777 != 0o600 {
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(PrivateFileError::Io)?;
-    }
-    Ok(FileIdentity {
-        dev: metadata.dev(),
-        ino: metadata.ino(),
-    })
+    Err(PrivateFileError::InvalidPath)
 }
 
 #[cfg(not(unix))]
@@ -176,23 +243,12 @@ fn open_and_tighten_private_file(
 
 #[cfg(unix)]
 fn inspect_regular_no_follow(path: &Path) -> Result<FileIdentity, PrivateFileError> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::fs::MetadataExt;
 
-    let open_flags =
-        i32::try_from((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits())
-            .unwrap_or(0);
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(open_flags)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if is_symlink_or_non_regular_open_error(&error) => {
-            return Err(PrivateFileError::InvalidPath);
-        }
-        Err(error) => return Err(PrivateFileError::Io(error)),
-    };
-    let metadata = file.metadata().map_err(PrivateFileError::Io)?;
+    // `symlink_metadata` calls `lstat`, which does not follow symlinks, rejects
+    // non-regular files (symlinks, directories, FIFOs, sockets), and never opens
+    // or closes an fd (preserving POSIX `fcntl` SQLite locks in this process).
+    let metadata = fs::symlink_metadata(path).map_err(PrivateFileError::Io)?;
     if !metadata.file_type().is_file() {
         return Err(PrivateFileError::InvalidPath);
     }
@@ -217,5 +273,7 @@ fn is_symlink_or_non_regular_open_error(error: &io::Error) -> bool {
         error.raw_os_error(),
         Some(code) if code == rustix::io::Errno::LOOP.raw_os_error()
             || code == rustix::io::Errno::ISDIR.raw_os_error()
+            || code == rustix::io::Errno::OPNOTSUPP.raw_os_error()
+            || code == rustix::io::Errno::NXIO.raw_os_error()
     )
 }

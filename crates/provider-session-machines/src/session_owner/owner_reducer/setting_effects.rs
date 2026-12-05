@@ -79,13 +79,9 @@ impl OwnerTransition {
                 .is_some_and(|catalog| catalog.fast_is_explicit_choice("auto"))
         {
             self.cell_move(SessionCellEvent::KeepFastOff(false))?;
-            self.release(SessionOwnerEffect::Reply(
-                SessionOwnerReply::SettingFinished {
-                    setting,
-                    remote: RemoteEffect::None,
-                    saved: false,
-                },
-            ));
+            self.release(SessionOwnerEffect::Reply(SessionOwnerReply::SettingKept {
+                setting,
+            }));
             return Ok(());
         }
         // Admission queues an incoming setting behind one already in flight.

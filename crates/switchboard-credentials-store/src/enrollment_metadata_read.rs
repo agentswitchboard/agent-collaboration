@@ -77,17 +77,19 @@ pub async fn read_machine_enrollment_row(
 
 /// Reads enrollment metadata from `<directory>/credentials.sqlite` without creating
 /// files, falling back read-only to a pre-upgrade sibling `machine_local.sqlite`
-/// only when `credentials.sqlite` does not yet exist.
+/// when `credentials.sqlite` does not yet exist or does not yet contain a
+/// `machine_identity` row.
 pub async fn read_machine_enrollment_row_in_directory(
     directory: &Path,
 ) -> Result<MachineEnrollmentMetadataRow, EnrollmentMetadataReadError> {
     let credentials = directory.join(CREDENTIALS_DATABASE);
     match read_machine_enrollment_row(&credentials).await? {
-        MachineEnrollmentMetadataRow::DatabaseAbsent => {
+        primary @ (MachineEnrollmentMetadataRow::DatabaseAbsent
+        | MachineEnrollmentMetadataRow::MachineAbsent) => {
             let legacy = directory.join(LEGACY_MACHINE_LOCAL_DATABASE);
             let Some((options, expected_identity)) = existing_database_read_options(&legacy)?
             else {
-                return Ok(MachineEnrollmentMetadataRow::DatabaseAbsent);
+                return Ok(primary);
             };
             let mut connection = SqliteConnection::connect_with(&options)
                 .await
@@ -103,7 +105,18 @@ pub async fn read_machine_enrollment_row_in_directory(
             .await
             .map_err(EnrollmentMetadataQueryError::from)?;
             let result = if has_table.is_some() {
-                fetch_enrollment_metadata(&mut connection, None).await
+                let enrollment_cols: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pragma_table_info('machine_identity')
+                     WHERE name IN ('enrollment_generation', 'enrollment_json')",
+                )
+                .fetch_one(&mut connection)
+                .await
+                .map_err(EnrollmentMetadataQueryError::from)?;
+                match enrollment_cols {
+                    2 => fetch_enrollment_metadata(&mut connection, None).await,
+                    0 => fetch_pre_enrollment_machine_id(&mut connection).await,
+                    _ => Err(EnrollmentRowCorruption::StorageType.into()),
+                }
             } else {
                 Ok(None)
             };
@@ -115,11 +128,34 @@ pub async fn read_machine_enrollment_row_in_directory(
                     machine_id,
                     enrollment,
                 },
-                None => MachineEnrollmentMetadataRow::MachineAbsent,
+                None => primary,
             })
         }
         other => Ok(other),
     }
+}
+
+async fn fetch_pre_enrollment_machine_id(
+    connection: &mut SqliteConnection,
+) -> Result<Option<(MachineId, StoredEnrollmentRowMetadata)>, EnrollmentMetadataQueryError> {
+    let rows: Vec<(Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT CAST(machine_id AS BLOB), (typeof(machine_id) = 'text')
+         FROM machine_identity LIMIT 2",
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    let mut rows = rows.into_iter();
+    let Some((raw_id, valid_storage)) = rows.next() else {
+        return Ok(None);
+    };
+    if rows.next().is_some() {
+        return Err(EnrollmentRowCorruption::MultipleMachines.into());
+    }
+    if !valid_storage {
+        return Err(EnrollmentRowCorruption::StorageType.into());
+    }
+    let machine_id = parse_machine_id(&raw_id)?;
+    Ok(Some((machine_id, StoredEnrollmentRowMetadata::Empty)))
 }
 
 fn private_file_error_to_io(error: PrivateFileError) -> io::Error {

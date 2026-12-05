@@ -22,7 +22,9 @@ pub use enrollment_row::{
     StoredInvalidEnrollmentReason,
 };
 pub use enrollment_row_store::{EnrollmentRowChange, EnrollmentRowStoreError, EnrollmentRowWrite};
-pub use machine_identity_store::{MachineIdentityError, load_or_create_machine_id};
+pub use machine_identity_store::{
+    MachineIdentityError, load_or_create_machine_id, load_or_create_machine_id_with_clock,
+};
 pub use session_credential::{
     SessionCredentialStoreError, SessionCredentialWrite, StoredCredentialHarness,
     StoredSessionCredential,

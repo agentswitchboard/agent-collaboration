@@ -170,7 +170,17 @@ impl ProviderSessionRegistration {
             Ok(Some(ProviderRegistrationState::Launched {
                 attachment: saved, ..
             })) if &saved == attachment => {}
-            // The duty only owns the original launched row.
+            Ok(Some(ProviderRegistrationState::Registered {
+                attachment: saved,
+                binding,
+            })) if &saved == attachment
+                && matches!(
+                    end_target,
+                    EndSessionTarget::CentralId { session_id }
+                        if session_id == &binding.central_session_id
+                ) => {}
+            // The duty only owns the original launched row or its committed binding
+            // whose credential could not be verified in credentials.sqlite.
             Ok(_) => return true,
             Err(_) => return false,
         }

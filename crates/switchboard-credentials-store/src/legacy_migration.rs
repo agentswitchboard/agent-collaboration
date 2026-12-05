@@ -197,6 +197,8 @@ pub(crate) async fn insert_or_verify_legacy_machine_identity(
         ));
     }
     if let Some(current) = existing.into_iter().next() {
+        let already_ahead = current.machine_id == row.machine_id
+            && current.enrollment_generation > row.enrollment_generation;
         let matches = current.machine_id == row.machine_id
             && current.enrollment_generation == row.enrollment_generation
             && current.enrollment_json == row.enrollment_json
@@ -204,7 +206,7 @@ pub(crate) async fn insert_or_verify_legacy_machine_identity(
             && current.created_at == row.created_at
             && current.updated_at == row.updated_at;
         transaction.rollback().await?;
-        if matches {
+        if matches || already_ahead {
             return Ok(false);
         }
         return Err(LegacyRescueError::Conflict(
@@ -401,7 +403,11 @@ pub(crate) async fn insert_or_verify_legacy_provider_secrets(
             .map_err(|_| {
                 LegacyRescueError::Conflict(format!("destination row for {central_id} is corrupt"))
             })?;
-            if !write.matches_stored_record(&stored) {
+            let already_ahead = write.matches_attachment_identity(&stored)
+                && (stored.attachment_generation > write.attachment_generation()
+                    || (stored.attachment_generation == write.attachment_generation()
+                        && stored.secret_generation > 1));
+            if !write.matches_stored_record(&stored) && !already_ahead {
                 transaction.rollback().await?;
                 return Err(LegacyRescueError::Conflict(format!(
                     "destination credentials.sqlite holds a different credential for {central_id}"

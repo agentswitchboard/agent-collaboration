@@ -157,9 +157,12 @@ pub(super) async fn start_message_services(
         .await;
     if let Some(supervisor) = &inventories.provider_supervisor {
         let credentials_store = Arc::new(tokio::sync::Mutex::new(
-            switchboard_credentials_store::CredentialsStore::open_in_directory(&router_root)
-                .await
-                .map_err(io::Error::other)?,
+            switchboard_credentials_store::CredentialsStore::open_in_directory_with_clock(
+                &router_root,
+                clock.as_ref(),
+            )
+            .await
+            .map_err(io::Error::other)?,
         ));
         supervisor.require_central_start_authority(
             system.central_calls(),

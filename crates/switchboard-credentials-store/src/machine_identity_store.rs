@@ -34,12 +34,33 @@ pub async fn load_or_create_machine_id(
     directory: &Path,
     now_ms: i64,
 ) -> Result<MachineId, MachineIdentityError> {
+    load_or_create_machine_id_inner(directory, None, now_ms).await
+}
+
+/// Opens `credentials.sqlite` using the supplied injected [`router_clock::RuntimeClock`]
+/// for WAL busy-retry deadlines and returns its durable identity.
+pub async fn load_or_create_machine_id_with_clock(
+    directory: &Path,
+    clock: &dyn router_clock::RuntimeClock,
+    now_ms: i64,
+) -> Result<MachineId, MachineIdentityError> {
+    load_or_create_machine_id_inner(directory, Some(clock), now_ms).await
+}
+
+async fn load_or_create_machine_id_inner(
+    directory: &Path,
+    clock: Option<&dyn router_clock::RuntimeClock>,
+    now_ms: i64,
+) -> Result<MachineId, MachineIdentityError> {
     let metadata = std::fs::symlink_metadata(directory).map_err(MachineIdentityError::Directory)?;
     if !directory.is_absolute() || !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0
     {
         return Err(MachineIdentityError::InvalidDirectory);
     }
-    let mut store = CredentialsStore::open_in_directory(directory).await?;
+    let mut store = match clock {
+        Some(clock) => CredentialsStore::open_in_directory_with_clock(directory, clock).await?,
+        None => CredentialsStore::open_in_directory(directory).await?,
+    };
     let loaded = store.load_or_create_machine_id(now_ms).await;
     let closed = store.close().await;
     let machine_id = loaded?;

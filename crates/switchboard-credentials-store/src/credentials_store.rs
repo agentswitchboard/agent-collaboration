@@ -1,6 +1,6 @@
 //! Dedicated `credentials.sqlite` (`0600`) storage lifecycle.
 
-use router_clock::{RuntimeClock, SystemRuntimeClock, timeout_at};
+use router_clock::{RuntimeClock, timeout_at};
 use sqlite_storage_maintenance::{
     CommitSignal, SignaledTransaction, TransactionStart, configure_new_database_options,
     prepare_existing_database, sqlite_total_changes,
@@ -75,10 +75,12 @@ pub struct CredentialsStore {
 }
 
 impl CredentialsStore {
-    /// Opens (creating with mode `0600` if missing) and migrates `credentials.sqlite`.
+    /// Opens (creating with mode `0600` if missing) and migrates `credentials.sqlite`
+    /// using a single SQLite connection attempt (relying on SQLite's `busy_timeout`,
+    /// with no Rust wall-clock retries). Callers with a [`RuntimeClock`] should use
+    /// [`Self::open_with_clock`].
     pub async fn open(path: &Path) -> Result<Self, CredentialsStoreError> {
-        let clock = SystemRuntimeClock::new();
-        Self::open_with_clock(path, &clock).await
+        Self::open_internal(path, None, || {}).await
     }
 
     /// Opens (creating with mode `0600` if missing) and migrates `credentials.sqlite`
@@ -87,14 +89,19 @@ impl CredentialsStore {
         path: &Path,
         clock: &dyn RuntimeClock,
     ) -> Result<Self, CredentialsStoreError> {
-        Self::open_with_busy_callback(path, clock, || {}).await
+        Self::open_internal(path, Some(clock), || {}).await
     }
 
-    /// Opens `<directory>/credentials.sqlite`, rescuing any legacy `machine_identity` row
-    /// from sibling `machine_local.sqlite` if `credentials.sqlite` has not yet been seeded.
+    /// Opens `<directory>/credentials.sqlite` without Rust wall-clock retries,
+    /// rescuing any legacy `machine_identity` row from sibling `machine_local.sqlite`
+    /// if `credentials.sqlite` has not yet been seeded.
     pub async fn open_in_directory(directory: &Path) -> Result<Self, CredentialsStoreError> {
-        let clock = SystemRuntimeClock::new();
-        Self::open_in_directory_with_clock(directory, &clock).await
+        let mut store = Self::open(&directory.join(CREDENTIALS_DATABASE)).await?;
+        let legacy_machine_db = directory.join(LEGACY_MACHINE_LOCAL_DATABASE);
+        rescue_legacy_machine_identity_into_connection(&mut store.connection, &legacy_machine_db)
+            .await
+            .map_err(CredentialsStoreError::from_legacy_error)?;
+        Ok(store)
     }
 
     /// Opens `<directory>/credentials.sqlite` with an injected [`RuntimeClock`].
@@ -110,9 +117,9 @@ impl CredentialsStore {
         Ok(store)
     }
 
-    pub(crate) async fn open_with_busy_callback(
+    async fn open_internal(
         path: &Path,
-        clock: &dyn RuntimeClock,
+        clock: Option<&dyn RuntimeClock>,
         on_first_busy: impl FnOnce(),
     ) -> Result<Self, CredentialsStoreError> {
         let expected_identity = prepare_private_database(path)?;
@@ -126,7 +133,10 @@ impl CredentialsStore {
                 .busy_timeout(BUSY_TIMEOUT),
             path,
         )?;
-        let mut connection = connect_credentials_database(&options, clock, on_first_busy).await?;
+        let mut connection = match clock {
+            Some(clock) => connect_credentials_database(&options, clock, on_first_busy).await?,
+            None => connect_credentials_database_without_clock(&options, on_first_busy).await?,
+        };
         if let Err(error) = verify_post_open_identity(path, expected_identity) {
             let _ = connection.close().await;
             return Err(error.into());
@@ -192,6 +202,25 @@ impl CredentialsStoreError {
             }
         }
     }
+}
+
+async fn connect_credentials_database_without_clock(
+    options: &SqliteConnectOptions,
+    on_first_busy: impl FnOnce(),
+) -> Result<SqliteConnection, sqlx::Error> {
+    let original = match SqliteConnection::connect_with(options).await {
+        Err(error) if is_sqlite_busy(&error) => error,
+        result => return result,
+    };
+    on_first_busy();
+    for _ in 1..MAX_CONNECT_ATTEMPTS {
+        tokio::task::yield_now().await;
+        match SqliteConnection::connect_with(options).await {
+            Err(error) if is_sqlite_busy(&error) => {}
+            result => return result,
+        }
+    }
+    Err(original)
 }
 
 async fn connect_credentials_database(

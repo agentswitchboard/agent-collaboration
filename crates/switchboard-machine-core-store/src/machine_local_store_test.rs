@@ -280,3 +280,131 @@ async fn an_exclusive_database_exhausts_the_open_budget_and_returns_sqlite_busy(
     ));
     exclusive.rollback().await.unwrap();
 }
+
+#[tokio::test]
+async fn legacy_scrub_fails_closed_when_wal_checkpoint_is_busy_and_retries_on_next_open() {
+    use sqlx::{
+        Connection, SqliteConnection,
+        migrate::Migrator,
+        sqlite::{SqliteConnectOptions, SqliteJournalMode},
+    };
+    use std::borrow::Cow;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = root.path().join(MACHINE_LOCAL_DATABASE);
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    let mut old_connection = SqliteConnection::connect_with(&options).await.unwrap();
+    let pre_drop = Migrator {
+        migrations: Cow::Owned(
+            super::MIGRATOR
+                .iter()
+                .filter(|migration| migration.version < 20261204000001)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    pre_drop.run(&mut old_connection).await.unwrap();
+    let machine = "019a0000-0000-7000-8000-000000000099";
+    let org_id = "019a0000-0000-7000-8000-000000000100";
+    let enrollment_id = "019a0000-0000-7000-8000-000000000101";
+    let enrollment_json = serde_json::json!({
+        "state": "active",
+        "organizationId": org_id,
+        "deployment": "https://switchboard.example",
+        "enrollmentId": enrollment_id,
+    })
+    .to_string();
+    let mut marker_secret = vec![1u8];
+    marker_secret.extend_from_slice(b"BUSY-WAL-SCRUB-RETRY-MARKER-55443322");
+    sqlx::query(
+        "INSERT INTO machine_identity (
+            machine_id, enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at
+         ) VALUES (?, 3, ?, ?, ?, ?)",
+    )
+    .bind(machine)
+    .bind(&enrollment_json)
+    .bind(&marker_secret)
+    .bind(IDENTITY_TIME)
+    .bind(IDENTITY_TIME)
+    .execute(&mut old_connection)
+    .await
+    .unwrap();
+
+    old_connection.close().await.unwrap();
+
+    // Hold a live WAL read snapshot on a separate connection so PRAGMA wal_checkpoint(TRUNCATE)
+    // returns busy = 1 after the DROP TABLE migration commits.
+    let mut pinned_reader = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(false)
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    sqlx::query("BEGIN DEFERRED")
+        .execute(&mut pinned_reader)
+        .await
+        .unwrap();
+    let _: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master")
+        .fetch_one(&mut pinned_reader)
+        .await
+        .unwrap();
+
+    let Err(err) = MachineLocalStore::open(&path).await else {
+        panic!("open must fail closed when WAL checkpoint truncate is busy");
+    };
+    assert!(
+        matches!(
+            err,
+            crate::MachineLocalStoreError::Database(sqlx::Error::Protocol(_))
+        ),
+        "expected protocol error from busy WAL checkpoint, got: {err:?}"
+    );
+
+    // Durable scrub-pending marker (PRAGMA user_version = 1) must be persisted.
+    sqlx::query("ROLLBACK")
+        .execute(&mut pinned_reader)
+        .await
+        .unwrap();
+    let pending_marker: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut pinned_reader)
+        .await
+        .unwrap();
+    assert_eq!(pending_marker, 1);
+    pinned_reader.close().await.unwrap();
+
+    // Once the blocking reader closes, the next open retries the scrub, clears user_version,
+    // and leaves zero legacy ciphertext bytes on disk.
+    let mut upgraded = MachineLocalStore::open(&path).await.unwrap();
+    let cleared_marker: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut upgraded.connection)
+        .await
+        .unwrap();
+    assert_eq!(cleared_marker, 0);
+    assert_all_seven_migrations_without_secrets(&mut upgraded).await;
+    upgraded.close().await.unwrap();
+
+    let main_bytes = std::fs::read(&path).unwrap();
+    assert!(
+        !main_bytes
+            .windows(marker_secret.len())
+            .any(|window| window == marker_secret.as_slice()),
+        "legacy ciphertext must be physically scrubbed from machine_local.sqlite after retry"
+    );
+    let wal_path = root.path().join("machine_local.sqlite-wal");
+    if let Ok(wal_bytes) = std::fs::read(&wal_path) {
+        assert!(
+            !wal_bytes
+                .windows(marker_secret.len())
+                .any(|window| window == marker_secret.as_slice()),
+            "legacy ciphertext must be physically scrubbed from machine_local.sqlite-wal after retry"
+        );
+    }
+}

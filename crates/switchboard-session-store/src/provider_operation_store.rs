@@ -205,11 +205,24 @@ impl ProviderOperationStore {
         .fetch_optional(&mut connection)
         .await?
         .is_some();
-        switchboard_credentials_store::rescue_legacy_provider_secrets_from_path(path).await?;
+        let scrub_pending_before: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await?;
+        if had_legacy_secret_column {
+            sqlx::query("PRAGMA secure_delete = ON")
+                .execute(&mut connection)
+                .await?;
+            switchboard_credentials_store::rescue_legacy_provider_secrets_from_path(path).await?;
+        }
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
         MIGRATOR.run_direct(None, &mut *transaction, false).await?;
-        transaction.commit().await?;
         if had_legacy_secret_column {
+            sqlx::query("PRAGMA user_version = 1")
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await?;
+        if had_legacy_secret_column || scrub_pending_before == 1 {
             scrub_dropped_credential_pages(&mut connection).await?;
         }
         validate_schema(&mut connection).await?;
@@ -813,13 +826,27 @@ pub(crate) fn encode_enum<T: Serialize>(value: T) -> Result<String, ProviderOper
 async fn scrub_dropped_credential_pages(
     connection: &mut SqliteConnection,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-        .execute(&mut *connection)
-        .await?;
+    verify_wal_checkpoint_truncate(connection).await?;
     sqlx::query("VACUUM").execute(&mut *connection).await?;
-    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+    verify_wal_checkpoint_truncate(connection).await?;
+    sqlx::query("PRAGMA user_version = 0")
         .execute(&mut *connection)
         .await?;
+    Ok(())
+}
+
+async fn verify_wal_checkpoint_truncate(
+    connection: &mut SqliteConnection,
+) -> Result<(), sqlx::Error> {
+    let (busy, log, checkpointed): (i64, i64, i64) =
+        sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_one(&mut *connection)
+            .await?;
+    if busy != 0 || log != checkpointed {
+        return Err(sqlx::Error::Protocol(format!(
+            "legacy credential WAL checkpoint did not complete (busy={busy}, log={log}, checkpointed={checkpointed})"
+        )));
+    }
     Ok(())
 }
 
