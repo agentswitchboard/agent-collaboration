@@ -7,7 +7,7 @@ use fleet_actor_identity::{
 use fleet_identity_protocol::{EnrollmentId, SessionKind};
 use serde_json::{Value, json};
 use sqlx_core::query::query;
-use sqlx_durable_object::DoTransaction;
+use sqlx_durable_object::{Do, DoTransaction};
 use workspace_ids::{CentralSessionId, MachineId, SessionId};
 
 use super::{FIXED_TIME, FIXTURE_WORKSPACE, SessionCaseError};
@@ -72,6 +72,34 @@ pub(super) fn list_page_json(result: Result<ListSessionsPage, SessionListError>)
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct StoredSessionRowSnapshot {
+    session_state: String,
+    attachment_generation: i64,
+    settled_cause: Option<String>,
+    settled_at: Option<String>,
+}
+
+pub(super) async fn stored_session_row_json(
+    transaction: &DoTransaction,
+    session_id: &CentralSessionId,
+) -> std::result::Result<Value, SessionCaseError> {
+    let row = sqlx::query_as::<Do, StoredSessionRowSnapshot>(
+        "SELECT session_state, attachment_generation, settled_cause, settled_at FROM actor_machine_sessions WHERE central_session_id = ?",
+    )
+    .bind(session_id.as_str())
+    .fetch_optional(transaction)
+    .await?;
+    Ok(row.map_or(Value::Null, |stored| {
+        json!({
+            "sessionState": stored.session_state,
+            "attachmentGeneration": stored.attachment_generation,
+            "settledCause": stored.settled_cause,
+            "settledAt": stored.settled_at,
+        })
+    }))
+}
+
 /// The caller's machine, enrolled, with the fixture workspace allowed, and
 /// `unrelated_sessions` active sessions of its own.
 pub(super) async fn seed(
@@ -100,6 +128,11 @@ pub(super) async fn seed(
             .bind(caller.machine_id.as_str()).bind(caller.enrollment_id.as_str())
             .bind(FIXTURE_WORKSPACE).bind(UNUSED_SECRET_HASH)
             .bind(FIXED_TIME).bind(FIXED_TIME).bind(FIXED_TIME)
+            .execute(transaction).await?;
+        query("WITH RECURSIVE fixture_seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM fixture_seq WHERE n < ?) INSERT INTO actor_session_address_claims (claim_id,central_session_id,machine_id,agent_session_id,created_at,updated_at) SELECT printf('019bc1c1-0000-7000-8000-%012x', n),printf('019bc1c0-0000-7000-8000-%012x', n),?,printf('unrelated-%d', n),?,? FROM fixture_seq")
+            .bind(unrelated_sessions)
+            .bind(caller.machine_id.as_str())
+            .bind(FIXED_TIME).bind(FIXED_TIME)
             .execute(transaction).await?;
     }
     Ok(())
@@ -172,6 +205,7 @@ async fn insert_identities(
 pub(super) async fn seed_old_session(
     transaction: &DoTransaction,
     caller: &SessionLookupScope,
+    claim_id: &str,
     session_id: &CentralSessionId,
     agent_session_id: &SessionId,
     registered_at: &str,
@@ -193,10 +227,12 @@ pub(super) async fn seed_old_session(
         .bind(registered_at)
         .bind(registered_at)
         .execute(transaction).await?;
-    query("INSERT INTO actor_session_address_claims (machine_id,agent_session_id,central_session_id,claimed_at) VALUES (?,?,?,?)")
+    query("INSERT INTO actor_session_address_claims (claim_id,central_session_id,machine_id,agent_session_id,created_at,updated_at) VALUES (?,?,?,?,?,?)")
+        .bind(claim_id)
+        .bind(session_id.as_str())
         .bind(caller.machine_id.as_str())
         .bind(agent_session_id.as_str())
-        .bind(session_id.as_str())
+        .bind(registered_at)
         .bind(registered_at)
         .execute(transaction).await?;
     Ok(())

@@ -73,8 +73,27 @@ function isDelegate(kind: JsonValue): boolean {
   return z.object({ kind: z.string() }).parse(kind).kind === "delegate";
 }
 
-export function endCommand(target: JsonValue): JsonValue {
-  return { kind: "end", request: { target, cause: endCause } };
+export type EndTarget =
+  | {
+      readonly kind: "centralId";
+      readonly sessionId: string;
+      readonly attachmentGeneration?: number;
+    }
+  | {
+      readonly kind: "address";
+      readonly agentSessionId: string;
+    };
+
+export function endCommand(target: EndTarget): JsonValue {
+  const wireTarget: JsonValue =
+    target.kind === "centralId"
+      ? {
+          kind: "centralId",
+          sessionId: target.sessionId,
+          attachmentGeneration: target.attachmentGeneration ?? 1,
+        }
+      : { kind: "address", agentSessionId: target.agentSessionId };
+  return { kind: "end", request: { target: wireTarget, cause: endCause } };
 }
 
 export function authenticateCommand(session: string, secret: string): JsonValue {
