@@ -125,6 +125,7 @@ pub(super) async fn send_welcome_backlog(
     connection: &ValidatedMachineConnection,
     offers: &mut SocketDirectMailOffers,
     direct_only: bool,
+    session_filter: Option<&workspace_ids::CentralSessionId>,
 ) -> bool {
     let attachment = connection.attachment();
     let mut cursor = None;
@@ -133,7 +134,7 @@ pub(super) async fn send_welcome_backlog(
             biased;
             () = writes.stop.cancelled() => { writes.close_if_authority_cancelled(socket).await; return false; }
             () = writes.replaced.cancelled() => { writes.close_if_authority_cancelled(socket).await; return false; }
-            page = runtime.windowed_welcome_page(&attachment, cursor.as_ref()) => page,
+            page = runtime.windowed_welcome_page_for_session(&attachment, cursor.as_ref(), session_filter) => page,
         };
         let rows = match page {
             Ok(WelcomeDeliveryPage::Ready(rows)) => rows,
@@ -188,10 +189,10 @@ pub(super) async fn resume_deferred_mail(
         })
         .await;
     match ready {
-        Some(Ok(true)) => {
-            send_welcome_backlog(socket, writes, runtime, connection, offers, true).await
+        Some(Ok(outcome)) if outcome.scan_deferred => {
+            send_welcome_backlog(socket, writes, runtime, connection, offers, true, None).await
         }
-        Some(Ok(false)) => true,
+        Some(Ok(_)) => true,
         Some(Err(error)) => {
             tracing::warn!(?error, "central could not inspect deferred mail");
             writes

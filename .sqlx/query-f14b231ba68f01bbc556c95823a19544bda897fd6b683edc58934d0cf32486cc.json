@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE actor_machine_sessions SET secret_hash=?, updated_at=?\nWHERE central_session_id=? AND session_state='active' AND secret_binding_state='unconfirmed' AND secret_hash=? AND attachment_generation=1\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "f14b231ba68f01bbc556c95823a19544bda897fd6b683edc58934d0cf32486cc"
+}

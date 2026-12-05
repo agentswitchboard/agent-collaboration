@@ -20,7 +20,7 @@ use central_link_protocol::{
 use central_storage::StoreFailure;
 use collaboration_central_core::{
     FailedScheduleStart, RejectedS4bDue, S4bDueApplied, S4bDueWork, S4bScheduleTransactions,
-    TYPED_LINK_CALL_TIMEOUT,
+    ScheduleStartWriteCheck, TYPED_LINK_CALL_TIMEOUT,
 };
 use fleet_engine::{CheckedDueFailure, FailureRecord};
 use fleet_identity_protocol::OrganizationId;
@@ -149,6 +149,21 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
         }))
     }
 
+    fn schedule_start_is_owed(
+        &self,
+        check: ScheduleStartWriteCheck,
+    ) -> BoxFuture<'_, Result<bool, StoreFailure>> {
+        Box::pin(SendFuture::new(async move {
+            check
+                .check(
+                    &mut statement_store::WorkerExecutorLender::from_storage_executor(
+                        &**self.host.connection,
+                    ),
+                )
+                .await
+        }))
+    }
+
     fn is_machine_connected_for_schedules(&self, machine: &MachineId) -> bool {
         schedule_socket(&self.host.state, machine).is_some()
     }
@@ -173,6 +188,12 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                 MacCall::StartScheduleRun(start_schedule_run_envelope(organization.clone(), start));
             let address = MacCallAddress::from(&request);
             let deadline = clock.now().after(TYPED_LINK_CALL_TIMEOUT);
+            #[cfg(feature = "test-support")]
+            runtime
+                .runtime()
+                .pause_points()
+                .reached_central(fleet_runtime::PausePoint::BeforeScheduleStartWrite)
+                .await;
             let write = async {
                 let _turn = runtime.runtime().take_central_turn_for_admission().await;
                 if !is_current_socket(state, &socket, address.machine_id()) {
@@ -189,6 +210,15 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                         return Err(CallFailure::NeverReached);
                     }
                     Err(_) => return Err(CallFailure::NeverReached),
+                }
+                if let MacCall::StartScheduleRun(envelope) = &request {
+                    match runtime
+                        .schedule_start_is_owed_in_held_turn(&attachment.authority, &envelope.body)
+                        .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) | Err(_) => return Err(CallFailure::NeverReached),
+                    }
                 }
                 let remaining_ms = deadline
                     .unix_millis()

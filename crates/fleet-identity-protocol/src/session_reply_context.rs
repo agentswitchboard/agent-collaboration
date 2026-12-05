@@ -198,7 +198,7 @@ impl EndReplyContext {
         reply: EndFleetSessionReply,
     ) -> Result<EndSessionOutcome, SessionReplyMismatch> {
         let check_address = |answered: &CentralSessionId, address: &SessionRef| match &self.target {
-            EndSessionTarget::CentralId { session_id } if session_id != answered => {
+            EndSessionTarget::CentralId { session_id, .. } if session_id != answered => {
                 Err(SessionReplyMismatch::EndedOtherSession)
             }
             EndSessionTarget::Address { agent_session_id }

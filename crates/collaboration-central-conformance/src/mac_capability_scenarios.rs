@@ -166,18 +166,26 @@ pub async fn exchange_direct_mail(
     else {
         return Err("direct mail was not queued".into());
     };
-    assert!(
-        matches!(receive_frame(socket).await?, LinkFrame::Data(DataFrame::Deliver { message, .. }) if message.message_id() == &message_id)
-    );
+    let LinkFrame::Data(DataFrame::Deliver {
+        message,
+        target_generation,
+        ..
+    }) = receive_frame(socket).await?
+    else {
+        return Err("expected direct mail delivery offer".into());
+    };
+    assert_eq!(message.message_id(), &message_id);
     let correlation_id = format!("019f0000-0000-7000-8000-{:012x}", 0x6200 + ordinal).parse()?;
     let receipts = ReceiptBatch::new(vec![
         Receipt {
             message_id: message_id.clone(),
             kind: ReceiptKind::Delivered { arrived_at: now },
+            target_generation,
         },
         Receipt {
             message_id,
             kind: ReceiptKind::Seen { completed_at: now },
+            target_generation,
         },
     ])?;
     send_frame(

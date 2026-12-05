@@ -71,7 +71,11 @@ async fn execute(
     let mut tx = Lent(connection);
     let reply = ScheduleService::new(&mut tx)
         .execute(actor, &operation, &mut Context { now, ids }, |_, _| {
-            Box::pin(async { Ok(true) })
+            Box::pin(async {
+                Ok(crate::AdmittedScheduleRecipient::Admitted {
+                    central_session_id: None,
+                })
+            })
         })
         .await
         .unwrap()
@@ -177,7 +181,13 @@ async fn decoded_schedules_refuse_identity_disagreement() {
                     now: mark(0),
                     ids: &mut ids
                 },
-                |_, _| Box::pin(async { Ok(true) }),
+                |_, _| {
+                    Box::pin(async {
+                        Ok(crate::AdmittedScheduleRecipient::Admitted {
+                            central_session_id: None,
+                        })
+                    })
+                },
             )
             .await,
         Err(StoreFailure::Corrupt { .. })
@@ -231,6 +241,7 @@ async fn schedules_and_runs_page_under_the_byte_budget_without_skipping() {
                 service
                     .report_run_outcome(
                         &target.machine_id,
+                        None,
                         &run,
                         start.attempt,
                         outcome,
@@ -355,6 +366,7 @@ async fn inclusive_end_fires_then_retention_releases_the_thread_only_after_60_da
             service
                 .report_run_outcome(
                     &target.machine_id,
+                    None,
                     &start.run_id,
                     start.attempt,
                     outcome,
@@ -422,7 +434,9 @@ async fn failed_dispatch_is_retried_without_leaving_a_starting_run() {
         ids: &mut ids,
     };
     let ScheduleDueResult::Applied {
-        start: Some(start), ..
+        start: Some(start),
+        dispatched_attachment,
+        ..
     } = service
         .fire_schedule(schedule.schedule_id(), due, &|_| true, &mut context)
         .await
@@ -434,7 +448,10 @@ async fn failed_dispatch_is_retried_without_leaving_a_starting_run() {
         .record_start_dispatch_failed(
             &start.run_id,
             start.attempt,
-            crate::StartFailureReason::MacOffline,
+            crate::StartDispatchFailure::UnsentFirstOffer {
+                reason: crate::StartFailureReason::MacOffline,
+                dispatched_attachment: dispatched_attachment.map(|attachment| *attachment),
+            },
             &mut context,
         )
         .await
@@ -484,6 +501,7 @@ async fn a_submillisecond_acceptance_arms_an_executable_timeout() {
         service
             .report_run_outcome(
                 &target.machine_id,
+                None,
                 &start.run_id,
                 start.attempt,
                 RunOutcome::Accepted { accepted_at },

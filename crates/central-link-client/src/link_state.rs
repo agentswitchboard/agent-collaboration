@@ -138,6 +138,7 @@ pub enum ClientEvent {
         message: Box<DeliveryMessage>,
         sender: ResolvedSender,
         time_left: Option<TimeLeft>,
+        target_generation: Option<central_link_protocol::AttachmentGeneration>,
     },
     ReceiptResults {
         correlation_id: CorrelationId,
@@ -485,10 +486,12 @@ impl LinkClient {
                 message,
                 sender,
                 time_left,
+                target_generation,
             }) => Ok(ClientEvent::Deliver {
                 message,
                 sender,
                 time_left,
+                target_generation,
             }),
             LinkFrame::Data(DataFrame::ReceiptResults {
                 correlation_id,

@@ -303,7 +303,7 @@ async fn native_answers_held_at_the_reader_exhaust_slots_expire_and_do_not_repla
     assert!(matches!(calls.call::<EndFleetSessionRpc>(
         central.organization_id.clone(),
         serde_json::from_value(json!({
-            "target":{"kind":"centralId","sessionId":"019f0000-0000-7000-8000-000000000002"},
+            "target":{"kind":"centralId","sessionId":"019f0000-0000-7000-8000-000000000002","attachmentGeneration":1},
             "cause":{"kind":"givenUp"}
         })).unwrap(),
         deadline,

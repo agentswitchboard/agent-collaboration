@@ -76,11 +76,16 @@ async fn a_gone_session_or_a_replaced_incarnation_fails_the_hand_off_with_no_off
         Some(live),
     )
     .await;
-    sqlx::query("UPDATE actor_machine_sessions SET central_session_id='019bc1c0-0000-7000-8000-0000000000ff' WHERE agent_session_id='target'")
+    sqlx::query("UPDATE automation_wakes SET target_central_session_id=NULL WHERE wake_id=?")
+        .bind(guarded.as_str())
+        .execute(&mut replaced)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE actor_machine_sessions SET central_session_id='019bc1c0-0000-7000-8000-0000000000ff' WHERE current_agent_session_id='target'")
         .execute(&mut replaced).await.unwrap();
     let (mut ended, gone) = fired_store(&mut ids).await;
     sqlx::query(
-        "UPDATE actor_machine_sessions SET session_state='ended' WHERE agent_session_id='target'",
+        "UPDATE actor_machine_sessions SET session_state='ended' WHERE current_agent_session_id='target'",
     )
     .execute(&mut ended)
     .await
@@ -122,7 +127,12 @@ async fn a_guarded_offer_carries_its_guard_and_a_retry_checks_it_again() {
     let wake_id = wake_with(&mut connection, &mut ids, 51, timing, expiry, Some(live)).await;
     let _ = fire_with(&mut connection, &mut ids, &wake_id, at(5), disconnected).await;
     let (delivery, ..) = delivery_row(&mut connection, &wake_id).await;
-    sqlx::query("UPDATE actor_machine_sessions SET central_session_id='019bc1c0-0000-7000-8000-0000000000ff' WHERE agent_session_id='target'")
+    sqlx::query("UPDATE automation_wakes SET target_central_session_id=NULL WHERE wake_id=?")
+        .bind(wake_id.as_str())
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE actor_machine_sessions SET central_session_id='019bc1c0-0000-7000-8000-0000000000ff' WHERE current_agent_session_id='target'")
         .execute(&mut connection).await.unwrap();
 
     // Act
@@ -146,7 +156,7 @@ async fn a_guarded_offer_carries_its_guard_and_a_retry_checks_it_again() {
 
     // And with the incarnation back, a fresh guarded wake's offer names the guard and mode.
     sqlx::query(
-        "UPDATE actor_machine_sessions SET central_session_id=? WHERE agent_session_id='target'",
+        "UPDATE actor_machine_sessions SET central_session_id=? WHERE current_agent_session_id='target'",
     )
     .bind(live)
     .execute(&mut connection)

@@ -8,16 +8,16 @@ use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
 use std::{future::Future, pin::Pin};
-use workspace_ids::SessionRef;
+use workspace_ids::{CentralSessionId, SessionRef};
 use workspace_model::{operation_content_digest, s4b_schedule_wire as wire};
 
 use crate::s4b_schedule_errors::{failure, finished, not_found, refusal};
 use crate::s4b_schedule_repository::{ScheduleRepository, StoredReceipt};
-use crate::s4b_schedule_store_rows::{decode_json, json, token};
+use crate::s4b_schedule_store_rows::{StoredScheduleEntry, decode_json, json, token};
 use crate::s4b_schedule_views::schedule_summary;
 use crate::{
     RunTimeoutSeconds, ScheduleActor, ScheduleDefinition, ScheduleEnd, ScheduleEvent,
-    ScheduleMachine, ScheduleRecord, ThreadOwnership, admit_schedule, can_mutate_schedule,
+    ScheduleMachine, ThreadOwnership, admit_schedule, can_mutate_schedule,
 };
 use wire::{
     ScheduleAnswer, ScheduleCommandReply, ScheduleErrorCode as Code, ScheduleOperation,
@@ -28,11 +28,20 @@ pub struct ScheduleService<'tx, T> {
     pub(crate) repository: ScheduleRepository<'tx, T>,
 }
 
+/// Result of checking a schedule target session on creation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AdmittedScheduleRecipient {
+    Refused,
+    Admitted {
+        central_session_id: Option<CentralSessionId>,
+    },
+}
+
 pub type ScheduleRecipientAdmission<T> = for<'check> fn(
     &'check mut T,
     &'check SessionRef,
 ) -> Pin<
-    Box<dyn Future<Output = Result<bool, StoreFailure>> + Send + 'check>,
+    Box<dyn Future<Output = Result<AdmittedScheduleRecipient, StoreFailure>> + Send + 'check>,
 >;
 
 impl<'tx, T> ScheduleService<'tx, T> {
@@ -66,7 +75,8 @@ where
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     /// Returns no reply when a fresh create fails recipient admission. No receipt is stored.
@@ -102,12 +112,25 @@ where
                     wire::ScheduleNextAction::RefreshThenDecide,
                 )?,
                 None => {
-                    if let ScheduleOperation::Create { target, .. } = operation
-                        && !admit_recipient(self.repository.tx, target).await?
-                    {
-                        return Ok(None);
-                    }
-                    let result = self.write(actor, operation, context).await?;
+                    let target_central_session_id =
+                        if let ScheduleOperation::Create { target, .. } = operation {
+                            match admit_recipient(self.repository.tx, target).await? {
+                                AdmittedScheduleRecipient::Refused => return Ok(None),
+                                AdmittedScheduleRecipient::Admitted { central_session_id } => {
+                                    central_session_id
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                    let result = self
+                        .write(
+                            actor,
+                            operation,
+                            context,
+                            target_central_session_id.as_ref(),
+                        )
+                        .await?;
                     self.repository
                         .save_receipt(
                             id.as_str(),
@@ -141,62 +164,51 @@ where
         actor: &ScheduleActor,
         operation: &ScheduleOperation,
         context: &mut Context<'_>,
+        target_central_session_id: Option<&CentralSessionId>,
     ) -> Result<ScheduleResult, StoreFailure> {
         use ScheduleOperation as Op;
-        let event = match operation {
-            Op::Create {
-                operation_id,
-                target,
-                thread_ownership,
-                timing,
-                ends_at,
-                instruction,
-                run_timeout_seconds,
-            } => {
-                let existing = self.repository.schedules_on_target(target).await?;
-                let definition = ScheduleDefinition {
-                    caller: actor.clone(),
-                    target: target.clone(),
-                    ownership: match thread_ownership {
-                        wire::ThreadOwnership::OwnThread => ThreadOwnership::OwnThread,
-                        wire::ThreadOwnership::ExistingSession => ThreadOwnership::ExistingSession,
-                    },
-                    timing: timing.clone(),
-                    instruction: instruction.clone(),
-                    run_timeout: checked_timeout(*run_timeout_seconds)?,
-                    ends_at: match *ends_at {
-                        wire::ScheduleEnd::None {} => ScheduleEnd::None {},
-                        wire::ScheduleEnd::At { at } => ScheduleEnd::At { at },
-                    },
-                };
-                let record = match admit_schedule(definition, &existing, context) {
-                    Ok(record) => record,
-                    Err(error) => return refusal(operation, error),
-                };
-                let schedule = Box::new(schedule_summary(&record)?);
-                self.repository.save_schedule(None, &record).await?;
-                return Ok(ScheduleResult::Answered(ScheduleAnswer::Created {
-                    operation_id: operation_id.clone(),
-                    schedule,
-                }));
-            }
-            Op::UpdateInstruction { instruction, .. } => ScheduleEvent::UpdateInstruction {
-                by: actor.clone(),
+        if let Op::Create {
+            operation_id,
+            target,
+            thread_ownership,
+            timing,
+            ends_at,
+            instruction,
+            run_timeout_seconds,
+        } = operation
+        {
+            let existing = self
+                .repository
+                .schedules_on_target(target, target_central_session_id)
+                .await?;
+            let definition = ScheduleDefinition {
+                caller: actor.clone(),
+                target: target.clone(),
+                ownership: match thread_ownership {
+                    wire::ThreadOwnership::OwnThread => ThreadOwnership::OwnThread,
+                    wire::ThreadOwnership::ExistingSession => ThreadOwnership::ExistingSession,
+                },
+                timing: timing.clone(),
                 instruction: instruction.clone(),
-            },
-            Op::UpdateTimeout {
-                run_timeout_seconds,
-                ..
-            } => ScheduleEvent::UpdateTimeout {
-                by: actor.clone(),
-                timeout: checked_timeout(*run_timeout_seconds)?,
-            },
-            Op::Disable { .. } => ScheduleEvent::Disable { by: actor.clone() },
-            Op::Enable { .. } => ScheduleEvent::Enable { by: actor.clone() },
-            Op::List { .. } | Op::Show { .. } | Op::RunsList { .. } | Op::RunShow { .. } => {
-                return Err(corrupt("schedule write"));
-            }
-        };
+                run_timeout: checked_timeout(*run_timeout_seconds)?,
+                ends_at: match *ends_at {
+                    wire::ScheduleEnd::None {} => ScheduleEnd::None {},
+                    wire::ScheduleEnd::At { at } => ScheduleEnd::At { at },
+                },
+            };
+            let record = match admit_schedule(definition, &existing, context) {
+                Ok(record) => record,
+                Err(error) => return refusal(operation, error),
+            };
+            let schedule = Box::new(schedule_summary(&record)?);
+            self.repository
+                .save_schedule(None, &record, target_central_session_id)
+                .await?;
+            return Ok(ScheduleResult::Answered(ScheduleAnswer::Created {
+                operation_id: operation_id.clone(),
+                schedule,
+            }));
+        }
         let id = operation
             .schedule_id()
             .ok_or_else(|| corrupt("schedule_id"))?;
@@ -204,12 +216,54 @@ where
             .operation_id()
             .ok_or_else(|| corrupt("operation_id"))?
             .clone();
-        let Some(record) = self.repository.schedule(id).await? else {
+        let Some(entry) = self.repository.schedule_entry(id).await? else {
             return not_found(operation, Code::ScheduleNotFound);
         };
-        if let Err(error) = can_mutate_schedule(actor, &record) {
+        let caller_central = match actor {
+            ScheduleActor::Session { session } => self.repository.live_session(session).await?,
+            ScheduleActor::Person { .. } | ScheduleActor::Owner { .. } => None,
+        };
+        let effective_actor = if can_mutate_schedule(actor, &entry.record).is_ok() {
+            actor.clone()
+        } else if matches!(actor, ScheduleActor::Session { .. })
+            && caller_central.is_some()
+            && caller_central == entry.target_central_session_id
+        {
+            ScheduleActor::Session {
+                session: entry.record.target.clone(),
+            }
+        } else if let Err(error) = can_mutate_schedule(actor, &entry.record) {
             return refusal(operation, error);
-        }
+        } else {
+            actor.clone()
+        };
+        let event = match operation {
+            Op::UpdateInstruction { instruction, .. } => ScheduleEvent::UpdateInstruction {
+                by: effective_actor,
+                instruction: instruction.clone(),
+            },
+            Op::UpdateTimeout {
+                run_timeout_seconds,
+                ..
+            } => ScheduleEvent::UpdateTimeout {
+                by: effective_actor,
+                timeout: checked_timeout(*run_timeout_seconds)?,
+            },
+            Op::Disable { .. } => ScheduleEvent::Disable {
+                by: effective_actor,
+            },
+            Op::Enable { .. } => ScheduleEvent::Enable {
+                by: effective_actor,
+            },
+            Op::Create { .. }
+            | Op::List { .. }
+            | Op::Show { .. }
+            | Op::RunsList { .. }
+            | Op::RunShow { .. } => {
+                return Err(corrupt("schedule write"));
+            }
+        };
+        let record = entry.record;
         let (next, _) = match ScheduleMachine::transition(&record, event, context) {
             Ok(transition) => transition,
             Err(TransitionError::Domain(error)) => return refusal(operation, error),
@@ -218,7 +272,13 @@ where
         };
         let schedule = Box::new(schedule_summary(&next)?);
         if next != record {
-            self.repository.save_schedule(Some(&record), &next).await?;
+            self.repository
+                .save_schedule(
+                    Some(&record),
+                    &next,
+                    entry.target_central_session_id.as_ref(),
+                )
+                .await?;
         }
         let answer = match operation {
             Op::UpdateInstruction { .. } => ScheduleAnswer::InstructionUpdated {
@@ -286,15 +346,34 @@ where
         &mut self,
         id: &crate::ScheduleRunId,
         attempt: crate::StartAttempt,
-        reason: crate::StartFailureReason,
+        failure: crate::StartDispatchFailure,
         context: &mut Context<'_>,
     ) -> Result<(), StoreFailure> {
         crate::s4b_schedule_execution::record_start_dispatch_failed(
             &mut self.repository,
             id,
             attempt,
-            reason,
+            failure,
             context,
+        )
+        .await
+    }
+
+    pub async fn schedule_start_is_owed(
+        &mut self,
+        id: &crate::ScheduleRunId,
+        attempt: crate::StartAttempt,
+        machine: &workspace_ids::MachineId,
+        enrollment: &str,
+        session_id: &workspace_ids::SessionId,
+    ) -> Result<bool, StoreFailure> {
+        crate::s4b_schedule_execution::schedule_start_is_owed(
+            &mut self.repository,
+            id,
+            attempt,
+            machine,
+            enrollment,
+            session_id,
         )
         .await
     }
@@ -302,6 +381,7 @@ where
     pub async fn report_run_outcome(
         &mut self,
         machine: &workspace_ids::MachineId,
+        enrollment: Option<&str>,
         run_id: &crate::ScheduleRunId,
         attempt: crate::StartAttempt,
         outcome: crate::s4b_run_reports::RunOutcome,
@@ -310,6 +390,7 @@ where
         crate::s4b_run_reports::report_run_outcome(
             &mut self.repository,
             machine,
+            enrollment,
             run_id,
             attempt,
             outcome,
@@ -319,8 +400,15 @@ where
     }
 }
 
-pub(crate) fn visible(actor: &ScheduleActor, record: &ScheduleRecord) -> bool {
-    can_mutate_schedule(actor, record).is_ok()
+pub(crate) fn visible_entry(
+    actor: &ScheduleActor,
+    caller_central: Option<&CentralSessionId>,
+    entry: &StoredScheduleEntry,
+) -> bool {
+    can_mutate_schedule(actor, &entry.record).is_ok()
+        || (matches!(actor, ScheduleActor::Session { .. })
+            && caller_central.is_some()
+            && caller_central == entry.target_central_session_id.as_ref())
 }
 
 fn checked_timeout(timeout: wire::RunTimeoutSeconds) -> Result<RunTimeoutSeconds, StoreFailure> {

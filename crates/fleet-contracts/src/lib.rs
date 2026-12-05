@@ -23,11 +23,13 @@ mod workspace_directory;
 mod workspace_rpc;
 
 pub use central_link_protocol::session_lifecycle_rpc::{
-    EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
+    AuthorizeSessionReattachmentRpc, EndFleetSessionRpc, EndedSessionsSinceRpc, ReattachSessionRpc,
+    RegisterFleetSessionRpc,
 };
 pub use central_observation::CentralObservation;
 pub use client_id::ClientId;
 pub use event_completion::{AlarmNotPublished, AlarmResult, EventCompletion, EventCompletionHook};
+pub use fleet_identity_protocol::{AttachmentGeneration, EnrollmentId};
 pub use issuer_refusals::{IssuerKeysUnavailable, IssuerSignatureRefusal};
 pub use machine_connection::{
     EnrollmentInvalidation, LiveMachineConnection, MachineConnectionAttachment,

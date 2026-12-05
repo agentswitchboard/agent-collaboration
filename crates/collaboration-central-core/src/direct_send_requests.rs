@@ -6,7 +6,7 @@ use fleet_mail::{
     RetainedDirectSend, RetainedDirectSendRead,
 };
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
-use workspace_ids::{ActorIdentityId, SwitchboardBotId};
+use workspace_ids::{ActorIdentityId, WorkspaceBotId};
 use workspace_model::{Identity, Timestamp, central_mail as mail};
 
 impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
@@ -91,9 +91,11 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         else {
             return Err(corrupt("direct send operation"));
         };
-        if let Some(reason) = self.recipient_refusal_held(organization, &to).await? {
-            return Ok(Reply::Refused(reason));
-        }
+        let target_central_session_id =
+            match self.recipient_standing_held(organization, &to).await? {
+                Ok(session_id) => Some(session_id),
+                Err(reason) => return Ok(Reply::Refused(reason)),
+            };
         if !crate::workspace_collaboration_checkpoints::admit_direct_send_held(
             self.execution.statement_host(),
             &identity,
@@ -120,6 +122,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     delivery,
                     reply_to,
                 },
+                target_central_session_id,
                 sent_at,
                 accepted_at: now,
                 ids: self.execution.shared_ids(),
@@ -148,14 +151,14 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         Ok(answer)
     }
 
-    /// Production CP1 direct-send entry for a registered Switchboard bot (`actor_switchboard_bots`):
+    /// Production CP1 direct-send entry for a registered Workspace bot (`actor_workspace_bots`):
     /// holds the central turn, enforces `runtime_request_log` 24h idempotency/reuse, enforces live
     /// bot status, live recipient session home workspace, live recipient `login_machine_allowances`,
-    /// and live bilateral `W <-> W2` authorization via `admit_switchboard_bot_direct_send_to_session_held`,
+    /// and live bilateral `W <-> W2` authorization via `admit_workspace_bot_direct_send_to_session_held`,
     /// then enqueues the durable `mail_messages` row owned by the bot's `ActorIdentityId`.
-    pub async fn send_direct_message_from_switchboard_bot(
+    pub async fn send_direct_message_from_workspace_bot(
         &self,
-        bot_id: &SwitchboardBotId,
+        bot_id: &WorkspaceBotId,
         request: mail::CentralMailRequest,
     ) -> Result<mail::CentralMailResult, StoreFailure> {
         use mail::{
@@ -168,7 +171,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
         let caller_actor: ActorIdentityId = bot_id
             .as_str()
             .parse()
-            .map_err(|_| corrupt("actor_switchboard_bots.bot_id"))?;
+            .map_err(|_| corrupt("actor_workspace_bots.bot_id"))?;
         let request_key = DirectSendRequestKey {
             request_id: request.request_id.clone(),
             digest,
@@ -229,7 +232,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             return Err(corrupt("direct send operation"));
         };
         let Some(admitted_bot) =
-            crate::switchboard_bot_boundary::admit_switchboard_bot_direct_send_to_session_held(
+            crate::workspace_bot_boundary::admit_workspace_bot_direct_send_to_session_held(
                 self.execution.statement_host(),
                 bot_id,
                 &to,
@@ -240,20 +243,22 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 workspace_model::RefusalReason::WorkspaceNotAllowed,
             )));
         };
-        if self
-            .recipient_refusal_held(self.execution.organization(), &to)
+        let target_central_session_id = match self
+            .recipient_standing_held(self.execution.organization(), &to)
             .await?
-            .is_some()
         {
-            return Ok(Reply::Refused(Refusal::Workspace(
-                workspace_model::RefusalReason::WorkspaceNotAllowed,
-            )));
-        }
+            Ok(session_id) => Some(session_id),
+            Err(_) => {
+                return Ok(Reply::Refused(Refusal::Workspace(
+                    workspace_model::RefusalReason::WorkspaceNotAllowed,
+                )));
+            }
+        };
         let caller: ActorIdentityId = admitted_bot
             .bot_id()
             .as_str()
             .parse()
-            .map_err(|_| corrupt("actor_switchboard_bots.bot_id"))?;
+            .map_err(|_| corrupt("actor_workspace_bots.bot_id"))?;
         let result = self
             .direct_messages
             .apply_direct_send(AdmittedDirectSend {
@@ -265,6 +270,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     delivery,
                     reply_to,
                 },
+                target_central_session_id,
                 sent_at,
                 accepted_at: now,
                 ids: self.execution.shared_ids(),

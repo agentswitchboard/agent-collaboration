@@ -204,6 +204,7 @@ impl CompositionStore {
         let request = EndFleetSession {
             target: EndSessionTarget::CentralId {
                 session_id: session.clone(),
+                attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
             },
             cause: RouterEndCause::GivenUp {},
         };

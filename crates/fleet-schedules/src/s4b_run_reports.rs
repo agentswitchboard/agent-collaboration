@@ -72,6 +72,7 @@ pub enum RunReportResult {
 pub(crate) async fn report_run_outcome<T: CentralTransaction>(
     repository: &mut ScheduleRepository<'_, T>,
     machine: &MachineId,
+    enrollment: Option<&str>,
     run_id: &ScheduleRunId,
     attempt: StartAttempt,
     outcome: RunOutcome,
@@ -83,13 +84,27 @@ where
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let Some(run) = repository.run(run_id.as_str()).await? else {
+    let Some(entry) = repository.run_entry(run_id.as_str()).await? else {
         return Ok(RunReportResult::UnknownRun);
     };
-    if &run.target.machine_id != machine {
+    let authorized_machine = entry
+        .dispatched_attachment
+        .as_ref()
+        .map_or(&entry.record.target.machine_id, |saved| {
+            &saved.target.machine_id
+        });
+    if authorized_machine != machine {
+        return Ok(RunReportResult::WrongMachine);
+    }
+    if let (Some(saved), Some(caller_enrollment)) =
+        (entry.dispatched_attachment.as_ref(), enrollment)
+        && let Some(saved_enrollment) = saved.enrollment_id.as_deref()
+        && saved_enrollment != caller_enrollment
+    {
         return Ok(RunReportResult::WrongMachine);
     }
     let key = outcome.key(attempt);
@@ -101,9 +116,23 @@ where
             RunReportResult::StaleAttempt
         });
     }
-    if run.retry_count != attempt {
+    if entry.record.retry_count != attempt {
         return Ok(RunReportResult::StaleAttempt);
     }
+    // While an attempt is still `Starting`, a retired/moved/ABA old attachment
+    // MUST NOT promote it into `Running` (or reject it into `Retrying`); it must
+    // remain `Starting` and settle to `StartUnconfirmed` at the takeup deadline.
+    // Once Central already recorded `Running`, the original holder's settlement
+    // (`TurnFinished` / `TurnFailed`) remains authorized above.
+    if matches!(entry.record.state, crate::ScheduleRunState::Starting { .. })
+        && !crate::s4b_schedule_execution::starting_attempt_matches_current_attachment(
+            repository, &entry, attempt, None,
+        )
+        .await?
+    {
+        return Ok(RunReportResult::StaleAttempt);
+    }
+    let run = entry.record;
     let Some((next, _)) = checked(ScheduleRunMachine::transition(
         &run,
         outcome.event(attempt),
@@ -114,7 +143,14 @@ where
     };
     let event_id: ChangeId = mint(context.ids).map_err(|_| StoreFailure::Unavailable)?;
     let payload = json(&outcome, "run report")?;
-    repository.save_run(Some(&run), &next).await?;
+    repository
+        .save_run(
+            Some(&run),
+            &next,
+            entry.target_central_session_id.as_ref(),
+            entry.dispatched_attachment.as_ref(),
+        )
+        .await?;
     repository
         .save_report(
             run_id,

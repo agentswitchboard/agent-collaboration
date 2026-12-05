@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT central_session_id FROM actor_session_address_claims WHERE machine_id=? AND agent_session_id=?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "central_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_session_address_claims",
+            "name": "central_session_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2e4e715eb9bec8b90dc5e251429f57d39ee1e6c0dddb1402937945c4d96f8d31"
+}

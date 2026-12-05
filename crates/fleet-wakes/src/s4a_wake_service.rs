@@ -113,9 +113,7 @@ where
                     .live_session(target)
                     .await?
                 {
-                    Some(id) => Ok(SessionRecipientStanding::Live {
-                        session_id: id.parse().map_err(|_| corrupt("test recipient"))?,
-                    }),
+                    Some(session_id) => Ok(SessionRecipientStanding::Live { session_id }),
                     None => Ok(SessionRecipientStanding::Missing),
                 }
             })
@@ -174,7 +172,8 @@ where
                                         WakeFieldName::Target,
                                         WakeNextAction::FixRequest,
                                     )),
-                                    SessionRecipientStanding::WorkspaceNotAllowed => {
+                                    SessionRecipientStanding::WorkspaceNotAllowed
+                                    | SessionRecipientStanding::Detached { .. } => {
                                         Err(Refusal::not_authorized(WakeFieldName::Target))
                                     }
                                     SessionRecipientStanding::Live { session_id } => Ok(session_id),
@@ -306,12 +305,20 @@ where
     ) -> Result<WakeAnswer, StoreFailure> {
         let visibility = match caller {
             WakeCaller::Owner { .. } => None,
-            WakeCaller::Session { session } => Some(WakeVisibility {
-                creator_key: creator_key(&WakeCreator::Session {
-                    session: session.clone(),
-                }),
-                target: session.clone(),
-            }),
+            WakeCaller::Session { session } => {
+                let central_session_id = self.repository.live_session(session).await?;
+                Some(WakeVisibility {
+                    creator_key: creator_key(&WakeCreator::Session {
+                        session: session.clone(),
+                    }),
+                    target: session.clone(),
+                    central_session_id,
+                })
+            }
+        };
+        let target_central_session_id = match target {
+            Some(target) => self.repository.live_session(target).await?,
+            None => None,
         };
         let page = usize::from(limit.get());
         let mut wakes = self
@@ -320,6 +327,7 @@ where
                 after: after.cloned(),
                 state: state.map(filter_state),
                 target: target.cloned(),
+                target_central_session_id,
                 visibility,
                 fetch: i64::from(limit.get()) + 1,
             })
@@ -432,6 +440,24 @@ where
         }))
     }
 
+    async fn caller_may_manage_record(
+        &mut self,
+        caller: &WakeCaller,
+        record: &WakeRecord,
+    ) -> Result<bool, StoreFailure> {
+        let definition = &record.wake.definition;
+        if caller.may_manage(&definition.creator, &definition.message.target) {
+            return Ok(true);
+        }
+        let WakeCaller::Session { session } = caller else {
+            return Ok(false);
+        };
+        let Some(target_central) = &record.target_central_session_id else {
+            return Ok(false);
+        };
+        Ok(self.repository.live_session(session).await?.as_ref() == Some(target_central))
+    }
+
     /// The wake, when the caller is its creator, its target session or the owner.
     pub(crate) async fn visible_wake(
         &mut self,
@@ -441,8 +467,7 @@ where
         let Some(record) = self.repository.wake(wake_id).await? else {
             return Ok(Err(Refusal::wake_not_found()));
         };
-        let definition = &record.wake.definition;
-        if !caller.may_manage(&definition.creator, &definition.message.target) {
+        if !self.caller_may_manage_record(caller, &record).await? {
             return Ok(Err(Refusal::not_authorized(WakeFieldName::WakeId)));
         }
         Ok(Ok(record))
@@ -464,11 +489,10 @@ where
         let Some(wake) = self.repository.wake(&wake_id).await? else {
             return Err(corrupt("automation_wake_deliveries.wake_id"));
         };
-        let definition = &wake.wake.definition;
-        if !caller.may_manage(&definition.creator, &definition.message.target) {
+        if !self.caller_may_manage_record(caller, &wake).await? {
             return Ok(Err(Refusal::not_authorized(WakeFieldName::DeliveryId)));
         }
-        let record = stored.decode(&definition.creator)?;
+        let record = stored.decode(&wake.wake.definition.creator)?;
         Ok(Ok((wake, record)))
     }
 }

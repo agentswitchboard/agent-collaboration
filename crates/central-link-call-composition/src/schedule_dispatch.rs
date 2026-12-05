@@ -55,7 +55,7 @@ where
     Db::Arguments: IntoArguments<Db>,
     String: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     Option<String>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    Option<i64>: Type<Db> + for<'row> Decode<'row, Db>,
+    Option<i64>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     i64: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     for<'row> &'row str: ColumnIndex<Db::Row>,
 {
@@ -84,6 +84,7 @@ where
                     Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
                 },
                 committed_delivery: None,
+                mail_backlog_ready: None,
                 completion: None,
             }),
         },
@@ -104,7 +105,7 @@ where
     Db::Arguments: IntoArguments<Db>,
     String: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     Option<String>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
-    Option<i64>: Type<Db> + for<'row> Decode<'row, Db>,
+    Option<i64>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     i64: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
     for<'row> &'row str: ColumnIndex<Db::Row>,
 {
@@ -143,12 +144,24 @@ where
                     ids.as_ref(),
                     |transaction, target| {
                         Box::pin(async move {
-                            Ok(matches!(
-                                SessionService::in_transaction(transaction)
+                            Ok(
+                                match SessionService::in_transaction(transaction)
                                     .recipient_standing(target)
-                                    .await?,
-                                SessionRecipientStanding::Live { .. }
-                            ))
+                                    .await?
+                                {
+                                    SessionRecipientStanding::Live { session_id } => {
+                                        collaboration_central_core::AdmittedScheduleRecipient::Admitted {
+                                            central_session_id: Some(session_id),
+                                        }
+                                    }
+                                    SessionRecipientStanding::Missing
+                                    | SessionRecipientStanding::Ended
+                                    | SessionRecipientStanding::Detached { .. }
+                                    | SessionRecipientStanding::WorkspaceNotAllowed => {
+                                        collaboration_central_core::AdmittedScheduleRecipient::Refused
+                                    }
+                                },
+                            )
                         })
                     },
                 )
@@ -174,6 +187,7 @@ where
                 let Some(reply) = apply_schedule_run_report(
                     loan,
                     machine.machine_id(),
+                    machine.enrollment_id(),
                     report,
                     now,
                     ids.as_ref(),

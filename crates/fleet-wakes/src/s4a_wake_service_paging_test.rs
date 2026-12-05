@@ -31,6 +31,7 @@ async fn store_wake(connection: &mut SqliteConnection, number: u16) {
     WakeRepository { tx: &mut tx }
         .insert_wake(&WakeRecord {
             wake,
+            target_central_session_id: None,
             latest_change_id: format!("019f0000-0000-7000-8000-0000000e{number:04x}")
                 .parse()
                 .unwrap(),
@@ -150,6 +151,7 @@ async fn a_page_of_wide_wakes_stops_at_its_byte_budget_and_continues_through_eve
         WakeRepository { tx: &mut tx }
             .insert_wake(&WakeRecord {
                 wake,
+                target_central_session_id: None,
                 latest_change_id: format!("019f0000-0000-7000-8000-0000000e{number:04x}")
                     .parse()
                     .unwrap(),

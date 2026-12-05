@@ -275,6 +275,7 @@ async function seedWalkFixture(object: string): Promise<WalkFixture> {
   const oldId = sessionId(50);
   await command(object, {
     kind: "seedOldSession",
+    claimId: sessionId(51),
     sessionId: oldId,
     agentSessionId: "do-old-31d",
     registeredAt: "2026-10-22T09:59:59.000Z",
@@ -416,13 +417,13 @@ test("Workerd list_sessions enforces 30d window, ties, concurrent registers, cur
   }
   assert.ok(
     afterReplace.sessions.some((row) => row.address.machineId === machineId),
-    "the replaced machine must still list its ended sessions",
+    "the replaced machine must still list its detached sessions",
   );
   for (const row of afterReplace.sessions) {
     assert.deepEqual(
       row.state,
       row.address.machineId === machineId
-        ? { state: "ended", cause: { kind: "machineRevoked" }, at: "2026-11-22T10:00:01.000Z" }
+        ? { state: "detached", at: "2026-11-22T10:00:01.000Z" }
         : { state: "active" },
     );
   }

@@ -242,7 +242,7 @@ impl Fixture {
         let runtime = owner.runtime();
         let store = runtime.statement_host();
         let unbound = store.read(central_storage::Statement {
-            sql: "SELECT workspace_id FROM directory_workspaces WHERE state='active' AND NOT EXISTS (SELECT 1 FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?) ORDER BY created_at,workspace_id LIMIT 1",
+            sql: "SELECT workspace_id FROM directory_workspaces WHERE state='active' AND NOT EXISTS (SELECT 1 FROM actor_machine_sessions WHERE current_machine_id=? AND current_agent_session_id=?) ORDER BY created_at,workspace_id LIMIT 1",
             args: vec![central_storage::SqlValue::Text(address.machine_id.to_string()), central_storage::SqlValue::Text(address.session_id.to_string())],
         }).await?;
         if let [row] = unbound.rows.as_slice() {

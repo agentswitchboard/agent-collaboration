@@ -1,3 +1,4 @@
+pub use crate::session_applying_adapters::SessionEntropyUnavailable;
 use crate::{
     OrganizationApprovalTransactions, OrganizationSessionTransactions, SessionApplyFailure,
     SessionApplyFault,
@@ -8,6 +9,8 @@ use crate::{
         ParentApprovalCall, ParentApprovalOperation, dispatch_parent_approval,
     },
     schedule_dispatch::{ScheduleLinkCall, dispatch_schedule_call},
+    session_applying_adapters::{ApplyingIds, ApplyingSecrets, FillSessionSecret},
+    session_reattach_dispatch::{authorize_session_reattachment, reattach_session},
     wake_dispatch::{WakeLinkCall, check_wake_target, dispatch_wake_call},
 };
 use central_engine_model::{Context, EngineTime};
@@ -27,10 +30,8 @@ use collaboration_central_core::{
     apply_keep_warm_command, dispatch_fallible_central_call,
     dispatch_fallible_correlated_central_call,
 };
-use fleet_actor_identity::{
-    SessionCallOutcome, SessionSecretSource, SessionService, SessionServiceError,
-};
-use fleet_identity_protocol::{OrganizationId, SessionSecret};
+use fleet_actor_identity::{SessionCallOutcome, SessionService, SessionServiceError};
+use fleet_identity_protocol::OrganizationId;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_rpc::Envelope;
 use fleet_runtime_ports::{Clock, IdSource};
@@ -39,11 +40,6 @@ use sqlx_core::{
     encode::Encode, types::Type,
 };
 use std::{future::Future, pin::Pin, sync::Arc};
-use zeroize::Zeroizing;
-
-/// The host could not fill a session secret from secure entropy.
-#[derive(Clone, Copy, Debug)]
-pub struct SessionEntropyUnavailable;
 
 #[path = "organization_session_apply.rs"]
 mod organization_session_apply;
@@ -53,8 +49,6 @@ mod person_approval_dispatch;
 
 #[path = "session_request_dispatch.rs"]
 mod session_request_dispatch;
-
-type FillSessionSecret = fn(&mut [u8; 32]) -> Result<(), SessionEntropyUnavailable>;
 
 #[derive(Clone)]
 struct ApplyingInputs {
@@ -268,6 +262,27 @@ where
             .apply_deadline(organization, deadline)
     }
 
+    fn authorize_session_reattachment<'call>(
+        &'call self,
+        owner: collaboration_central_core::OwnerReattachAuthority,
+        request: fleet_identity_protocol::AuthorizeSessionReattachment,
+        floor_guards: Vec<central_storage::GuardedStatement>,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        fleet_identity_protocol::AuthorizeSessionReattachmentReply,
+                        StoreFailure,
+                    >,
+                > + Send
+                + 'call,
+        >,
+    > {
+        Box::pin(async move {
+            authorize_session_reattachment(&self.approvals, owner, request, floor_guards).await
+        })
+    }
+
     fn dispatch<'call>(
         &'call self,
         machine: &'call ValidatedMachineConnection,
@@ -277,7 +292,7 @@ where
         Box::pin(async move {
             match request {
                 CentralCall::WorkspaceCollaboration(_)
-                | CentralCall::SwitchboardBot(_)
+                | CentralCall::WorkspaceBot(_)
                 | CentralCall::RecordOwnerDecision(_) => Ok(TypedCallResult::Refused {
                     reason: LinkCallRefusal::NotPermitted,
                 }
@@ -291,7 +306,8 @@ where
                 | CentralCall::SetMachineWorkspaceAllowance(_)
                 | CentralCall::ListPersonApprovals(_)
                 | CentralCall::ReadPersonApproval(_)
-                | CentralCall::DecidePersonApproval(_) => Ok(TypedCallResult::Refused {
+                | CentralCall::DecidePersonApproval(_)
+                | CentralCall::AuthorizeSessionReattachment(_) => Ok(TypedCallResult::Refused {
                     reason: LinkCallRefusal::WrongTarget,
                 }
                 .into()),
@@ -353,6 +369,15 @@ where
                     .map(CentralCallWork::from),
                 CentralCall::EndFleetSession(request) => {
                     self.approval_delivery().end_session(machine, request).await
+                }
+                CentralCall::ReattachSession(request) => {
+                    reattach_session(
+                        &self.approval_delivery(),
+                        machine,
+                        request,
+                        self.inputs.fill_secret,
+                    )
+                    .await
                 }
                 CentralCall::ScheduleCommand(request) => {
                     let call = check_wake_target::<ScheduleCommandRpc>(machine, request);
@@ -534,24 +559,6 @@ where
                 }
             }
         })
-    }
-}
-
-struct ApplyingIds<'input>(&'input dyn IdSource);
-
-impl central_engine_model::IdSource for ApplyingIds<'_> {
-    fn next_id(&mut self) -> uuid::Uuid {
-        self.0.new_id()
-    }
-}
-
-struct ApplyingSecrets(FillSessionSecret);
-
-impl SessionSecretSource for ApplyingSecrets {
-    fn new_session_secret(&mut self) -> Result<SessionSecret, SessionServiceError> {
-        let mut bytes = Zeroizing::new([0; 32]);
-        (self.0)(&mut bytes).map_err(|_| SessionServiceError::SecretUnavailable)?;
-        Ok(SessionSecret::from_bytes(&bytes))
     }
 }
 

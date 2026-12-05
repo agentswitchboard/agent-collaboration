@@ -1,6 +1,6 @@
 use super::{
     ApprovalRequestId, AreaId, BotSessionId, CentralSessionId, MachineId, ProjectId, RouterRunId,
-    SessionId, SessionOperationId, SessionOperationIdError, SessionRef, SwitchboardBotId,
+    SessionId, SessionOperationId, SessionOperationIdError, SessionRef, WorkspaceBotId,
     WorkspaceCollaborationId, WorkspaceId, assert_uuid_v7_identifier_schemas,
 };
 use serde::de::DeserializeOwned;
@@ -51,8 +51,8 @@ fn workspace_collaboration_id_requires_canonical_uuid_v7() {
 }
 
 #[test]
-fn switchboard_bot_id_requires_canonical_uuid_v7() {
-    assert_canonical_approval_id::<SwitchboardBotId>("SwitchboardBotId");
+fn workspace_bot_id_requires_canonical_uuid_v7() {
+    assert_canonical_approval_id::<WorkspaceBotId>("WorkspaceBotId");
 }
 
 #[test]

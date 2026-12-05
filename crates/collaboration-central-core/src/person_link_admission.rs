@@ -6,6 +6,7 @@ mod machine_revocation;
 mod organization_workspaces;
 mod owner_decision;
 mod replies;
+mod session_reattachment;
 
 use replies::{approval_reply, committed_write_reply, organization_read_reply, person_call_reply};
 
@@ -19,9 +20,10 @@ use central_link_protocol::{
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc,
         LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
-        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc, SwitchboardBotRpc,
+        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc, WorkspaceBotRpc,
         WorkspaceCollaborationRpc,
     },
+    session_lifecycle_rpc::AuthorizeSessionReattachmentRpc,
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment, dispatch};
 use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
@@ -421,7 +423,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     )?
                 }
             }
-            PersonFrame::SwitchboardBot {
+            PersonFrame::WorkspaceBot {
                 correlation,
                 request,
             } => {
@@ -439,17 +441,16 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                             },
                         ));
                     }
-                    let command =
-                        workspace_model::switchboard_bot_wire::SwitchboardBotCommand {
-                            caller: workspace_model::workspace_collaboration_wire::CollaborationCaller::Person {
-                                person_id: connection.person().clone(),
-                            },
-                            operation: request.body,
-                        };
-                    organization_read_reply::<SwitchboardBotRpc>(
+                    let command = workspace_model::workspace_bot_wire::WorkspaceBotCommand {
+                        caller: workspace_model::workspace_collaboration_wire::CollaborationCaller::Person {
+                            person_id: connection.person().clone(),
+                        },
+                        operation: request.body,
+                    };
+                    organization_read_reply::<WorkspaceBotRpc>(
                         correlation,
                         request.target,
-                        self.execute_switchboard_bot_held(command, Vec::new(), now)
+                        self.execute_workspace_bot_held(command, Vec::new(), now)
                             .await
                             .map(Box::new),
                     )
@@ -469,21 +470,45 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                         organization_guard(organization_id, &organization)?,
                         person_guard(organization_id, connection.person().as_str(), &person)?,
                     ];
-                    let command =
-                        workspace_model::switchboard_bot_wire::SwitchboardBotCommand {
-                            caller: workspace_model::workspace_collaboration_wire::CollaborationCaller::Person {
-                                person_id: connection.person().clone(),
-                            },
-                            operation: request.body,
-                        };
+                    let command = workspace_model::workspace_bot_wire::WorkspaceBotCommand {
+                        caller: workspace_model::workspace_collaboration_wire::CollaborationCaller::Person {
+                            person_id: connection.person().clone(),
+                        },
+                        operation: request.body,
+                    };
                     let answer = self
-                        .execute_switchboard_bot_held(command, floor_guards, now)
+                        .execute_workspace_bot_held(command, floor_guards, now)
                         .await
                         .map(Box::new);
                     drop(turn);
                     let _ = self.after_event().await;
-                    committed_write_reply::<SwitchboardBotRpc>(correlation, request.target, answer)?
+                    committed_write_reply::<WorkspaceBotRpc>(correlation, request.target, answer)?
                 }
+            }
+            PersonFrame::AuthorizeSessionReattachment {
+                correlation,
+                request,
+            } => {
+                let now = self.execution.now()?;
+                if !connection.is_current(now.timestamp_millis()) {
+                    return Ok(PersonLinkReply::Reconnect);
+                }
+                let answer = self
+                    .authorize_session_reattachment_on_person_link(
+                        connection,
+                        request.body,
+                        now,
+                        &organization,
+                        &person,
+                    )
+                    .await;
+                drop(turn);
+                let _ = self.after_event().await;
+                committed_write_reply::<AuthorizeSessionReattachmentRpc>(
+                    correlation,
+                    request.target,
+                    answer,
+                )?
             }
             PersonFrame::Approval {
                 correlation,

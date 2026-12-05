@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO workspace_bot_approval_requests (\n    approval_request_id,\n    bot_id,\n    bot_session_id,\n    summary,\n    state\n) VALUES (?1, ?2, ?3, ?4, ?5)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "b8c3c053609834aa8939a3f04b762d8d0f75d13df3c6929ce1f9f781d5150811"
+}

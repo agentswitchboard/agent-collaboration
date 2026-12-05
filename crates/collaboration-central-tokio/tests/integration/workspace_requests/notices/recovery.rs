@@ -391,11 +391,13 @@ async fn another_workspace_cannot_extend_a_pending_drain_deadline() {
     let completed = runtime.runtime().alarm_completion_count();
     for second in 1..=60 {
         f.advance(Duration::from_secs(1)).await;
-        // The backstop alarm is raised to the 30 s floor (allowance above). P5
-        // change 6: the driver's due batch skips W1, whose turn the held write
-        // holds, and completes instead of queueing behind it.
+        // Both 30 s floor backstop alarms (at 30 s and 60 s) fire while W1 is
+        // held. P5 change 6: each driver due batch skips W1, whose turn the
+        // held write holds, and completes instead of queueing behind it.
         if second == 30 {
             runtime.runtime().until_alarm_completed(completed + 1).await;
+        } else if second == 60 {
+            runtime.runtime().until_alarm_completed(completed + 2).await;
         }
         let caller = f.fresh_caller(&f.caller).await;
         let other = call(

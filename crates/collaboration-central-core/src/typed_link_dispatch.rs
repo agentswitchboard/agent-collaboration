@@ -315,8 +315,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             request,
             Some(
                 CentralCall::WorkspaceCollaboration(_)
-                    | CentralCall::SwitchboardBot(_)
+                    | CentralCall::WorkspaceBot(_)
                     | CentralCall::RecordOwnerDecision(_)
+                    | CentralCall::AuthorizeSessionReattachment(_)
             )
         ) {
             return Ok(TypedCentralCallDispatch::Reply(
@@ -343,6 +344,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             CentralCall::RegisterFleetSession(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::EndedSessionsSince(_)
+                | CentralCall::ReattachSession(_)
         ) {
             self.execution
                 .pause_points()
@@ -370,9 +372,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 | CentralCall::DecideApprovalAsSession(_)
                 | CentralCall::PassOnApproval(_)
         );
+        #[cfg(feature = "test-support")]
+        let is_session_reattach = matches!(&request, CentralCall::ReattachSession(_));
         let session_mutation = matches!(
             &request,
-            CentralCall::RegisterFleetSession(_) | CentralCall::EndFleetSession(_)
+            CentralCall::RegisterFleetSession(_)
+                | CentralCall::EndFleetSession(_)
+                | CentralCall::ReattachSession(_)
         );
         let apply_turn = if session_mutation
             || matches!(
@@ -393,8 +399,17 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             result,
             committed_delivery,
             completion,
+            mail_backlog_ready,
         } = dispatcher.dispatch(&machine, request, carrier).await?;
         drop(apply_turn);
+        if let Some(backlog) = mail_backlog_ready {
+            if let Some(previous_machine_id) = backlog.previous_machine_id.clone() {
+                (self.mail_claim_retired)(fleet_contracts::MailClaimRetired {
+                    machine_id: previous_machine_id,
+                });
+            }
+            (self.mail_backlog_ready)(backlog);
+        }
         if let Some(delivery) = committed_delivery
             && let Some(schedule) = &self.approval_delivery_completion
         {
@@ -405,6 +420,23 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             self.execution
                 .pause_points()
                 .reached_central(fleet_runtime::PausePoint::BeforeParentApprovalReply)
+                .await;
+        }
+        #[cfg(feature = "test-support")]
+        if is_session_reattach
+            && matches!(
+                &result,
+                Ok(TypedCallResult::Answered {
+                    reply: CentralCallReply::ReattachSession(envelope),
+                }) if matches!(
+                    envelope.body,
+                    fleet_identity_protocol::ReattachSessionReply::Reattached { .. }
+                )
+            )
+        {
+            self.execution
+                .pause_points()
+                .reached_central(fleet_runtime::PausePoint::BeforeSessionReattachReply)
                 .await;
         }
         let result = result?;

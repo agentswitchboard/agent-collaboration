@@ -19,13 +19,18 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
-use workspace_ids::{MachineId, MessageId};
+use workspace_ids::{CentralSessionId, MachineId, MessageId, SessionRef};
 use workspace_model::central_mail::{MessageBody, MessageRecord};
 
 /// Plans the queued wake mail message for one hand-off: the mail owner's planner, passed in by
 /// the composition that may use both owners.
-pub type PlanWakeOffer<'plan> =
-    &'plan (dyn Fn(&MessageRecord) -> Result<Vec<GuardedStatement>, StoreFailure> + Sync);
+pub type PlanWakeOffer<'plan> = &'plan (
+           dyn Fn(
+    &MessageRecord,
+    Option<&CentralSessionId>,
+) -> Result<Vec<GuardedStatement>, StoreFailure>
+               + Sync
+       );
 
 /// Plans the expiry, at the given time, of a queued wake mail message whose window has ended:
 /// the mail owner's planner, passed in by the composition that may use both owners.
@@ -44,10 +49,17 @@ pub struct DeliveryPorts<'ports> {
     pub machine_connected: MachineConnected<'ports>,
 }
 
+/// A resolved hand-off offer carrying the target session's live attachment address and stable id.
+pub(super) struct ResolvedOffer {
+    pub(super) request: HandoffRequest,
+    pub(super) target: SessionRef,
+    pub(super) target_central_session_id: Option<CentralSessionId>,
+}
+
 /// One hand-off made: the delivery as it now stands, and the offer to queue when one goes out.
 pub(super) struct HandedOff {
     pub(super) delivery: WakeDelivery,
-    pub(super) offer: Option<HandoffRequest>,
+    pub(super) offer: Option<ResolvedOffer>,
 }
 
 impl<Transaction: CentralTransaction> S4aWakeService<'_, Transaction>
@@ -69,16 +81,27 @@ where
     pub(super) async fn hand_off(
         &mut self,
         pending: &WakeDelivery,
+        target_central_session_id: Option<&CentralSessionId>,
         attempt: u32,
         ports: DeliveryPorts<'_>,
         context: &mut Context<'_>,
     ) -> Result<HandedOff, StoreFailure> {
         let (delivery, request) = dispatch(pending, attempt, context)?;
-        let Some(outcome) = self.refusal_before_offer(&request, ports).await? else {
-            return Ok(HandedOff {
-                delivery,
-                offer: Some(request),
-            });
+        let outcome = match self
+            .resolve_handoff_target(&request, target_central_session_id, ports)
+            .await?
+        {
+            Ok((target, resolved_central_id)) => {
+                return Ok(HandedOff {
+                    delivery,
+                    offer: Some(ResolvedOffer {
+                        request,
+                        target,
+                        target_central_session_id: resolved_central_id,
+                    }),
+                });
+            }
+            Err(outcome) => outcome,
         };
         let column = "automation_wake_deliveries.state";
         let (delivery, _) = WakeDeliveryMachine::transition(
@@ -93,42 +116,75 @@ where
         })
     }
 
-    /// What Central already knows stops the hand-off, checked in the order a later fix could
-    /// never overcome first: the session, its incarnation, then the Router's link.
-    async fn refusal_before_offer(
+    /// Resolves the live target attachment for this hand-off, checking in the order a later fix
+    /// could never overcome first: terminal session state, incarnation guard, detachment/link.
+    async fn resolve_handoff_target(
         &mut self,
         request: &HandoffRequest,
+        target_central_session_id: Option<&CentralSessionId>,
         ports: DeliveryPorts<'_>,
-    ) -> Result<Option<HandoffOutcome>, StoreFailure> {
-        let permanent = |reason| Some(HandoffOutcome::PermanentFailure { reason });
-        let Some(live) = self.repository.live_session(&request.target).await? else {
+    ) -> Result<Result<(SessionRef, Option<CentralSessionId>), HandoffOutcome>, StoreFailure> {
+        let permanent = |reason| Err(HandoffOutcome::PermanentFailure { reason });
+        let route = match target_central_session_id {
+            Some(central_id) => match self.repository.session_route(central_id).await? {
+                Some(route) => Some(route),
+                None => self.repository.live_session_route(&request.target).await?,
+            },
+            None => self.repository.live_session_route(&request.target).await?,
+        };
+        let Some(route) = route else {
             return Ok(permanent(PermanentFailure::SessionGone));
         };
+        if route.session_state != "active" {
+            return Ok(permanent(PermanentFailure::SessionGone));
+        }
         if request
             .generation_guard
             .as_ref()
-            .is_some_and(|expected| expected.as_str() != live)
+            .is_some_and(|expected| expected.as_str() != route.central_session_id)
         {
             return Ok(permanent(PermanentFailure::GenerationMismatch));
         }
-        if !(ports.machine_connected)(&request.target.machine_id) {
-            return Ok(Some(HandoffOutcome::KnownNotSubmitted {
+        let resolved_central: CentralSessionId = route
+            .central_session_id
+            .parse()
+            .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))?;
+        if route.enrollment_state.as_deref() != Some("enrolled")
+            || route.enrollment_ended_at.is_some()
+        {
+            return Ok(Err(HandoffOutcome::KnownNotSubmitted {
                 reason: TemporaryFailure::MachineNotConnected,
             }));
         }
-        Ok(None)
+        let resolved_target = SessionRef {
+            machine_id: route
+                .current_machine_id
+                .parse()
+                .map_err(|_| corrupt("actor_machine_sessions.current_machine_id"))?,
+            session_id: route
+                .current_agent_session_id
+                .try_into()
+                .map_err(|_| corrupt("actor_machine_sessions.current_agent_session_id"))?,
+        };
+        if !(ports.machine_connected)(&resolved_target.machine_id) {
+            return Ok(Err(HandoffOutcome::KnownNotSubmitted {
+                reason: TemporaryFailure::MachineNotConnected,
+            }));
+        }
+        Ok(Ok((resolved_target, Some(resolved_central))))
     }
 
     /// Queues the hand-off's wake mail message in this transaction.
     pub(super) async fn queue_offer(
         &mut self,
-        request: &HandoffRequest,
+        offer: &ResolvedOffer,
         plan_offer: PlanWakeOffer<'_>,
         now: EngineTime,
     ) -> Result<MailDeliveryReady, StoreFailure> {
+        let request = &offer.request;
         let message = MessageRecord::queued_central(
             request.message_id.clone(),
-            request.target.clone(),
+            offer.target.clone(),
             MessageBody::Wake {
                 wake_id: request.origin.wake_id.clone(),
                 text: request.text.clone(),
@@ -137,7 +193,11 @@ where
             },
             now,
         );
-        apply_guarded_statements(self.repository.tx, plan_offer(&message)?).await?;
+        apply_guarded_statements(
+            self.repository.tx,
+            plan_offer(&message, offer.target_central_session_id.as_ref())?,
+        )
+        .await?;
         Ok(MailDeliveryReady::from(&message))
     }
 }

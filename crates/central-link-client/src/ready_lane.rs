@@ -403,6 +403,7 @@ pub enum InvalidDeliveryOffer {
 pub struct ValidatedDeliveryOffer {
     message: Box<DeliveryMessage>,
     time_left: Option<TimeLeft>,
+    target_generation: Option<central_link_protocol::AttachmentGeneration>,
 }
 
 impl ValidatedDeliveryOffer {
@@ -421,7 +422,19 @@ impl ValidatedDeliveryOffer {
                 ) => {}
             _ => return Err(InvalidDeliveryOffer::WrongKindOrTime),
         }
-        Ok(Self { message, time_left })
+        Ok(Self {
+            message,
+            time_left,
+            target_generation: None,
+        })
+    }
+
+    pub const fn with_target_generation(
+        mut self,
+        target_generation: Option<central_link_protocol::AttachmentGeneration>,
+    ) -> Self {
+        self.target_generation = target_generation;
+        self
     }
 
     pub fn message(&self) -> &DeliveryMessage {
@@ -432,8 +445,22 @@ impl ValidatedDeliveryOffer {
         self.time_left
     }
 
+    pub const fn target_generation(&self) -> Option<central_link_protocol::AttachmentGeneration> {
+        self.target_generation
+    }
+
     pub fn into_parts(self) -> (Box<DeliveryMessage>, Option<TimeLeft>) {
         (self.message, self.time_left)
+    }
+
+    pub fn into_parts_with_generation(
+        self,
+    ) -> (
+        Box<DeliveryMessage>,
+        Option<TimeLeft>,
+        Option<central_link_protocol::AttachmentGeneration>,
+    ) {
+        (self.message, self.time_left, self.target_generation)
     }
 }
 

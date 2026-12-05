@@ -129,6 +129,7 @@ pub(super) async fn receipt_result(
                         arrived_at: chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0)
                             .ok_or("fixture UTC")?,
                     },
+                    target_generation: Some(central_link_protocol::AttachmentGeneration::INITIAL),
                 },
             ])?,
         },

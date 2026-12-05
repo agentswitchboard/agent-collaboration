@@ -4,11 +4,11 @@ use super::{
     AppliedSessionEnd, SessionCallOutcome, SessionLookupScope, SessionService, SessionServiceError,
 };
 use crate::session_machine::settlement;
-use crate::{SessionEvent, SessionReceipt, SessionState};
+use crate::{SecretBindingState, SessionEvent, SessionReceipt, SessionState};
 use central_engine_model::Context;
 use fleet_identity_protocol::{
-    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSession, EndedSessionsPage,
-    EndedSessionsSince,
+    AttachmentGeneration, EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSession,
+    EndedSessionsPage, EndedSessionsSince,
 };
 use fleet_lent_transaction::OrganizationTransaction;
 use fleet_machine_login::link_authority::ValidatedMachineConnection;
@@ -65,22 +65,78 @@ where
         if !self.is_current(caller).await? {
             return Ok(SessionCallOutcome::Revoked);
         }
-        let prior = match request.target {
-            EndSessionTarget::CentralId { session_id } => {
-                self.repository
+        let no_such_session = || {
+            Ok(SessionCallOutcome::Answered(AppliedSessionEnd {
+                reply: EndFleetSessionReply::NoSuchSession {},
+                ended_session: None,
+            }))
+        };
+        let (prior, enrollment_end) = match request.target {
+            EndSessionTarget::CentralId {
+                session_id,
+                attachment_generation,
+            } => {
+                let prior = self
+                    .repository
                     .by_id(&caller.machine_id, &session_id)
-                    .await?
+                    .await?;
+                let enrollment_end = self.enrollment_end_of(&prior).await?;
+                let allowed = match prior.read_at(enrollment_end) {
+                    SessionState::Active(ref session) => {
+                        session.attachment.machine_id == caller.machine_id
+                            && session.attachment.enrollment_id == caller.enrollment_id
+                            && session.attachment.generation == attachment_generation
+                    }
+                    SessionState::Ended { ref session, .. } => {
+                        session.attachment.machine_id == caller.machine_id
+                            && session.attachment.generation == attachment_generation
+                    }
+                    SessionState::Missing | SessionState::Detached { .. } => false,
+                };
+                if !allowed {
+                    return no_such_session();
+                }
+                (prior, enrollment_end)
             }
             EndSessionTarget::Address { agent_session_id } => {
-                self.repository
-                    .by_address(&caller.machine_id, &agent_session_id)
-                    .await?
+                let prior = self
+                    .repository
+                    .by_claimed_address(&caller.machine_id, &agent_session_id)
+                    .await?;
+                let enrollment_end = self.enrollment_end_of(&prior).await?;
+                // Uncertain-initial-registration address cleanup is allowed ONLY
+                // for the matching initial (generation 1), unconfirmed attachment
+                // on the original enrollment. A reused or later-generation
+                // address never gets that exception (D103 B + D111).
+                let allowed = match prior.read_at(enrollment_end) {
+                    SessionState::Active(ref session) => {
+                        session.attachment.generation == AttachmentGeneration::INITIAL
+                            && session.binding == SecretBindingState::Unconfirmed
+                            && session.attachment.machine_id == caller.machine_id
+                            && session.attachment.enrollment_id == caller.enrollment_id
+                            && session.attachment.enrollment_id == session.launch.enrollment_id
+                            && session.attachment.agent_session_id == agent_session_id
+                    }
+                    SessionState::Ended { ref session, .. } => {
+                        session.attachment.generation == AttachmentGeneration::INITIAL
+                            && session.binding == SecretBindingState::Unconfirmed
+                            && session.attachment.machine_id == caller.machine_id
+                            && session.attachment.enrollment_id == session.launch.enrollment_id
+                            && session.attachment.agent_session_id == agent_session_id
+                    }
+                    SessionState::Missing | SessionState::Detached { .. } => false,
+                };
+                if !allowed {
+                    return no_such_session();
+                }
+                (prior, enrollment_end)
             }
         };
-        let historical = self.historical_end(caller, &prior).await?;
-        let newly_ending = match prior.read_at(historical) {
+        let newly_ending = match prior.read_at(enrollment_end) {
             SessionState::Active(session) => Some(session.launch.session_id),
-            SessionState::Missing | SessionState::Ended { .. } => None,
+            SessionState::Missing | SessionState::Detached { .. } | SessionState::Ended { .. } => {
+                None
+            }
         };
         let receipt = self
             .apply(
@@ -88,7 +144,7 @@ where
                 SessionEvent::End {
                     cause: request.cause,
                 },
-                historical,
+                enrollment_end,
                 context,
             )
             .await?;

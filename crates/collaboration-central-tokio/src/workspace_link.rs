@@ -255,6 +255,7 @@ async fn serve_link(
         &connection,
         &mut offers,
         false,
+        None,
     )
     .await
     {
@@ -262,7 +263,7 @@ async fn serve_link(
     }
     let mut retirement_observed = false;
     loop {
-        if offers.has_deferred()
+        if (offers.has_deferred() || retirement_observed)
             && !link_io::resume_deferred_mail(
                 &mut socket,
                 &writes,
@@ -287,6 +288,24 @@ async fn serve_link(
             }
             () = registration.claim_retired.notified() => {
                 retirement_observed = true;
+                continue;
+            }
+            () = registration.backlog_ready.notified() => {
+                for session_id in registration.take_backlog_sessions() {
+                    if !send_welcome_backlog(
+                        &mut socket,
+                        &writes,
+                        &runtime,
+                        &connection,
+                        &mut offers,
+                        false,
+                        Some(&session_id),
+                    )
+                    .await
+                    {
+                        return;
+                    }
+                }
                 continue;
             }
             message = socket.recv() => message,
@@ -563,17 +582,26 @@ async fn serve_link(
                         .apply_delivery_receipt(
                             &attachment,
                             &receipt.message_id,
-                            receipt.kind.clone(),
+                            fleet_mail::MailReceiptPayload {
+                                kind: receipt.kind.clone(),
+                                target_generation: receipt.target_generation,
+                            },
                         )
                         .await
                     {
                         Ok(MailReceiptSettlement::Applied) => {
-                            offers.release(&receipt.message_id);
+                            offers.release_for_generation(
+                                &receipt.message_id,
+                                receipt.target_generation,
+                            );
                             results.push(ReceiptResult::Recorded);
                         }
                         Ok(MailReceiptSettlement::Stop(result)) => {
                             if result != ReceiptResult::NotApplicable {
-                                offers.release(&receipt.message_id);
+                                offers.release_for_generation(
+                                    &receipt.message_id,
+                                    receipt.target_generation,
+                                );
                             }
                             results.push(result);
                         }

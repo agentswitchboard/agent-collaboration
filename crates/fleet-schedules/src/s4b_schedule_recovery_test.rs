@@ -103,6 +103,7 @@ async fn reopening_a_committed_unsent_start_recovers_the_same_try_and_accepts_it
             service
                 .report_run_outcome(
                     &target.machine_id,
+                    None,
                     &first.run_id,
                     first.attempt,
                     outcome,
@@ -211,6 +212,7 @@ async fn finish_and_failure_at_the_timeout_settle_to_timed_out_in_either_transac
                 service
                     .report_run_outcome(
                         &target.machine_id,
+                        None,
                         &start.run_id,
                         start.attempt,
                         RunOutcome::Accepted { accepted_at: due },
@@ -238,6 +240,7 @@ async fn finish_and_failure_at_the_timeout_settle_to_timed_out_in_either_transac
             let result = service
                 .report_run_outcome(
                     &target.machine_id,
+                    None,
                     &start.run_id,
                     start.attempt,
                     late,
@@ -309,6 +312,7 @@ async fn a_schedule_due_before_the_run_batch_settles_its_expired_predecessor_fir
     service
         .report_run_outcome(
             &target.machine_id,
+            None,
             &first.run_id,
             first.attempt,
             RunOutcome::Accepted { accepted_at: due },
@@ -387,6 +391,7 @@ async fn late_alarm_handling_preserves_overlap_miss_at_mark_in_both_transaction_
         service
             .report_run_outcome(
                 &target.machine_id,
+                None,
                 &first.run_id,
                 first.attempt,
                 RunOutcome::Accepted { accepted_at },
@@ -411,6 +416,7 @@ async fn late_alarm_handling_preserves_overlap_miss_at_mark_in_both_transaction_
         let ScheduleDueResult::Applied {
             recorded_run,
             start,
+            ..
         } = service
             .fire_schedule(schedule.schedule_id(), next_mark, &|_| true, &mut context)
             .await
@@ -439,7 +445,7 @@ async fn late_alarm_handling_preserves_overlap_miss_at_mark_in_both_transaction_
                 after: None,
                 state: None,
                 limit: 10,
-                visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner())
+                visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner(), None)
                     .unwrap(),
             })
             .await
@@ -488,6 +494,7 @@ async fn intervening_overlap_miss_does_not_hide_long_predecessor_in_either_trans
         service
             .report_run_outcome(
                 &target.machine_id,
+                None,
                 &first.run_id,
                 first.attempt,
                 RunOutcome::Accepted { accepted_at },
@@ -502,6 +509,7 @@ async fn intervening_overlap_miss_does_not_hide_long_predecessor_in_either_trans
         let ScheduleDueResult::Applied {
             recorded_run: true,
             start: None,
+            ..
         } = service
             .fire_schedule(schedule.schedule_id(), mark_1005, &|_| true, &mut context)
             .await
@@ -526,6 +534,7 @@ async fn intervening_overlap_miss_does_not_hide_long_predecessor_in_either_trans
         let ScheduleDueResult::Applied {
             recorded_run: true,
             start,
+            ..
         } = service
             .fire_schedule(schedule.schedule_id(), mark_1010, &|_| true, &mut context)
             .await
@@ -544,7 +553,7 @@ async fn intervening_overlap_miss_does_not_hide_long_predecessor_in_either_trans
                 after: None,
                 state: None,
                 limit: 10,
-                visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner())
+                visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner(), None)
                     .unwrap(),
             })
             .await
@@ -558,4 +567,426 @@ async fn intervening_overlap_miss_does_not_hide_long_predecessor_in_either_trans
             }
         );
     }
+}
+
+struct PortableIds {
+    central: String,
+    machine_a: String,
+    machine_b: String,
+    enroll_a: String,
+    enroll_b: String,
+    target_a: SessionRef,
+}
+
+impl PortableIds {
+    fn new(tag: u16) -> Self {
+        let machine_a = format!("019f0000-0000-7000-8000-0000000a{tag:04x}");
+        Self {
+            central: format!("019f0000-0000-7000-8000-000000aa{tag:04x}"),
+            machine_b: format!("019f0000-0000-7000-8000-0000000b{tag:04x}"),
+            enroll_a: format!("019f0000-0000-7000-8000-000000ea{tag:04x}"),
+            enroll_b: format!("019f0000-0000-7000-8000-000000eb{tag:04x}"),
+            target_a: SessionRef {
+                machine_id: machine_a.clone().try_into().unwrap(),
+                session_id: "sess-a".to_owned().try_into().unwrap(),
+            },
+            machine_a,
+        }
+    }
+}
+
+async fn setup_portable_starting_run(
+    ids_set: &PortableIds,
+) -> (
+    SqliteConnection,
+    SequenceIds,
+    EngineTime,
+    crate::RunStart,
+    crate::DispatchedRunAttachment,
+) {
+    let mut conn = store().await;
+    let ts = "2026-12-02T09:00:00Z";
+    sqlx::query(
+        "INSERT INTO directory_workspaces (workspace_id, name, description, state, created_at, updated_at)
+         VALUES ('019f0000-0000-7000-8000-000000000001', 'ws', 'desc', 'active', ?1, ?1)",
+    )
+    .bind(ts)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at)
+         VALUES (?1, 'session', 'm15', ?2, ?2)",
+    )
+    .bind(&ids_set.central)
+    .bind(ts)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for (idx, (machine, enrollment)) in [
+        (&ids_set.machine_a, &ids_set.enroll_a),
+        (&ids_set.machine_b, &ids_set.enroll_b),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(
+            "INSERT INTO login_machines (machine_id, label, state, enrollment_generation, created_at, updated_at)
+             VALUES (?1, ?2, 'active', 1, ?3, ?3)",
+        )
+        .bind(machine)
+        .bind(format!("mac-{idx}"))
+        .bind(ts)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO login_machine_approvals (
+                approval_id, request_id, machine_id, label, allowed_workspaces, state,
+                approved_by_person_id, permission_checked, base_generation, code_expires_at,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, '[]', 'enrolled', 'person-1', 'admin', 0, ?5, ?5, ?5)",
+        )
+        .bind(enrollment)
+        .bind(format!("req-{idx}"))
+        .bind(machine)
+        .bind(format!("mac-{idx}"))
+        .bind(ts)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO actor_machine_sessions (
+            central_session_id, launch_machine_id, launch_enrollment_id, launch_agent_session_id,
+            current_machine_id, current_enrollment_id, current_agent_session_id, attachment_generation,
+            workspace_id, agent_program, session_kind, creator_kind, secret_hash,
+            secret_binding_state, session_state, registered_at, created_at, updated_at
+         ) VALUES (
+            ?1, ?2, ?3, 'sess-a', ?2, ?3, 'sess-a', 1,
+            '019f0000-0000-7000-8000-000000000001', 'codex', 'user', 'user', 'hash',
+            'bound', 'active', ?4, ?4, ?4
+         )",
+    )
+    .bind(&ids_set.central)
+    .bind(&ids_set.machine_a)
+    .bind(&ids_set.enroll_a)
+    .bind(ts)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+
+    let mut ids = SequenceIds(0);
+    let operation: ScheduleOperation = serde_json::from_value(create(
+        &ids_set.target_a,
+        "existingSession",
+        json!({"kind":"none"}),
+        1,
+    ))
+    .unwrap();
+    let mut tx = Lent(&mut conn);
+    let reply = ScheduleService::new(&mut tx)
+        .execute(
+            &owner(),
+            &operation,
+            &mut Context {
+                now: mark(0),
+                ids: &mut ids,
+            },
+            |transaction, target| {
+                Box::pin(async move {
+                    let row: Option<String> = sqlx::query_scalar(
+                        "SELECT central_session_id FROM actor_machine_sessions
+                         WHERE current_machine_id = ?1 AND current_agent_session_id = ?2
+                           AND session_state = 'active'",
+                    )
+                    .bind(target.machine_id.as_str().to_owned())
+                    .bind(target.session_id.as_str().to_owned())
+                    .fetch_optional(transaction.executor())
+                    .await
+                    .map_err(|_| StoreFailure::Unavailable)?;
+                    let cid = row
+                        .map(workspace_ids::CentralSessionId::try_from)
+                        .transpose()
+                        .map_err(|_| StoreFailure::Unavailable)?;
+                    Ok(crate::AdmittedScheduleRecipient::Admitted {
+                        central_session_id: cid,
+                    })
+                })
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let schedule = created(reply.result);
+    let due = schedule.next_due_at().unwrap();
+    let ScheduleDueResult::Applied {
+        start: Some(start),
+        dispatched_attachment: Some(attachment),
+        ..
+    } = ScheduleService::new(&mut tx)
+        .fire_schedule(
+            schedule.schedule_id(),
+            due,
+            &|_| true,
+            &mut Context {
+                now: due,
+                ids: &mut ids,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected portable schedule start with dispatched_attachment")
+    };
+    (conn, ids, due, start, *attachment)
+}
+
+async fn set_portable_attachment(
+    conn: &mut SqliteConnection,
+    central_id: &str,
+    machine: &str,
+    enrollment: &str,
+    session_id: &str,
+    generation: i64,
+    state: &str,
+) {
+    sqlx::query(
+        "UPDATE actor_machine_sessions
+         SET current_machine_id = ?1, current_enrollment_id = ?2,
+             current_agent_session_id = ?3, attachment_generation = ?4, session_state = ?5
+         WHERE central_session_id = ?6",
+    )
+    .bind(machine)
+    .bind(enrollment)
+    .bind(session_id)
+    .bind(generation)
+    .bind(state)
+    .bind(central_id)
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+async fn apply_failure_and_load_state(
+    conn: &mut SqliteConnection,
+    ids: &mut SequenceIds,
+    now: EngineTime,
+    start: &crate::RunStart,
+    failure: crate::StartDispatchFailure,
+) -> ScheduleRunState {
+    let mut tx = Lent(conn);
+    let mut service = ScheduleService::new(&mut tx);
+    let mut context = Context { now, ids };
+    service
+        .record_start_dispatch_failed(&start.run_id, start.attempt, failure, &mut context)
+        .await
+        .unwrap();
+    service
+        .repository
+        .run(start.run_id.as_str())
+        .await
+        .unwrap()
+        .unwrap()
+        .state
+}
+
+#[tokio::test]
+async fn mac_admission_refused_is_fenced_after_move_and_aba_generation_advance() {
+    let p = PortableIds::new(1);
+    let cases = [
+        (
+            "cross-host-move",
+            &p.machine_b,
+            &p.enroll_b,
+            "sess-b",
+            2,
+            "active",
+        ),
+        (
+            "same-tuple-aba",
+            &p.machine_a,
+            &p.enroll_a,
+            "sess-a",
+            2,
+            "active",
+        ),
+        (
+            "detached",
+            &p.machine_a,
+            &p.enroll_a,
+            "sess-a",
+            1,
+            "detached",
+        ),
+    ];
+    for (label, machine, enroll, sess, generation, state) in cases {
+        let (mut conn, mut ids, due, start, attachment) = setup_portable_starting_run(&p).await;
+        assert_eq!(attachment.attachment_generation, Some(1));
+        set_portable_attachment(
+            &mut conn, &p.central, machine, enroll, sess, generation, state,
+        )
+        .await;
+        let run_state = apply_failure_and_load_state(
+            &mut conn,
+            &mut ids,
+            due + chrono::TimeDelta::seconds(5),
+            &start,
+            crate::StartDispatchFailure::MacAdmissionRefused {
+                reason: crate::StartFailureReason::SessionBusy,
+                replied_attachment: attachment,
+            },
+        )
+        .await;
+        assert_eq!(
+            run_state,
+            ScheduleRunState::Starting {
+                attempt: start.attempt
+            },
+            "late MacAdmissionRefused must leave retired Starting run unchanged ({label})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mac_admission_refused_retries_when_attachment_is_current() {
+    let p = PortableIds::new(2);
+    let (mut conn, mut ids, due, start, attachment) = setup_portable_starting_run(&p).await;
+    let state = apply_failure_and_load_state(
+        &mut conn,
+        &mut ids,
+        due + chrono::TimeDelta::seconds(5),
+        &start,
+        crate::StartDispatchFailure::MacAdmissionRefused {
+            reason: crate::StartFailureReason::SessionBusy,
+            replied_attachment: attachment,
+        },
+    )
+    .await;
+    assert!(matches!(state, ScheduleRunState::Retrying { .. }));
+}
+
+#[tokio::test]
+async fn unsent_first_offer_retries_even_after_cross_host_move() {
+    let p = PortableIds::new(3);
+    let (mut conn, mut ids, due, start, attachment) = setup_portable_starting_run(&p).await;
+    set_portable_attachment(
+        &mut conn,
+        &p.central,
+        &p.machine_b,
+        &p.enroll_b,
+        "sess-b",
+        2,
+        "active",
+    )
+    .await;
+    let state = apply_failure_and_load_state(
+        &mut conn,
+        &mut ids,
+        due + chrono::TimeDelta::seconds(5),
+        &start,
+        crate::StartDispatchFailure::UnsentFirstOffer {
+            reason: crate::StartFailureReason::MacOffline,
+            dispatched_attachment: Some(attachment),
+        },
+    )
+    .await;
+    let ScheduleRunState::Retrying { next_retry_at, .. } = state else {
+        panic!("proved unsent first offer must enter Retrying even after move");
+    };
+    let mut tx = Lent(&mut conn);
+    let ScheduleDueResult::Applied {
+        start: Some(retry_start),
+        dispatched_attachment: Some(retry_attachment),
+        ..
+    } = ScheduleService::new(&mut tx)
+        .progress_run(
+            &start.run_id,
+            next_retry_at,
+            &|_| true,
+            &mut Context {
+                now: next_retry_at,
+                ids: &mut ids,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("retry must dispatch to current attachment B");
+    };
+    assert_eq!(retry_start.target.machine_id.as_str(), p.machine_b);
+    assert_eq!(retry_start.target.session_id.as_str(), "sess-b");
+    assert_eq!(retry_attachment.attachment_generation, Some(2));
+}
+
+#[tokio::test]
+async fn mac_admission_refused_is_noop_when_running_and_holder_finishes_after_move() {
+    let p = PortableIds::new(4);
+    let (mut conn, mut ids, due, start, attachment) = setup_portable_starting_run(&p).await;
+    let accepted_at = due + chrono::TimeDelta::seconds(2);
+    {
+        let mut tx = Lent(&mut conn);
+        let res = ScheduleService::new(&mut tx)
+            .report_run_outcome(
+                &p.target_a.machine_id,
+                Some(&p.enroll_a),
+                &start.run_id,
+                start.attempt,
+                RunOutcome::Accepted { accepted_at },
+                &mut Context {
+                    now: accepted_at,
+                    ids: &mut ids,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(res, RunReportResult::Recorded));
+    }
+    let after_refusal = apply_failure_and_load_state(
+        &mut conn,
+        &mut ids,
+        accepted_at,
+        &start,
+        crate::StartDispatchFailure::MacAdmissionRefused {
+            reason: crate::StartFailureReason::SessionBusy,
+            replied_attachment: attachment,
+        },
+    )
+    .await;
+    assert!(matches!(after_refusal, ScheduleRunState::Running { .. }));
+
+    set_portable_attachment(
+        &mut conn,
+        &p.central,
+        &p.machine_b,
+        &p.enroll_b,
+        "sess-b",
+        2,
+        "active",
+    )
+    .await;
+    let mut tx = Lent(&mut conn);
+    let mut service = ScheduleService::new(&mut tx);
+    let res = service
+        .report_run_outcome(
+            &p.target_a.machine_id,
+            Some(&p.enroll_a),
+            &start.run_id,
+            start.attempt,
+            RunOutcome::Finished {},
+            &mut Context {
+                now: due + chrono::TimeDelta::seconds(10),
+                ids: &mut ids,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(res, RunReportResult::Recorded));
+    let finished = service
+        .repository
+        .run(start.run_id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(finished.state, ScheduleRunState::Finished { .. }));
 }

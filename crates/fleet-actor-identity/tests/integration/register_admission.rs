@@ -293,7 +293,10 @@ async fn only_a_register_that_writes_its_session_confirms_the_creators_secret() 
     store
         .apply(
             Operation::End(EndFleetSession {
-                target: EndSessionTarget::CentralId { session_id: gone },
+                target: EndSessionTarget::CentralId {
+                    session_id: gone,
+                    attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
+                },
                 cause: RouterEndCause::EndedForGood {},
             }),
             4,
@@ -367,6 +370,7 @@ async fn creators_are_answered_in_r5_order_and_only_a_parent_asks_for_its_delega
             Operation::End(EndFleetSession {
                 target: EndSessionTarget::CentralId {
                     session_id: ended.clone(),
+                    attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
                 },
                 cause: RouterEndCause::EndedForGood {},
             }),

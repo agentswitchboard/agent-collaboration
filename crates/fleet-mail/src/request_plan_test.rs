@@ -47,12 +47,12 @@ fn sourced_notice_plans_the_exact_insert_and_matching_readiness() {
     assert_eq!(hint, expected_hint);
     assert_eq!(insert.expect, RowExpectation::Any);
     assert_eq!(
-        insert.statement.sql,
+        insert.statement.sql.trim_end(),
         concat!(
             "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,",
             "message_kind,body,state,failure_reason,source_change_id,recipient_actor,",
             "source_workspace_id,source_thread_id,created_at,updated_at,cancel_due_at,",
-            "sender_request_id,delivery_window_ends_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "sender_request_id,delivery_window_ends_at,target_central_session_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             " ON CONFLICT(source_change_id,recipient_actor) WHERE source_change_id IS NOT NULL DO NOTHING",
         )
     );
@@ -82,6 +82,7 @@ fn sourced_notice_plans_the_exact_insert_and_matching_readiness() {
             Null,
             Null,
             Text("2026-11-21T06:05:00.000Z".into()),
+            Text("01890f2e-7b4c-7cc0-98c4-000000000004".into()),
         ],
     );
 }

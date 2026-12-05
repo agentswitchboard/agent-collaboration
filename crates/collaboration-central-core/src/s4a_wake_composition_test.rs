@@ -69,7 +69,7 @@ async fn wake_store(ids: &Arc<dyn IdSource>) -> (SqliteConnection, WakeId) {
         .bind(stamp).execute(&mut connection).await.unwrap();
     sqlx::query("INSERT INTO actor_identities (actor_id,actor_kind,created_at,updated_at) VALUES (?1,'session',?2,?2)")
         .bind(central).bind(stamp).execute(&mut connection).await.unwrap();
-    sqlx::query("INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?1,?2,?3,'target','019f0000-0000-7000-8000-00000000d001','codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?4,?4,?4)")
+    sqlx::query("INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?1,?2,?3,'target',?2,?3,'target',1,'019f0000-0000-7000-8000-00000000d001','codex','ordinary','operator','AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA','unconfirmed','active',?4,?4,?4)")
         .bind(central).bind(MACHINE).bind(key(9)).bind(stamp).execute(&mut connection).await.unwrap();
     let caller = fleet_wakes::proven_caller(&WakeActor::Session {
         session: serde_json::from_value(json!({"machineId": MACHINE, "sessionId": "creator"}))

@@ -253,7 +253,7 @@ impl S4aDueWork {
         let mut ids = EngineIds(self.ids.as_ref());
         let mut context = Context { now, ids: &mut ids };
         let ports = DeliveryPorts {
-            plan_offer: &fleet_mail::plan_queued_system_message,
+            plan_offer: &fleet_mail::plan_queued_system_message_for_session,
             expire_offer: &fleet_mail::plan_wake_offer_expiry,
             machine_connected,
         };

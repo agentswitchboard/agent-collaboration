@@ -328,11 +328,11 @@ impl Rpc for DecidePersonApprovalRpc {
     type Reply = approval_request_protocol::ApprovalDecideReply;
 }
 
-pub use workspace_model::switchboard_bot_wire::{
+pub use workspace_model::workspace_bot_wire::{
     ApprovalOriginKind, BotApprovalProvenanceView, BotApprovalState, BotHarnessSubmission,
-    BotInternalSessionState, BotInternalSessionView, SwitchboardBotAnswer,
-    SwitchboardBotHarnessKind, SwitchboardBotOperation, SwitchboardBotRefusal,
-    SwitchboardBotResult, SwitchboardBotState, SwitchboardBotView,
+    BotInternalSessionState, BotInternalSessionView, WorkspaceBotAnswer, WorkspaceBotHarnessKind,
+    WorkspaceBotOperation, WorkspaceBotRefusal, WorkspaceBotResult, WorkspaceBotState,
+    WorkspaceBotView,
 };
 pub use workspace_model::workspace_collaboration_wire::{
     CollaborationPageLimit, SharedThreadCursor, SharedThreadInvitationView,
@@ -350,14 +350,14 @@ impl Rpc for WorkspaceCollaborationRpc {
     type Reply = Box<WorkspaceCollaborationResult>;
 }
 
-pub struct SwitchboardBotRpc;
+pub struct WorkspaceBotRpc;
 
-impl IndependentReplyRpc for SwitchboardBotRpc {}
+impl IndependentReplyRpc for WorkspaceBotRpc {}
 
-impl Rpc for SwitchboardBotRpc {
+impl Rpc for WorkspaceBotRpc {
     type Target = OrganizationId;
-    type Request = SwitchboardBotOperation;
-    type Reply = Box<SwitchboardBotResult>;
+    type Request = WorkspaceBotOperation;
+    type Reply = Box<WorkspaceBotResult>;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]

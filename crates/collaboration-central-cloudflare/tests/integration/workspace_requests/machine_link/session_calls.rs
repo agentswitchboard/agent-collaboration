@@ -144,7 +144,7 @@ async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end_on_w
     use super::fixture::{ORGANIZATION, approve_machine, grant, receive};
     use central_link_protocol::DataFrame;
     use collaboration_central_conformance::{
-        session_link_scenarios::{expect_listed_machine_revoked, register_session},
+        session_link_scenarios::{expect_not_listed_ended, register_session},
         signin_fixtures as signed,
     };
     use fleet_contracts::MachineTokenDecision;
@@ -181,11 +181,11 @@ async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end_on_w
         let rows = fixture.runtime().read(session_records()).await?.rows;
         let stored = vec![vec![
             SqlValue::Text(session.as_str().to_owned()),
-            SqlValue::Text("ended".into()),
+            SqlValue::Text("detached".into()),
             SqlValue::Text("superseded-session".into()),
         ]];
         if rows != stored {
-            return Err(format!("the superseding grant did not end the session: {rows:?}").into());
+            return Err(format!("the superseding grant did not detach the session: {rows:?}").into());
         }
         let bearer = signed::machine_token(
             ORGANIZATION,
@@ -209,7 +209,7 @@ async fn a_superseded_enrollments_sessions_are_listed_ended_without_any_end_on_w
         ) {
             return Err("the successor's link was not welcomed".into());
         }
-        expect_listed_machine_revoked(&mut successor_socket, &fixture.organization, &session)
+        expect_not_listed_ended(&mut successor_socket, &fixture.organization, &session)
             .await?;
         collaboration_central_conformance::session_recipient_timer_scenarios::check_replaced_schedule_recipient(
             &mut successor_socket, &fixture.organization, MACHINE_ID.parse()?,

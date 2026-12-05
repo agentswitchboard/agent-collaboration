@@ -11,8 +11,8 @@ use central_link_protocol::{
         ListOrganizationWorkspacesRpc, ListPersonApprovals, ListPersonApprovalsRpc,
         OrganizationMachinePage, OrganizationWorkspacePage, ReadPersonApproval,
         ReadPersonApprovalRpc, SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
-        SetMachineWorkspaceAllowanceRpc, SwitchboardBotOperation, SwitchboardBotResult,
-        SwitchboardBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
+        SetMachineWorkspaceAllowanceRpc, WorkspaceBotOperation, WorkspaceBotResult,
+        WorkspaceBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
         WorkspaceCollaborationRpc,
     },
 };
@@ -36,7 +36,7 @@ pub(crate) enum PersonCall {
     ListMachines(ListOrganizationMachines),
     SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowance),
     WorkspaceCollaboration(WorkspaceCollaborationOperation),
-    SwitchboardBot(SwitchboardBotOperation),
+    WorkspaceBot(WorkspaceBotOperation),
     OwnerDecision(OwnerDecisionRequest),
 }
 
@@ -50,7 +50,7 @@ pub(crate) enum PersonReply {
     Machines(OrganizationMachinePage),
     MachineAllowance(SetMachineWorkspaceAllowanceResult),
     WorkspaceCollaboration(Box<WorkspaceCollaborationResult>),
-    SwitchboardBot(Box<SwitchboardBotResult>),
+    WorkspaceBot(Box<WorkspaceBotResult>),
     OwnerDecision(OwnerDecisionReply),
 }
 
@@ -77,7 +77,7 @@ impl PersonCall {
             Self::WorkspaceCollaboration(body) => {
                 WorkspaceCollaborationRpc::request(Envelope { target, body })
             }
-            Self::SwitchboardBot(body) => SwitchboardBotRpc::request(Envelope { target, body }),
+            Self::WorkspaceBot(body) => WorkspaceBotRpc::request(Envelope { target, body }),
             Self::OwnerDecision(body) => RecordOwnerDecisionRpc::request(Envelope { target, body }),
         }
     }
@@ -120,8 +120,8 @@ impl PersonCall {
                 take_organization_reply::<WorkspaceCollaborationRpc>(target, reply)
                     .map(PersonReply::WorkspaceCollaboration)
             }
-            Self::SwitchboardBot(_) => take_organization_reply::<SwitchboardBotRpc>(target, reply)
-                .map(PersonReply::SwitchboardBot),
+            Self::WorkspaceBot(_) => take_organization_reply::<WorkspaceBotRpc>(target, reply)
+                .map(PersonReply::WorkspaceBot),
             Self::OwnerDecision(request) => {
                 let answer = take_organization_reply::<RecordOwnerDecisionRpc>(target, reply)?;
                 match &answer {

@@ -191,7 +191,7 @@ fn end_call() -> MacWorkCall {
 fn end_call_for_session(session_id: &str) -> MacWorkCall {
     EndFleetSessionRpc::work_request(
         serde_json::from_value(json!("019f0000-0000-7000-8000-000000000001")).unwrap(),
-        serde_json::from_value(json!({"target":{"kind":"centralId","sessionId":session_id},"cause":{"kind":"givenUp"}})).unwrap(),
+        serde_json::from_value(json!({"target":{"kind":"centralId","sessionId":session_id,"attachmentGeneration":1},"cause":{"kind":"givenUp"}})).unwrap(),
     )
 }
 
@@ -365,7 +365,7 @@ async fn queued_work_frees_its_slots_while_custody_still_holds_the_writer() {
         EndFleetSessionRpc::work_request(
             serde_json::from_value(json!("019f0000-0000-7000-8000-000000000001")).unwrap(),
             serde_json::from_value(json!({
-                "target":{"kind":"centralId","sessionId":"019f0000-0000-7000-8000-000000000003"},
+                "target":{"kind":"centralId","sessionId":"019f0000-0000-7000-8000-000000000003","attachmentGeneration":1},
                 "cause":{"kind":"givenUp"}
             }))
             .unwrap(),
@@ -534,6 +534,7 @@ async fn eight_written_work_calls_and_custody_batch_and_receipts_make_independen
             kind: ReceiptKind::Seen {
                 completed_at: "2030-01-01T00:00:00Z".parse().unwrap(),
             },
+            target_generation: None,
         }])
         .unwrap(),
     });

@@ -5,7 +5,7 @@
 //! The machine and enrollment of every call come from the authenticated link,
 //! never from the request.
 
-use crate::{HarnessKind, SessionSecret, SessionTime};
+use crate::{AttachmentGeneration, HarnessKind, SessionSecret, SessionTime};
 use serde::{Deserialize, Deserializer, de::value::StrDeserializer};
 use workspace_ids::{CentralSessionId, SessionId, SessionRef, WorkspaceId};
 
@@ -23,6 +23,7 @@ pub enum SessionProofRefusal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionRecipientStanding {
     Missing,
+    Detached { session_id: CentralSessionId },
     Ended,
     WorkspaceNotAllowed,
     Live { session_id: CentralSessionId },
@@ -167,9 +168,15 @@ named_wire_record! {
 
 named_wire_record! {
     /// An address is the link's machine with the agent's session id.
+    /// `CentralId` carries the observed `attachment_generation` so a retained
+    /// end from an earlier attachment cannot settle a later attachment, even
+    /// after returning to the same machine and harness address (A -> B -> A).
     pub enum EndSessionTarget as "EndSessionTarget"
     [tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields] {
-        CentralId { session_id: CentralSessionId },
+        CentralId {
+            session_id: CentralSessionId,
+            attachment_generation: AttachmentGeneration,
+        },
         Address { agent_session_id: SessionId },
     }
 }

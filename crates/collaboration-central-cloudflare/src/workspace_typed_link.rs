@@ -241,6 +241,7 @@ impl CentralObject {
             self.pending_mac_calls
                 .run_socket_completion(&self.state, socket, completion);
         }
+        self.flush_ready_mail(runtime).await;
         Ok(())
     }
 

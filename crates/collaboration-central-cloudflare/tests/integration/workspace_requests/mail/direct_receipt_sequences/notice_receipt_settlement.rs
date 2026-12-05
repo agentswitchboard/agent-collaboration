@@ -11,7 +11,7 @@ async fn a_seen_receipt_cannot_settle_a_notice_and_ambiguous_session_keeps_its_r
     let window_ends_at =
         (now + chrono::Duration::hours(24)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     raw(&central,
-        "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,delivery_window_ends_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO mail_messages(message_id,sender,target_machine_id,target_session,message_kind,body,state,created_at,updated_at,delivery_window_ends_at,target_central_session_id) VALUES (?,?,?,?,?,?,?,?,?,?,(SELECT central_session_id FROM actor_machine_sessions WHERE current_machine_id=? AND current_agent_session_id=?))",
         vec![
             text(&notice_id),
             text(serde_json::to_string(&MessageSender::Central).unwrap()),
@@ -23,6 +23,8 @@ async fn a_seen_receipt_cannot_settle_a_notice_and_ambiguous_session_keeps_its_r
             text(now.to_rfc3339()),
             text(now.to_rfc3339()),
             text(window_ends_at),
+            text(&recipient.machine_id),
+            text(&recipient.session_id),
         ],
     ).await;
     let stored_state = || async {

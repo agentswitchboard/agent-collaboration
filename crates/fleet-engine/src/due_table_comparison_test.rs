@@ -488,7 +488,7 @@ async fn s4b_schedule_and_run_owner_times_match_the_dispatch_and_alarm_projectio
         ),
     ] {
         sqlx::query(
-            "INSERT INTO automation_schedule_runs VALUES (?1,?2,'instruction','machine','session',42,?3,0,?4,?5,?3,?3)",
+            "INSERT INTO automation_schedule_runs(run_id,schedule_id,instruction_text,target_machine_id,target_session_id,effective_timeout_seconds,due_at,retry_count,state,state_json,created_at,updated_at) VALUES (?1,?2,'instruction','machine','session',42,?3,0,?4,?5,?3,?3)",
         ).bind(id).bind(schedule).bind(AT).bind(state).bind(detail).execute(&mut connection).await.unwrap();
         apply_due_table_change(
             &mut LendingSqlite(&mut connection),

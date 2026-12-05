@@ -160,7 +160,7 @@ where
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let row = query(
-        "SELECT workspace_id, machine_id, agent_program, session_state \
+        "SELECT workspace_id, current_machine_id, agent_program, session_state \
          FROM actor_machine_sessions WHERE central_session_id = ?",
     )
     .bind(session_id.as_str().to_owned())
@@ -176,8 +176,8 @@ where
         .try_get("workspace_id")
         .map_err(|_| corrupt("actor_machine_sessions.workspace_id"))?;
     let machine_text: String = row
-        .try_get("machine_id")
-        .map_err(|_| corrupt("actor_machine_sessions.machine_id"))?;
+        .try_get("current_machine_id")
+        .map_err(|_| corrupt("actor_machine_sessions.current_machine_id"))?;
     let harness_text: String = row
         .try_get("agent_program")
         .map_err(|_| corrupt("actor_machine_sessions.agent_program"))?;

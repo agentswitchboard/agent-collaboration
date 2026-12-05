@@ -123,6 +123,7 @@ where
                     Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
                 },
                 committed_delivery: None,
+                mail_backlog_ready: None,
                 completion: None,
             }),
         },

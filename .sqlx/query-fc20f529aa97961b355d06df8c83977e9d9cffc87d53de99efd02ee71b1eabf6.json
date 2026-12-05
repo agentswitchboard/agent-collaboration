@@ -1,0 +1,266 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT mail_messages.message_id AS \"message_id!: String\",mail_messages.sender,mail_messages.target_machine_id,mail_messages.target_session,mail_messages.message_kind,mail_messages.body,mail_messages.state,\n       mail_messages.failure_reason,mail_messages.source_change_id,mail_messages.recipient_actor,mail_messages.source_workspace_id,mail_messages.source_thread_id,\n       mail_messages.created_at,mail_messages.updated_at,mail_messages.delivery_window_ends_at,mail_messages.cancel_due_at,mail_messages.deadline_settled_at,\n       mail_messages.target_central_session_id,\n       ts.current_machine_id AS resolved_machine_id,\n       ts.current_agent_session_id AS resolved_agent_session_id,\n       ts.attachment_generation AS resolved_attachment_generation\nFROM mail_messages\nLEFT JOIN actor_machine_sessions AS ts ON ts.central_session_id = mail_messages.target_central_session_id\nLEFT JOIN login_machine_approvals AS te ON te.approval_id = ts.current_enrollment_id\nWHERE ((mail_messages.target_central_session_id IS NOT NULL AND ts.session_state = 'active' AND te.state = 'enrolled' AND te.ended_at IS NULL AND ts.current_machine_id = ?1)\n    OR (mail_messages.target_central_session_id IS NULL AND mail_messages.target_machine_id = ?1))\n  AND (?6 IS NULL OR mail_messages.target_central_session_id = ?6)\n  AND mail_messages.state='queued' AND mail_messages.message_kind IN ('direct','notice','deliveryOutcome','wake')\n  AND mail_messages.delivery_window_ends_at>?2 AND (mail_messages.message_kind!='direct' OR (EXISTS (SELECT 1 FROM direct_message_due_candidates AS candidate WHERE candidate.message_id=mail_messages.message_id) AND mail_messages.delivery_window_ends_at>mail_messages.created_at))\n  AND (?3 IS NULL OR (mail_messages.created_at,mail_messages.message_id)>(?3,?4))\nORDER BY mail_messages.created_at,mail_messages.message_id LIMIT ?5\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "message_id!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "message_id"
+          }
+        }
+      },
+      {
+        "name": "sender",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "sender"
+          }
+        }
+      },
+      {
+        "name": "target_machine_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "target_machine_id"
+          }
+        }
+      },
+      {
+        "name": "target_session",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "target_session"
+          }
+        }
+      },
+      {
+        "name": "message_kind",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "message_kind"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "failure_reason",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "failure_reason"
+          }
+        }
+      },
+      {
+        "name": "source_change_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "source_change_id"
+          }
+        }
+      },
+      {
+        "name": "recipient_actor",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "recipient_actor"
+          }
+        }
+      },
+      {
+        "name": "source_workspace_id",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "source_workspace_id"
+          }
+        }
+      },
+      {
+        "name": "source_thread_id",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "source_thread_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "delivery_window_ends_at",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "delivery_window_ends_at"
+          }
+        }
+      },
+      {
+        "name": "cancel_due_at",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "cancel_due_at"
+          }
+        }
+      },
+      {
+        "name": "deadline_settled_at",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "deadline_settled_at"
+          }
+        }
+      },
+      {
+        "name": "target_central_session_id",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "target_central_session_id"
+          }
+        }
+      },
+      {
+        "name": "resolved_machine_id",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "current_machine_id"
+          }
+        }
+      },
+      {
+        "name": "resolved_agent_session_id",
+        "ordinal": 19,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "current_agent_session_id"
+          }
+        }
+      },
+      {
+        "name": "resolved_attachment_generation",
+        "ordinal": 20,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "attachment_generation"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "fc20f529aa97961b355d06df8c83977e9d9cffc87d53de99efd02ee71b1eabf6"
+}

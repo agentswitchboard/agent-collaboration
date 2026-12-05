@@ -15,7 +15,7 @@ use workspace_model::s4b_schedule_wire::{
 use crate::ScheduleActor;
 use crate::s4b_schedule_errors::not_found;
 use crate::s4b_schedule_repository::{RunListRead, ScheduleListRead, Visibility};
-use crate::s4b_schedule_service::{ScheduleService, visible};
+use crate::s4b_schedule_service::{ScheduleService, visible_entry};
 use crate::s4b_schedule_store_rows::token;
 use crate::s4b_schedule_views::{creator_from_view, run_state_tag, run_summary, schedule_summary};
 
@@ -26,7 +26,8 @@ where
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     pub(crate) async fn read(
@@ -35,19 +36,23 @@ where
         operation: &ScheduleOperation,
     ) -> Result<ScheduleResult, StoreFailure> {
         use ScheduleOperation as Op;
+        let caller_central = match actor {
+            ScheduleActor::Session { session } => self.repository.live_session(session).await?,
+            ScheduleActor::Person { .. } | ScheduleActor::Owner { .. } => None,
+        };
         let answer = match operation {
             Op::Show { schedule_id } => {
-                let Some(record) = self
+                let Some(entry) = self
                     .repository
-                    .schedule(schedule_id)
+                    .schedule_entry(schedule_id)
                     .await?
-                    .filter(|record| visible(actor, record))
+                    .filter(|entry| visible_entry(actor, caller_central.as_ref(), entry))
                 else {
                     return not_found(operation, ScheduleErrorCode::ScheduleNotFound);
                 };
                 ScheduleAnswer::Shown {
-                    schedule: Box::new(schedule_summary(&record)?),
-                    instruction: record.instruction,
+                    schedule: Box::new(schedule_summary(&entry.record)?),
+                    instruction: entry.record.instruction,
                 }
             }
             Op::RunShow { run_id } => {
@@ -56,9 +61,9 @@ where
                 };
                 let Some(_) = self
                     .repository
-                    .schedule(&run.schedule_id)
+                    .schedule_entry(&run.schedule_id)
                     .await?
-                    .filter(|record| visible(actor, record))
+                    .filter(|entry| visible_entry(actor, caller_central.as_ref(), entry))
                 else {
                     return not_found(operation, ScheduleErrorCode::RunNotFound);
                 };
@@ -74,13 +79,18 @@ where
                 limit,
                 after_schedule_id,
             } => {
+                let target_central_session_id = match target {
+                    Some(target) => self.repository.live_session(target).await?,
+                    None => None,
+                };
                 let rows = self
                     .repository
                     .list_schedules(ScheduleListRead {
-                        visibility: Visibility::for_actor(actor)?,
+                        visibility: Visibility::for_actor(actor, caller_central)?,
                         after: after_schedule_id.as_ref(),
                         state: state.map(|state| token(&state, "state")).transpose()?,
                         target: target.as_ref(),
+                        target_central_session_id,
                         creator: creator.as_ref().map(creator_from_view),
                         limit: i64::from(limit.get()) + 1,
                     })
@@ -111,7 +121,7 @@ where
                 let rows = self
                     .repository
                     .list_runs(RunListRead {
-                        visibility: Visibility::for_actor(actor)?,
+                        visibility: Visibility::for_actor(actor, caller_central)?,
                         after: after_run_id.as_ref(),
                         schedule: schedule_id.as_ref(),
                         state: state.map(run_state_tag),

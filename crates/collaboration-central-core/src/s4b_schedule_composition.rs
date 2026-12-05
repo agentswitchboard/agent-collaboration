@@ -16,7 +16,8 @@ use fleet_identity_protocol::OrganizationId;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::{Clock, IdSource, workspace_decode_error::corrupt};
 use fleet_schedules::{
-    RunStart, ScheduleDueResult, ScheduleRunId, ScheduleService, StartAttempt, StartFailureReason,
+    DispatchedRunAttachment, RunStart, ScheduleDueResult, ScheduleRunId, ScheduleService,
+    StartAttempt, StartDispatchFailure,
 };
 use futures_util::future::BoxFuture;
 use sqlx_core::{
@@ -47,6 +48,10 @@ pub trait S4bScheduleTransactions: Send + Sync {
         &self,
         work: FailedScheduleStart,
     ) -> BoxFuture<'_, Result<(), StoreFailure>>;
+    fn schedule_start_is_owed(
+        &self,
+        check: ScheduleStartWriteCheck,
+    ) -> BoxFuture<'_, Result<bool, StoreFailure>>;
     #[cfg(feature = "test-support")]
     fn execute_command(
         &self,
@@ -58,16 +63,16 @@ pub trait S4bScheduleTransactions: Send + Sync {
     }
 }
 
-pub struct FailedScheduleStart {
+pub struct ScheduleStartWriteCheck {
     pub(crate) run_id: ScheduleRunId,
     pub(crate) attempt: StartAttempt,
-    pub(crate) reason: StartFailureReason,
-    pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) ids: Arc<dyn IdSource>,
+    pub(crate) machine_id: MachineId,
+    pub(crate) enrollment_id: fleet_identity_protocol::EnrollmentId,
+    pub(crate) session_id: workspace_ids::SessionId,
 }
 
-impl FailedScheduleStart {
-    pub async fn apply<T: CentralTransaction>(self, tx: &mut T) -> Result<(), StoreFailure>
+impl ScheduleStartWriteCheck {
+    pub async fn check<T: CentralTransaction + Send>(self, tx: &mut T) -> Result<bool, StoreFailure>
     where
         <T::Database as Database>::Arguments: IntoArguments<T::Database>,
         String:
@@ -75,14 +80,48 @@ impl FailedScheduleStart {
         Option<String>:
             Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+        Option<i64>:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+    {
+        ScheduleService::new(tx)
+            .schedule_start_is_owed(
+                &self.run_id,
+                self.attempt,
+                &self.machine_id,
+                self.enrollment_id.as_str(),
+                &self.session_id,
+            )
+            .await
+    }
+}
+
+pub struct FailedScheduleStart {
+    pub(crate) run_id: ScheduleRunId,
+    pub(crate) attempt: StartAttempt,
+    pub(crate) failure: StartDispatchFailure,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) ids: Arc<dyn IdSource>,
+}
+
+impl FailedScheduleStart {
+    pub async fn apply<T: CentralTransaction + Send>(self, tx: &mut T) -> Result<(), StoreFailure>
+    where
+        <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+        String:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        Option<String>:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+        Option<i64>:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
     {
         let now = transaction_now(self.clock.as_ref())?;
         let mut ids = EngineIds(self.ids.as_ref());
         let mut context = Context { now, ids: &mut ids };
         ScheduleService::new(tx)
-            .record_start_dispatch_failed(&self.run_id, self.attempt, self.reason, &mut context)
+            .record_start_dispatch_failed(&self.run_id, self.attempt, self.failure, &mut context)
             .await
     }
 }
@@ -124,7 +163,7 @@ pub struct S4bScheduleCommand {
 
 #[cfg(feature = "test-support")]
 impl S4bScheduleCommand {
-    pub async fn apply<T: CentralTransaction>(
+    pub async fn apply<T: CentralTransaction + Send>(
         self,
         tx: &mut T,
     ) -> Result<
@@ -140,7 +179,8 @@ impl S4bScheduleCommand {
         Option<String>:
             Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+        Option<i64>:
+            Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
     {
         let now = transaction_now(self.clock.as_ref())?;
@@ -152,7 +192,36 @@ impl S4bScheduleCommand {
                 &fleet_schedules::ScheduleActor::from(&self.command.caller),
                 &self.command.operation,
                 &mut context,
-                |_, _| Box::pin(async { Ok(true) }),
+                |transaction, target| {
+                    Box::pin(async move {
+                        use sqlx_core::row::Row;
+                        let row = sqlx_core::query::query::<T::Database>(
+                            "SELECT s.central_session_id
+                             FROM actor_machine_sessions AS s
+                             JOIN login_machine_approvals AS e ON e.approval_id = s.current_enrollment_id
+                             WHERE s.current_machine_id = ?1 AND s.current_agent_session_id = ?2
+                               AND s.session_state = 'active'
+                               AND e.state = 'enrolled' AND e.ended_at IS NULL",
+                        )
+                        .bind(target.machine_id.as_str().to_owned())
+                        .bind(target.session_id.as_str().to_owned())
+                        .fetch_optional(transaction.executor())
+                        .await
+                        .map_err(|_| StoreFailure::Unavailable)?;
+                        let central_session_id = row
+                            .map(|row| {
+                                let id: String = row
+                                    .try_get("central_session_id")
+                                    .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))?;
+                                id.parse::<workspace_ids::CentralSessionId>()
+                                    .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))
+                            })
+                            .transpose()?;
+                        Ok(fleet_schedules::AdmittedScheduleRecipient::Admitted {
+                            central_session_id,
+                        })
+                    })
+                },
             )
             .await?
             .ok_or_else(|| corrupt("s4b schedule fixture recipient"))?;
@@ -217,6 +286,7 @@ pub struct S4bDueApplied {
     pub unit: CheckedDueUnit<Box<RejectedS4bDue>>,
     pub recorded_run: bool,
     pub start: Option<RunStart>,
+    pub dispatched_attachment: Option<DispatchedRunAttachment>,
 }
 
 /// A due unit rolled back, charged afterwards to its own subject while its due row still
@@ -240,6 +310,7 @@ impl S4bDueRollback {
                 unit: CheckedDueUnit::Rejected(rejected),
                 recorded_run: false,
                 start: None,
+                dispatched_attachment: None,
             }),
             Self::Failed(failure) => Err(failure),
         }
@@ -262,11 +333,13 @@ fn applied(
     unit: CheckedDueUnit<Box<RejectedS4bDue>>,
     recorded_run: bool,
     start: Option<RunStart>,
+    dispatched_attachment: Option<DispatchedRunAttachment>,
 ) -> S4bDueApplied {
     S4bDueApplied {
         unit,
         recorded_run,
         start,
+        dispatched_attachment,
     }
 }
 
@@ -287,7 +360,7 @@ impl S4bDueWork {
     }
 
     /// Applies the row under its own attempt record on the lent transaction.
-    pub async fn apply<T: CentralTransaction>(
+    pub async fn apply<T: CentralTransaction + Send>(
         self,
         transaction: &mut T,
         machine_connected: &(dyn Fn(&MachineId) -> bool + Sync),
@@ -299,7 +372,9 @@ impl S4bDueWork {
         Option<String>:
             Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        Option<i64>: Type<T::Database> + for<'row> Decode<'row, T::Database>,
+        Option<i64>: Type<T::Database>
+            + for<'query> Encode<'query, T::Database>
+            + for<'row> Decode<'row, T::Database>,
         for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
     {
         let failed =
@@ -311,7 +386,9 @@ impl S4bDueWork {
             .await
             .map_err(failed)?
         {
-            CheckedAttempt::Deferred => return Ok(applied(CheckedDueUnit::Stale, false, None)),
+            CheckedAttempt::Deferred => {
+                return Ok(applied(CheckedDueUnit::Stale, false, None, None));
+            }
             CheckedAttempt::Ready(previous) => previous,
             CheckedAttempt::Corrupt(class) => {
                 return record_checked_attempt(
@@ -327,6 +404,7 @@ impl S4bDueWork {
                     applied(
                         saved.map_or(CheckedDueUnit::Stale, CheckedDueUnit::Failed),
                         false,
+                        None,
                         None,
                     )
                 })
@@ -358,10 +436,11 @@ impl S4bDueWork {
             },
         };
         match result {
-            Ok(ScheduleDueResult::Stale) => Ok(applied(CheckedDueUnit::Stale, false, None)),
+            Ok(ScheduleDueResult::Stale) => Ok(applied(CheckedDueUnit::Stale, false, None, None)),
             Ok(ScheduleDueResult::Applied {
                 recorded_run,
                 start,
+                dispatched_attachment,
             }) => Ok(applied(
                 CheckedDueUnit::Applied {
                     ready: None,
@@ -369,6 +448,7 @@ impl S4bDueWork {
                 },
                 recorded_run,
                 start,
+                dispatched_attachment.map(|attachment| *attachment),
             )),
             // A damaged schedule or run fails only its own subject, after the rollback.
             Err(StoreFailure::Corrupt { reason }) => {
@@ -395,7 +475,9 @@ impl RejectedS4bDue {
         Option<String>:
             Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
         i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-        Option<i64>: Type<T::Database> + for<'row> Decode<'row, T::Database>,
+        Option<i64>: Type<T::Database>
+            + for<'query> Encode<'query, T::Database>
+            + for<'row> Decode<'row, T::Database>,
         for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
     {
         let now =

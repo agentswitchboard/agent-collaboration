@@ -171,7 +171,7 @@ fn register_checks_creator_kind_and_workspace_before_emitting_or_returning_a_rep
 
 #[test]
 fn end_checks_the_named_session_and_the_new_cause_before_emitting_or_returning_a_reply() {
-    let central_id = json!({"kind":"centralId","sessionId":SESSION});
+    let central_id = json!({"kind":"centralId","sessionId":SESSION,"attachmentGeneration":1});
     let address = json!({"kind":"address","agentSessionId":AGENT_SESSION});
     let central_done = end(&central_id, "endedForGood");
     let central_give_up = end(&central_id, "givenUp");
@@ -233,7 +233,7 @@ fn end_checks_the_named_session_and_the_new_cause_before_emitting_or_returning_a
 #[test]
 fn the_checked_end_reply_exposes_the_settled_session_and_its_settlement() {
     let central = end(
-        &json!({"kind":"centralId","sessionId":SESSION}),
+        &json!({"kind":"centralId","sessionId":SESSION,"attachmentGeneration":1}),
         "endedForGood",
     );
     let address = end(

@@ -91,7 +91,7 @@ enum CentralAction {
         #[command(subcommand)]
         action: super::collaborations::CollaborationAction,
     },
-    /// Manage first-class Switchboard bots, internal bot sessions, and bot approvals.
+    /// Manage first-class Workspace bots, internal bot sessions, and bot approvals.
     Bot {
         #[command(subcommand)]
         action: super::bots::BotAction,

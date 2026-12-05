@@ -274,15 +274,16 @@ pub(super) async fn seed_provider_provenance(
     )
     .await?;
     host.write(
-        "INSERT INTO actor_machine_sessions (central_session_id, machine_id, enrollment_id,
-             agent_session_id, workspace_id, agent_program, session_kind, creator_kind,
+        "INSERT INTO actor_machine_sessions (central_session_id, launch_machine_id, launch_enrollment_id,
+             launch_agent_session_id, current_machine_id, current_enrollment_id,
+             current_agent_session_id, attachment_generation, workspace_id, agent_program, session_kind, creator_kind,
              secret_hash, secret_binding_state, session_state, registered_at, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?1, ?4, 'codex', 'ordinary', 'operator',
+         VALUES (?1, ?2, ?3, ?1, ?2, ?3, ?1, 1, ?4, 'codex', 'ordinary', 'operator',
              'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'unconfirmed', 'active', ?5, ?5, ?5)
          ON CONFLICT (central_session_id) DO UPDATE SET workspace_id=excluded.workspace_id
-         WHERE actor_machine_sessions.machine_id=excluded.machine_id
-           AND actor_machine_sessions.enrollment_id=excluded.enrollment_id
-           AND actor_machine_sessions.agent_session_id=excluded.agent_session_id
+         WHERE actor_machine_sessions.current_machine_id=excluded.current_machine_id
+           AND actor_machine_sessions.current_enrollment_id=excluded.current_enrollment_id
+           AND actor_machine_sessions.current_agent_session_id=excluded.current_agent_session_id
            AND actor_machine_sessions.workspace_id=excluded.workspace_id",
         vec![
             text(HOLDER),
@@ -295,11 +296,11 @@ pub(super) async fn seed_provider_provenance(
     .await?;
     host.write(
         "INSERT INTO approval_requests (approval_row_id,workspace_id,origin_kind,machine_id,created_at,updated_at)
-         SELECT lifecycle.approval_row_id, holder.workspace_id, 'machine_session', holder.machine_id,
+         SELECT lifecycle.approval_row_id, holder.workspace_id, 'machine_session', holder.current_machine_id,
                 lifecycle.created_at, lifecycle.updated_at
          FROM approval_lifecycle_requests AS lifecycle
          JOIN actor_machine_sessions AS holder ON holder.central_session_id=lifecycle.holder_session_id
-             AND holder.machine_id=lifecycle.machine_id AND holder.enrollment_id=lifecycle.enrollment_id
+             AND holder.current_machine_id=lifecycle.machine_id AND holder.current_enrollment_id=lifecycle.enrollment_id
          WHERE lifecycle.approval_row_id=?1",
         vec![row_id],
     )

@@ -1,15 +1,14 @@
 use central_storage::StoreFailure;
 use fleet_actor_identity::{SessionAvailability, SessionCallOutcome, SessionServiceError};
 use fleet_identity_protocol::{
-    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSession, EndedSessionCause,
-    EndedSessionsPage, EndedSessionsSince, EnrollmentId, RouterEndCause, SessionSettlement,
+    EndFleetSession, EndFleetSessionReply, EndSessionTarget, EndedSessionsPage, EndedSessionsSince,
+    EnrollmentId, RouterEndCause,
 };
 use sqlx::Connection;
 
 use super::fixtures::{
     FIXED_TIME, Operation, Receipt, SessionStoreFixture, id, register, registered,
 };
-use super::session_requests::fixture_address;
 
 pub(super) async fn replace_enrollment(
     store: &mut SessionStoreFixture,
@@ -49,7 +48,7 @@ fn end_by_address(agent: &str) -> Operation {
 }
 
 #[tokio::test]
-async fn every_terminal_enrollment_ending_settles_its_sessions_at_the_stored_time() {
+async fn every_terminal_enrollment_ending_detaches_its_sessions_without_ending_them() {
     let ended_at = "2026-11-22T10:00:02.000Z";
     for cause in ["superseded", "owner", "idle"] {
         // Arrange
@@ -81,43 +80,31 @@ async fn every_terminal_enrollment_ending_settles_its_sessions_at_the_stored_tim
             .apply(end_by_address("session-address"), 2_001)
             .await
             .unwrap();
-        let repeat = store
-            .apply(end_by_address("session-address"), 1_000)
-            .await
-            .unwrap();
 
-        // Assert
+        // Assert: old enrollment authority is disabled, and the session stays recoverable (not ended).
         assert_eq!(old_facts, SessionAvailability::Unavailable);
         assert_eq!(old_register, Receipt::Register(SessionCallOutcome::Revoked));
-        let settled = Receipt::End(SessionCallOutcome::Answered(
-            EndFleetSessionReply::AlreadySettled {
-                central_session_id: session_id.clone(),
-                address: fixture_address(&store.caller.machine_id, "session-address"),
-                settlement: SessionSettlement::Ended {
-                    cause: EndedSessionCause::MachineRevoked {},
-                    time: ended_at.to_owned().try_into().unwrap(),
-                },
-            },
-        ));
-        assert_eq!(ended, settled, "{cause}");
         assert_eq!(
-            repeat, settled,
-            "an earlier clock repeats the stored ending"
+            ended,
+            Receipt::End(SessionCallOutcome::Answered(
+                EndFleetSessionReply::NoSuchSession {}
+            )),
+            "{cause}"
         );
         assert_eq!(
             store
-                .count("SELECT COUNT(*) FROM actor_machine_sessions WHERE session_state='ended' AND settled_cause='machine_revoked'")
+                .count("SELECT COUNT(*) FROM actor_machine_sessions WHERE session_state='ended'")
                 .await,
-            1
+            0
         );
     }
 }
 
-/// R15: the transaction that ends an enrollment stores its sessions' endings,
-/// so an ended-since page lists them at once, before any End, at the same
-/// time a point read gives, and never before a session's registration.
+/// D111 Option A: the transaction that ends an enrollment detaches its active
+/// sessions as recoverable rather than terminally ending them, so ended-since
+/// omits them and lookup reads them detached at max(ended_at, registered_at).
 #[tokio::test]
-async fn an_ended_enrollment_lists_its_sessions_ended_without_any_end() {
+async fn an_ended_enrollment_detaches_its_sessions_without_listing_them_ended() {
     // Arrange: the enrollment ends at +2 s, by a clock that has moved back
     // behind the second session's registration at +5 s.
     let mut store = SessionStoreFixture::new().await;
@@ -157,43 +144,46 @@ async fn an_ended_enrollment_lists_its_sessions_ended_without_any_end() {
         .settle_ended_enrollment(&ended_enrollment)
         .await
         .unwrap();
+    let early_record = store
+        .lookup_by_id(store.organization_id(), &early)
+        .await
+        .unwrap()
+        .unwrap();
+    let late_record = store
+        .lookup_by_id(store.organization_id(), &late)
+        .await
+        .unwrap()
+        .unwrap();
 
     // Assert
-    let revoked_at = |time: &str| SessionSettlement::Ended {
-        cause: EndedSessionCause::MachineRevoked {},
-        time: time.to_owned().try_into().unwrap(),
-    };
     assert_eq!(
         page,
         Receipt::EndedSince(SessionCallOutcome::Answered(EndedSessionsPage {
-            sessions: vec![
-                EndedSession {
-                    central_session_id: early,
-                    agent_session_id: "early".parse().unwrap(),
-                    settlement: revoked_at("2026-11-22T10:00:02.000Z"),
-                },
-                EndedSession {
-                    central_session_id: late.clone(),
-                    agent_session_id: "late".parse().unwrap(),
-                    settlement: revoked_at("2026-11-22T10:00:05.000Z"),
-                },
-            ],
+            sessions: Vec::new(),
             next: None,
         }))
     );
     assert_eq!(
         point_read,
         Receipt::End(SessionCallOutcome::Answered(
-            EndFleetSessionReply::AlreadySettled {
-                central_session_id: late,
-                address: fixture_address(&store.caller.machine_id, "late"),
-                settlement: revoked_at("2026-11-22T10:00:05.000Z"),
-            }
+            EndFleetSessionReply::NoSuchSession {}
         ))
     );
     assert_eq!(
+        early_record.state,
+        fleet_actor_identity::RegisteredSessionState::Detached {
+            at: "2026-11-22T10:00:02.000Z".parse().unwrap(),
+        }
+    );
+    assert_eq!(
+        late_record.state,
+        fleet_actor_identity::RegisteredSessionState::Detached {
+            at: "2026-11-22T10:00:05.000Z".parse().unwrap(),
+        }
+    );
+    assert_eq!(
         store
-            .count("SELECT COUNT(*) FROM actor_machine_sessions WHERE session_state='ended' AND settled_cause='machine_revoked'")
+            .count("SELECT COUNT(*) FROM actor_machine_sessions WHERE session_state='detached'")
             .await,
         2
     );

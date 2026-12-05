@@ -16,6 +16,7 @@ mod link_support;
 mod person_admission;
 mod person_machine_revocation;
 mod person_revocation_audit_scope;
+mod portable_sessions;
 mod private_enrollment_invalidation;
 mod private_person_link;
 mod receipt_enrollment_clock;
@@ -25,11 +26,11 @@ mod request_authority;
 mod revocation;
 mod revocation_backpressure;
 mod session_calls;
-mod switchboard_bot;
 mod transport_contract;
 mod typed_call_holder;
 mod typed_call_write_state;
 mod typed_calls;
+mod workspace_bot;
 mod workspace_collaboration;
 use central_link_client::{ClientAction, ClientEvent, LinkClient};
 use central_link_protocol::{DataFrame, LinkFrame, ReplyPayload, RequestPayload};
@@ -353,6 +354,7 @@ async fn receipt_result(
                 arrived_at: chrono::DateTime::from_timestamp(signed::NOW_SECONDS, 0)
                     .ok_or("fixture UTC")?,
             },
+            target_generation: Some(central_link_protocol::AttachmentGeneration::INITIAL),
         }])?,
     };
     let DataFrame::Receipts { correlation_id, .. } = &frame else {

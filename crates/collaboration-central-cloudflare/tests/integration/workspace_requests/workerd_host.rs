@@ -650,12 +650,12 @@ impl RemoteRuntime {
         self.control("workspace-collaboration-command", &command)
             .await?
     }
-    pub async fn execute_switchboard_bot(
+    pub async fn execute_workspace_bot(
         &self,
-        command: workspace_model::switchboard_bot_wire::SwitchboardBotCommand,
-    ) -> Result<workspace_model::switchboard_bot_wire::SwitchboardBotResult, StoreFailure> {
+        command: workspace_model::workspace_bot_wire::WorkspaceBotCommand,
+    ) -> Result<workspace_model::workspace_bot_wire::WorkspaceBotResult, StoreFailure> {
         self.apply_clock().await;
-        self.control("switchboard-bot-command", &command).await?
+        self.control("workspace-bot-command", &command).await?
     }
     pub async fn list_registered_sessions(
         &self,
@@ -663,14 +663,14 @@ impl RemoteRuntime {
         self.apply_clock().await;
         self.control("list-sessions", &()).await?
     }
-    pub async fn admit_switchboard_bot_workspace_access(
+    pub async fn admit_workspace_bot_workspace_access(
         &self,
-        bot_id: &workspace_ids::SwitchboardBotId,
+        bot_id: &workspace_ids::WorkspaceBotId,
         target_workspace_id: &WorkspaceId,
     ) -> Result<bool, StoreFailure> {
         self.apply_clock().await;
         self.control(
-            "switchboard-bot-boundary",
+            "workspace-bot-boundary",
             &serde_json::json!({
                 "kind": "workspaceAccess",
                 "botId": bot_id,
@@ -679,14 +679,14 @@ impl RemoteRuntime {
         )
         .await?
     }
-    pub async fn send_direct_message_from_switchboard_bot(
+    pub async fn send_direct_message_from_workspace_bot(
         &self,
-        bot_id: &workspace_ids::SwitchboardBotId,
+        bot_id: &workspace_ids::WorkspaceBotId,
         request: workspace_model::central_mail::CentralMailRequest,
     ) -> Result<workspace_model::central_mail::CentralMailResult, StoreFailure> {
         self.apply_clock().await;
         self.control(
-            "switchboard-bot-direct-send",
+            "workspace-bot-direct-send",
             &serde_json::json!({
                 "botId": bot_id,
                 "request": request,
@@ -694,14 +694,14 @@ impl RemoteRuntime {
         )
         .await?
     }
-    pub async fn admit_switchboard_bot_direct_send_to_session(
+    pub async fn admit_workspace_bot_direct_send_to_session(
         &self,
-        bot_id: &workspace_ids::SwitchboardBotId,
+        bot_id: &workspace_ids::WorkspaceBotId,
         recipient: &workspace_ids::SessionRef,
     ) -> Result<bool, StoreFailure> {
         self.apply_clock().await;
         self.control(
-            "switchboard-bot-boundary",
+            "workspace-bot-boundary",
             &serde_json::json!({
                 "kind": "directSendToSession",
                 "botId": bot_id,
@@ -710,16 +710,16 @@ impl RemoteRuntime {
         )
         .await?
     }
-    pub async fn admit_switchboard_bot_notice_fanout(
+    pub async fn admit_workspace_bot_notice_fanout(
         &self,
         source_workspace_id: &WorkspaceId,
-        bot_id: &workspace_ids::SwitchboardBotId,
+        bot_id: &workspace_ids::WorkspaceBotId,
         thread_id: Option<&workspace_ids::ThreadId>,
         item: &workspace_model::ItemRef,
     ) -> Result<bool, StoreFailure> {
         self.apply_clock().await;
         self.control(
-            "switchboard-bot-boundary",
+            "workspace-bot-boundary",
             &serde_json::json!({
                 "kind": "noticeFanout",
                 "sourceWorkspaceId": source_workspace_id,
@@ -730,10 +730,10 @@ impl RemoteRuntime {
         )
         .await?
     }
-    pub async fn admit_switchboard_bot_mail_delivery(
+    pub async fn admit_workspace_bot_mail_delivery(
         &self,
         origin_workspace_id: &WorkspaceId,
-        bot_id: &workspace_ids::SwitchboardBotId,
+        bot_id: &workspace_ids::WorkspaceBotId,
         notice_item: Option<(&workspace_model::ItemRef, Option<&workspace_ids::ThreadId>)>,
     ) -> Result<bool, StoreFailure> {
         self.apply_clock().await;
@@ -742,7 +742,7 @@ impl RemoteRuntime {
             None => (None, None),
         };
         self.control(
-            "switchboard-bot-boundary",
+            "workspace-bot-boundary",
             &serde_json::json!({
                 "kind": "mailDelivery",
                 "originWorkspaceId": origin_workspace_id,

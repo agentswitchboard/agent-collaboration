@@ -82,7 +82,7 @@ macro_rules! canonical_actor_readback {
         concat!(
             "WITH canonical_actors AS (
                 SELECT a.actor_id AS actor_identity_id, 'agentSession' AS identity_kind,
-                       json_object('kind','agentSession','session',json_object('machineId',s.machine_id,'sessionId',s.agent_session_id)) AS identity,
+                       json_object('kind','agentSession','session',json_object('machineId',s.current_machine_id,'sessionId',s.current_agent_session_id)) AS identity,
                        a.notice_cadence,a.created_at,a.updated_at
                   FROM actor_identities a JOIN actor_machine_sessions s ON s.central_session_id=a.actor_id
                  WHERE a.actor_kind='session'
@@ -140,7 +140,7 @@ pub fn registered_session_rows(
     enrollment: &fleet_identity_protocol::EnrollmentId,
     workspace: &workspace_ids::WorkspaceId,
     now: workspace_model::Timestamp,
-) -> [central_storage::GuardedStatement; 2] {
+) -> [central_storage::GuardedStatement; 3] {
     registered_session_rows_with_hash(
         actor,
         address,
@@ -159,7 +159,7 @@ pub fn registered_session_rows_with_hash(
     workspace: &workspace_ids::WorkspaceId,
     now: workspace_model::Timestamp,
     hash: &str,
-) -> [central_storage::GuardedStatement; 2] {
+) -> [central_storage::GuardedStatement; 3] {
     use central_storage::{GuardedStatement, RowExpectation, SqlValue, Statement};
     let text = |value: &str| SqlValue::Text(value.to_owned());
     let at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -173,15 +173,29 @@ pub fn registered_session_rows_with_hash(
             vec![text(actor.as_str()), text(&at), text(&at)],
         ),
         add(
-            "INSERT INTO actor_machine_sessions(central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,'codex','ordinary','operator',?,'confirmed','active',?,?,?)",
+            "INSERT INTO actor_machine_sessions(central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,1,?,'codex','ordinary','operator',?,'confirmed','active',?,?,?)",
             vec![
                 text(actor.as_str()),
+                text(address.machine_id.as_str()),
+                text(enrollment.as_str()),
+                text(address.session_id.as_str()),
                 text(address.machine_id.as_str()),
                 text(enrollment.as_str()),
                 text(address.session_id.as_str()),
                 text(workspace.as_str()),
                 text(hash),
                 text(&at),
+                text(&at),
+                text(&at),
+            ],
+        ),
+        add(
+            "INSERT INTO actor_session_address_claims(claim_id,central_session_id,machine_id,agent_session_id,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+            vec![
+                text(actor.as_str()),
+                text(actor.as_str()),
+                text(address.machine_id.as_str()),
+                text(address.session_id.as_str()),
                 text(&at),
                 text(&at),
             ],
@@ -240,7 +254,9 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "actor_identities",
     "actor_machine_sessions",
     "actor_persons",
-    "actor_switchboard_bots",
+    "actor_session_address_claims",
+    "actor_session_reattachment_authorizations",
+    "actor_workspace_bots",
     "admin_used_requests",
     "approval_applying_time",
     "approval_erased_requests",
@@ -272,8 +288,8 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "signin_change_records",
     "signin_organization_identity",
     "signin_person_authorization_floors",
-    "switchboard_bot_approval_requests",
-    "switchboard_bot_internal_sessions",
+    "workspace_bot_approval_requests",
+    "workspace_bot_internal_sessions",
     "workspace_collaborations",
     "workspace_shared_threads",
 ];
@@ -320,7 +336,8 @@ SELECT tables.name, indexes.name, indexes.origin, CAST(indexes.partial AS TEXT),
 FROM sqlite_schema tables, pragma_index_list(tables.name) indexes
 WHERE tables.type = 'table'
   AND tables.name IN (
-      'actor_machine_sessions', 'actor_persons', 'approval_request_destinations',
+      'actor_machine_sessions', 'actor_persons', 'actor_session_address_claims',
+      'actor_session_reattachment_authorizations', 'approval_request_destinations',
       'engine_due_entries', 'login_machine_allowances'
   )
   AND indexes."unique" = 1 AND indexes.origin <> 'pk'
@@ -331,11 +348,23 @@ pub fn central_business_uniqueness() -> Vec<Vec<central_storage::SqlValue>> {
     [
         (
             "actor_machine_sessions",
-            "actor_machine_sessions_address",
-            "machine_id,agent_session_id",
+            "actor_machine_sessions_current_address",
+            "current_machine_id,current_agent_session_id",
             false,
         ),
         ("actor_persons", "actor_persons_person", "person_id", false),
+        (
+            "actor_session_address_claims",
+            "actor_session_address_claims_address",
+            "machine_id,agent_session_id",
+            false,
+        ),
+        (
+            "actor_session_reattachment_authorizations",
+            "actor_session_reattachment_authorizations_operation",
+            "operation_id",
+            false,
+        ),
         (
             "approval_request_destinations",
             "approval_destinations_one_people",
@@ -386,25 +415,126 @@ pub fn central_business_uniqueness() -> Vec<Vec<central_storage::SqlValue>> {
     .collect()
 }
 
-pub const SWITCHBOARD_BOT_TABLE_COLUMNS: &str = "
+pub const WORKSPACE_BOT_TABLE_COLUMNS: &str = "
 SELECT tables.name, group_concat(columns.name ORDER BY columns.cid)
 FROM sqlite_schema tables, pragma_table_info(tables.name) columns
 WHERE tables.type = 'table'
-  AND tables.name IN ('actor_switchboard_bots', 'approval_requests', 'switchboard_bot_approval_requests',
-                      'switchboard_bot_internal_sessions')
+  AND tables.name IN ('actor_workspace_bots', 'approval_requests', 'workspace_bot_approval_requests',
+                      'workspace_bot_internal_sessions')
 GROUP BY tables.name
 ORDER BY tables.name";
 
-pub fn switchboard_bot_table_columns() -> Vec<Vec<central_storage::SqlValue>> {
+pub fn workspace_bot_table_columns() -> Vec<Vec<central_storage::SqlValue>> {
     use central_storage::SqlValue::Text;
     [
-        ("actor_switchboard_bots", "bot_id,workspace_id,display_name,harness_kind,bot_state,registered_by_person_id,revoked_by_person_id,revoked_at,created_at,updated_at"),
+        ("actor_workspace_bots", "bot_id,workspace_id,display_name,harness_kind,bot_state,registered_by_person_id,revoked_by_person_id,revoked_at,created_at,updated_at"),
         ("approval_requests", "approval_row_id,workspace_id,origin_kind,machine_id,created_at,updated_at"),
-        ("switchboard_bot_approval_requests", "approval_request_id,bot_id,bot_session_id,summary,state"),
-        ("switchboard_bot_internal_sessions", "bot_session_id,bot_id,workspace_id,session_state,started_at,ended_at,created_at,updated_at"),
+        ("workspace_bot_approval_requests", "approval_request_id,bot_id,bot_session_id,summary,state"),
+        ("workspace_bot_internal_sessions", "bot_session_id,bot_id,workspace_id,session_state,started_at,ended_at,created_at,updated_at"),
     ]
     .into_iter()
     .map(|(table, columns)| vec![Text(table.into()), Text(columns.into())])
+    .collect()
+}
+
+pub const WORKSPACE_BOT_INDEXES: &str = r#"
+SELECT tables.name, indexes.name,
+       (SELECT group_concat(name) FROM
+           (SELECT name FROM pragma_index_info(indexes.name) ORDER BY seqno))
+FROM sqlite_schema tables, pragma_index_list(tables.name) indexes
+WHERE tables.type = 'table'
+  AND tables.name IN ('actor_workspace_bots', 'workspace_bot_internal_sessions', 'workspace_bot_approval_requests')
+  AND indexes.origin = 'c'
+ORDER BY tables.name, indexes.name"#;
+
+pub fn workspace_bot_indexes() -> Vec<Vec<central_storage::SqlValue>> {
+    use central_storage::SqlValue::Text;
+    [
+        (
+            "actor_workspace_bots",
+            "actor_workspace_bots_by_workspace",
+            "workspace_id,bot_id",
+        ),
+        (
+            "workspace_bot_approval_requests",
+            "workspace_bot_approval_requests_by_bot",
+            "bot_id,approval_request_id",
+        ),
+        (
+            "workspace_bot_internal_sessions",
+            "workspace_bot_internal_sessions_by_bot",
+            "bot_id,bot_session_id",
+        ),
+    ]
+    .into_iter()
+    .map(|(table, index, columns)| {
+        vec![Text(table.into()), Text(index.into()), Text(columns.into())]
+    })
+    .collect()
+}
+
+pub const WORKSPACE_BOT_FOREIGN_KEYS: &str = r#"
+SELECT tables.name, fk."from", fk."table", fk."to"
+FROM sqlite_schema tables, pragma_foreign_key_list(tables.name) fk
+WHERE tables.type = 'table'
+  AND tables.name IN ('actor_workspace_bots', 'workspace_bot_internal_sessions', 'workspace_bot_approval_requests')
+ORDER BY tables.name, fk."from", fk."table", fk."to""#;
+
+pub fn workspace_bot_foreign_keys() -> Vec<Vec<central_storage::SqlValue>> {
+    use central_storage::SqlValue::Text;
+    [
+        (
+            "actor_workspace_bots",
+            "bot_id",
+            "actor_identities",
+            "actor_id",
+        ),
+        (
+            "actor_workspace_bots",
+            "workspace_id",
+            "directory_workspaces",
+            "workspace_id",
+        ),
+        (
+            "workspace_bot_approval_requests",
+            "approval_request_id",
+            "approval_requests",
+            "approval_row_id",
+        ),
+        (
+            "workspace_bot_approval_requests",
+            "bot_id",
+            "actor_workspace_bots",
+            "bot_id",
+        ),
+        (
+            "workspace_bot_approval_requests",
+            "bot_session_id",
+            "workspace_bot_internal_sessions",
+            "bot_session_id",
+        ),
+        (
+            "workspace_bot_internal_sessions",
+            "bot_id",
+            "actor_workspace_bots",
+            "bot_id",
+        ),
+        (
+            "workspace_bot_internal_sessions",
+            "workspace_id",
+            "directory_workspaces",
+            "workspace_id",
+        ),
+    ]
+    .into_iter()
+    .map(|(table, from, target_table, to)| {
+        vec![
+            Text(table.into()),
+            Text(from.into()),
+            Text(target_table.into()),
+            Text(to.into()),
+        ]
+    })
     .collect()
 }
 
@@ -432,4 +562,5 @@ pub const MAIL_MESSAGE_COLUMNS: &[&str] = &[
     "delivered_arrived_at",
     "seen_completed_at",
     "deadline_settled_at",
+    "target_central_session_id",
 ];

@@ -134,6 +134,7 @@ pub struct DirectHandoffRow {
     pub delivery: MessageDelivery,
     pub delivery_receipt_confirmed: bool,
     pub handoff: DirectHandoff,
+    pub target_generation: Option<u64>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -199,6 +200,7 @@ impl StoredDelivery {
             delivery,
             delivery_receipt_confirmed: self.state.receipt == super::ReceiptConfirmation::Confirmed,
             handoff,
+            target_generation: self.state.target_generation,
         })
     }
 

@@ -385,7 +385,7 @@ async fn r32_self_join_roles_and_promotion_allow_posts_but_adding_others_names_c
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE agent_session_id=?",
+            sql: "SELECT central_session_id FROM actor_machine_sessions WHERE current_agent_session_id=?",
             args: vec![text("fresh-self-participant")],
         })
         .await

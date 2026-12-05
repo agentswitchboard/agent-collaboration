@@ -145,6 +145,7 @@ impl Fixture {
             [Receipt {
                 message_id: WAKE_MESSAGE.parse().unwrap(),
                 kind,
+                target_generation: None,
             }]
         );
     }
@@ -283,6 +284,7 @@ async fn final_handover(
     assert!(frame.contains(&Receipt {
         message_id: message_id.clone(),
         kind: receipt,
+        target_generation: None,
     }));
     assert!(matches!(
         stored_handoff(&mut fixture.inbox, &message_id).await,
@@ -308,6 +310,7 @@ async fn queue_next_wake(fixture: &mut Fixture) -> Receipt {
     Receipt {
         message_id: next_message.message_id,
         kind: ReceiptKind::Delivered { arrived_at },
+        target_generation: None,
     }
 }
 

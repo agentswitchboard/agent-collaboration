@@ -12,11 +12,23 @@ pub struct AppliedApprovalDeadline {
 
 pub type LinkCallCompletion = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
+/// Post-commit signal identifying a moved Central session whose queued backlog
+/// should be paged onto `machine_id`'s already-connected socket without
+/// re-offering unrelated sessions on that machine, along with its prior
+/// attachment machine whose open socket must retire moved-away mail claims.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct MovedSessionBacklog {
+    pub machine_id: workspace_ids::MachineId,
+    pub central_session_id: workspace_ids::CentralSessionId,
+    pub previous_machine_id: Option<workspace_ids::MachineId>,
+}
+
 /// Shortcut to the post-commit carrier work and the separate run-registration continuation.
 pub struct CentralCallWork {
     pub result: CentralCallDispatch,
     pub committed_delivery: Option<LinkCallCompletion>,
     pub completion: Option<LinkCallCompletion>,
+    pub mail_backlog_ready: Option<MovedSessionBacklog>,
 }
 
 impl From<TypedCallResult<CentralCallReply>> for CentralCallWork {
@@ -25,6 +37,7 @@ impl From<TypedCallResult<CentralCallReply>> for CentralCallWork {
             result: Ok(result),
             committed_delivery: None,
             completion: None,
+            mail_backlog_ready: None,
         }
     }
 }
@@ -74,10 +87,12 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::DecidePersonApproval(_)
             | CentralCall::RecordOwnerDecision(_)
             | CentralCall::WorkspaceCollaboration(_)
-            | CentralCall::SwitchboardBot(_)
+            | CentralCall::WorkspaceBot(_)
             | CentralCall::RegisterFleetSession(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
+            | CentralCall::AuthorizeSessionReattachment(_)
+            | CentralCall::ReattachSession(_)
             | CentralCall::ListApprovalsForSession(_)
             | CentralCall::ReadApprovalForSession(_)
             | CentralCall::DecideApprovalAsSession(_)
@@ -90,6 +105,17 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
         )
         | None => false,
     }
+}
+
+/// Verified Organization Owner authority handed from person-link admission
+/// into the session reattachment transaction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerReattachAuthority {
+    pub organization_id: fleet_identity_protocol::OrganizationId,
+    pub person_id: workspace_ids::PersonId,
+    pub organization_revision: i64,
+    pub person_revision: i64,
+    pub valid_until_ms: fleet_identity_protocol::UnixMillis,
 }
 
 /// Dispatches a registered call using the machine identity verified on this connection.
@@ -177,6 +203,23 @@ pub trait CentralLinkDispatcher: Send + Sync {
             dyn Future<Output = Result<AppliedApprovalDeadline, fleet_engine::CheckedDueFailure>>
                 + Send
                 + '_,
+        >,
+    >;
+
+    fn authorize_session_reattachment<'call>(
+        &'call self,
+        owner: OwnerReattachAuthority,
+        request: fleet_identity_protocol::AuthorizeSessionReattachment,
+        floor_guards: Vec<central_storage::GuardedStatement>,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        fleet_identity_protocol::AuthorizeSessionReattachmentReply,
+                        StoreFailure,
+                    >,
+                > + Send
+                + 'call,
         >,
     >;
 

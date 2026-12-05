@@ -106,6 +106,11 @@ pub struct CentralObject {
     pending_mac_calls: workspace_pending_mac_calls::PendingMacCalls,
     due_batches: Arc<fleet_runtime::DueBatchState>,
     mail_retirements: Arc<std::sync::Mutex<std::collections::BTreeSet<workspace_ids::MachineId>>>,
+    mail_backlogs: Arc<
+        std::sync::Mutex<
+            std::collections::BTreeSet<collaboration_central_core::MovedSessionBacklog>,
+        >,
+    >,
     mail_pushes: Arc<std::sync::Mutex<Vec<fleet_contracts::MailDeliveryReady>>>,
     mail_offers: workspace_machine_link_io::WorkerMailOffers,
     #[cfg(feature = "test-support")]
@@ -280,6 +285,7 @@ impl CentralObject {
             }
         };
         let mail_pushes = self.mail_pushes.clone();
+        let mail_backlogs = self.mail_backlogs.clone();
         let mail_retirements = self.mail_retirements.clone();
         let state_for_revocation = self.state.clone();
         let calls_for_revocation = self.pending_mac_calls.clone();
@@ -295,6 +301,12 @@ impl CentralObject {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .push(message);
+                }))
+                .with_mail_backlog_observer(Arc::new(move |backlog| {
+                    mail_backlogs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(backlog);
                 }))
                 .with_mail_retirement_observer(Arc::new(move |machine| {
                     mail_retirements
@@ -340,6 +352,7 @@ impl DurableObject for CentralObject {
             pending_mac_calls: workspace_pending_mac_calls::PendingMacCalls::default(),
             due_batches: Arc::new(fleet_runtime::DueBatchState::default()),
             mail_pushes: Default::default(),
+            mail_backlogs: Default::default(),
             mail_retirements: Default::default(),
             mail_offers: Default::default(),
             #[cfg(feature = "test-support")]

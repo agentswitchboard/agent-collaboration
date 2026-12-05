@@ -5,7 +5,7 @@ use crate::central_command::{
     arguments::CentralCommand, real_central_fixture_test::RealCentralFixture,
 };
 use central_person_link_client::{
-    bots::{BotHarnessSubmission, RequestId, SwitchboardBotId, SwitchboardBotState, WorkspaceId},
+    bots::{BotHarnessSubmission, RequestId, WorkspaceBotId, WorkspaceBotState, WorkspaceId},
     workspaces::{
         CreateOrganizationWorkspaceResult, WorkspaceCreateDescription, WorkspaceCreateName,
     },
@@ -94,7 +94,7 @@ fn parses_all_bot_subcommands() {
     ]) else {
         panic!("expected list");
     };
-    assert_eq!(list_args.state, Some(SwitchboardBotState::Active));
+    assert_eq!(list_args.state, Some(WorkspaceBotState::Active));
     assert_eq!(list_args.limit.get(), 10);
     assert!(matches!(
         parse(&["bot", "revoke", "--bot-id", bot_id]),
@@ -259,7 +259,7 @@ async fn cli_bot_lifecycle_over_real_central_person_websocket() {
     .unwrap();
     assert_eq!(exit, BotExit::Done);
     let doc: Value = serde_json::from_slice(&out).unwrap();
-    let bot_id: SwitchboardBotId = doc["answer"]["bot"]["botId"]
+    let bot_id: WorkspaceBotId = doc["answer"]["bot"]["botId"]
         .as_str()
         .unwrap()
         .parse()
@@ -309,7 +309,7 @@ async fn cli_bot_lifecycle_over_real_central_person_websocket() {
     .unwrap();
     assert_eq!(exit, BotExit::Done);
     let doc: Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!(doc["answer"]["approval"]["originKind"], "switchboard_bot");
+    assert_eq!(doc["answer"]["approval"]["originKind"], "workspace_bot");
     assert_eq!(doc["answer"]["approval"]["workspaceId"], ws_id);
     assert!(doc["answer"]["approval"]["machineId"].is_null());
 
@@ -387,7 +387,7 @@ async fn unanswered_bot_write_then_replay_not_permitted_prints_request_id_and_re
 
     // Socket 1 closes after Central commits RegisterBot; socket 2 refuses the replay with NotPermitted.
     fixture.script_relay_fault(
-        ApprovalRelayFault::CloseForReconnectThenRefuseSwitchboardBotNotPermitted {
+        ApprovalRelayFault::CloseForReconnectThenRefuseWorkspaceBotNotPermitted {
             close_socket: 1,
             refuse_socket: 2,
         },
@@ -423,7 +423,7 @@ async fn unanswered_bot_write_then_replay_not_permitted_prints_request_id_and_re
     drop(client);
     let mut client2 = fixture.client();
     fixture.script_relay_fault(
-        ApprovalRelayFault::CloseForReconnectThenRefuseSwitchboardBotNotPermitted {
+        ApprovalRelayFault::CloseForReconnectThenRefuseWorkspaceBotNotPermitted {
             close_socket: 3,
             refuse_socket: 4,
         },

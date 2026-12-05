@@ -130,9 +130,9 @@ where
         };
         let prior = self
             .repository
-            .by_address(&caller.machine_id, &request.agent_session_id)
+            .by_claimed_address(&caller.machine_id, &request.agent_session_id)
             .await?;
-        let historical = self.historical_end(caller, &prior).await?;
+        let enrollment_end = self.enrollment_end_of(&prior).await?;
         let launch = SessionLaunch {
             session_id: CentralSessionId::try_from(context.ids.next_id().to_string())
                 .map_err(|_| SessionServiceError::InvalidSessionId)?,
@@ -152,7 +152,7 @@ where
                     mode: request.mode,
                     candidate_secret: secrets.new_session_secret()?,
                 },
-                historical,
+                enrollment_end,
                 context,
             )
             .await?;

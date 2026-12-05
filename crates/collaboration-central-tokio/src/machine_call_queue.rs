@@ -133,6 +133,16 @@ impl QueuedMacCall {
         }
     }
 
+    pub(crate) fn schedule_start(
+        &self,
+    ) -> Option<&central_link_protocol::schedule_rpc::StartScheduleRun> {
+        if let MacCall::StartScheduleRun(envelope) = &*self.request {
+            Some(&envelope.body)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn frame_at(&self, now: ClockInstant) -> LinkFrame {
         let mut request = self.request.clone();
         if let MacCall::StartScheduleRun(envelope) = &mut *request {

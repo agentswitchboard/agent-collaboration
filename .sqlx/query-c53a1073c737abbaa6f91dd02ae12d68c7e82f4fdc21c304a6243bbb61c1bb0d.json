@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.bot_session_id,\n       s.bot_id,\n       s.workspace_id,\n       s.session_state,\n       s.started_at,\n       s.ended_at,\n       s.created_at,\n       s.updated_at,\n       a.actor_kind AS bot_actor_kind,\n       b.workspace_id AS bot_workspace_id\nFROM workspace_bot_internal_sessions s\nJOIN actor_workspace_bots b ON b.bot_id = s.bot_id\nJOIN actor_identities a ON a.actor_id = b.bot_id\nWHERE s.bot_session_id = ?1\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "bot_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "bot_session_id"
+          }
+        }
+      },
+      {
+        "name": "bot_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "bot_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "session_state",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "session_state"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "ended_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_bot_internal_sessions",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "bot_actor_kind",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_identities",
+            "name": "actor_kind"
+          }
+        }
+      },
+      {
+        "name": "bot_workspace_id",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_workspace_bots",
+            "name": "workspace_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c53a1073c737abbaa6f91dd02ae12d68c7e82f4fdc21c304a6243bbb61c1bb0d"
+}

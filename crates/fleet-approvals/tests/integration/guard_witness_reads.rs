@@ -119,7 +119,7 @@ SELECT request.approval_row_id, holder.workspace_id, 'machine_session', request.
        request.created_at, request.updated_at
 FROM approval_lifecycle_requests AS request
 JOIN actor_machine_sessions AS holder ON holder.central_session_id=request.holder_session_id
-    AND holder.machine_id=request.machine_id AND holder.enrollment_id=request.enrollment_id
+    AND holder.current_machine_id=request.machine_id AND holder.current_enrollment_id=request.enrollment_id
 WHERE request.approval_row_id LIKE '019b1000-0000-7000-8000-%'";
 
 #[tokio::test]

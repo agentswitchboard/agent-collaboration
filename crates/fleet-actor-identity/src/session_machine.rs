@@ -1,18 +1,21 @@
-//! The sole writer of a session's state: register, confirm the secret, end
-//! and revoke (D57, D95, D103 Option B).
+//! The sole writer of a session's state: register, confirm the secret,
+//! owner-authorized reattach, end, and revoke (D57, D95, D103 B, D111 A).
 use central_engine_model::{
     Context, EngineTime, Machine, MachineKind, Transition, TransitionError, TransitionResult,
     supported_time,
 };
 use chrono::SecondsFormat;
 use fleet_identity_protocol::{
-    EndFleetSessionReply, EndedSessionCause, RegisterFleetSessionReply, RegisterMode,
+    AttachmentGeneration, EndFleetSessionReply, EndedSessionCause, EnrollmentId,
+    ReattachSessionRefusal, ReattachSessionReply, RegisterFleetSessionReply, RegisterMode,
     RouterEndCause, SessionSecret, SessionSettlement, SessionTime,
 };
+use workspace_ids::{MachineId, SessionId};
 
 use crate::{
-    RegisteredSession, RevokeSessionReply, SecretBindingState, SessionApply, SessionEvent,
-    SessionLaunch, SessionMachineRefusal, SessionReceipt, SessionSecretHash, SessionState,
+    RegisteredSession, RevokeSessionReply, SecretBindingState, SessionApply, SessionAttachment,
+    SessionEvent, SessionLaunch, SessionMachineRefusal, SessionReceipt, SessionSecretHash,
+    SessionState,
 };
 
 pub struct SessionLifecycle;
@@ -50,6 +53,21 @@ impl Machine for SessionLifecycle {
                 candidate_secret,
             } => register(state, &effective, launch, &mode, candidate_secret, now),
             SessionEvent::ConfirmSecret => confirm(state, &effective),
+            SessionEvent::Reattach {
+                target_machine_id,
+                target_enrollment_id,
+                target_agent_session_id,
+                expected_generation,
+                candidate_secret,
+            } => reattach(
+                state,
+                &effective,
+                target_machine_id,
+                target_enrollment_id,
+                target_agent_session_id,
+                expected_generation,
+                candidate_secret,
+            ),
             SessionEvent::End { cause } => end(state, effective, cause, now),
             SessionEvent::Revoke => revoke(state, effective, now),
         }
@@ -76,10 +94,12 @@ fn register(
     match effective {
         SessionState::Missing => {
             let central_session_id = launch.session_id.clone();
-            let address = launch.address();
+            let attachment = SessionAttachment::initial_from_launch(&launch);
+            let address = attachment.address();
             Ok((
                 SessionState::Active(RegisteredSession {
                     launch,
+                    attachment,
                     secret_hash,
                     binding: SecretBindingState::Unconfirmed,
                     registered_at: now,
@@ -93,11 +113,16 @@ fn register(
                 )],
             ))
         }
-        // D95: only a crash-recovery register of the very same launch may
-        // replace a secret, and only one no call has used yet.
+        // D95 + D111: only a crash-recovery register of the very same initial
+        // generation-1 launch on the original enrollment may rotate an
+        // unconfirmed secret.
         SessionState::Active(session)
             if matches!(mode, RegisterMode::CrashRecovery {})
+                && session.attachment.generation == AttachmentGeneration::INITIAL
                 && session.binding == SecretBindingState::Unconfirmed
+                && session.attachment.machine_id == launch.machine_id
+                && session.attachment.enrollment_id == launch.enrollment_id
+                && session.attachment.agent_session_id == launch.agent_session_id
                 && session.launch.same_launch_as(&launch) =>
         {
             let mut rotated = session.clone();
@@ -107,13 +132,13 @@ fn register(
                 vec![SessionReceipt::Register(
                     RegisterFleetSessionReply::Registered {
                         central_session_id: session.launch.session_id.clone(),
-                        address: session.launch.address(),
+                        address: session.attachment.address(),
                         secret,
                     },
                 )],
             ))
         }
-        SessionState::Active(_) => unchanged(
+        SessionState::Active(_) | SessionState::Detached { .. } => unchanged(
             state,
             SessionReceipt::Register(RegisterFleetSessionReply::AlreadyRegistered {}),
         ),
@@ -140,6 +165,64 @@ fn confirm(state: &SessionState, effective: &SessionState) -> SessionChange {
     Ok((next, vec![SessionReceipt::SecretConfirmed]))
 }
 
+fn reattach(
+    state: &SessionState,
+    effective: &SessionState,
+    target_machine_id: MachineId,
+    target_enrollment_id: EnrollmentId,
+    target_agent_session_id: SessionId,
+    expected_generation: AttachmentGeneration,
+    secret: SessionSecret,
+) -> SessionChange {
+    let secret_hash = SessionSecretHash::from_secret(&secret).map_err(TransitionError::Domain)?;
+    match effective {
+        SessionState::Missing => Err(TransitionError::Domain(
+            SessionMachineRefusal::ContradictoryState,
+        )),
+        SessionState::Ended { .. } => unchanged(
+            state,
+            SessionReceipt::Reattach(ReattachSessionReply::Refused {
+                reason: ReattachSessionRefusal::SessionEnded {},
+            }),
+        ),
+        SessionState::Active(session) | SessionState::Detached { session, .. } => {
+            if session.attachment.generation != expected_generation {
+                return unchanged(
+                    state,
+                    SessionReceipt::Reattach(ReattachSessionReply::Refused {
+                        reason: ReattachSessionRefusal::StaleAttachmentGeneration {},
+                    }),
+                );
+            }
+            let Some(next_generation) = session.attachment.generation.next() else {
+                return Err(TransitionError::Domain(
+                    SessionMachineRefusal::ContradictoryState,
+                ));
+            };
+            let mut moved = session.clone();
+            moved.attachment = SessionAttachment {
+                machine_id: target_machine_id,
+                enrollment_id: target_enrollment_id.clone(),
+                agent_session_id: target_agent_session_id,
+                generation: next_generation,
+            };
+            moved.secret_hash = secret_hash;
+            moved.binding = SecretBindingState::Unconfirmed;
+            let reply = ReattachSessionReply::Reattached {
+                central_session_id: moved.launch.session_id.clone(),
+                address: moved.attachment.address(),
+                enrollment_id: target_enrollment_id,
+                attachment_generation: next_generation,
+                secret,
+            };
+            Ok((
+                SessionState::Active(moved),
+                vec![SessionReceipt::Reattach(reply)],
+            ))
+        }
+    }
+}
+
 fn end(
     state: &SessionState,
     effective: SessionState,
@@ -147,8 +230,9 @@ fn end(
     now: EngineTime,
 ) -> SessionChange {
     match effective {
-        // D103 Option B: an address central never registered is a clean no-op.
-        SessionState::Missing => unchanged(
+        // D103 Option B: an address central never registered (or a detached
+        // session whose old enrollment retired) is a zero-effect no-op.
+        SessionState::Missing | SessionState::Detached { .. } => unchanged(
             state,
             SessionReceipt::End(EndFleetSessionReply::NoSuchSession {}),
         ),
@@ -159,10 +243,9 @@ fn end(
         } => {
             let reply = EndFleetSessionReply::AlreadySettled {
                 central_session_id: session.launch.session_id.clone(),
-                address: session.launch.address(),
+                address: session.attachment.address(),
                 settlement: settlement(cause.clone(), at)?,
             };
-            // A machine-revoked ending read at this moment is stored as it was read.
             Ok((effective, vec![SessionReceipt::End(reply)]))
         }
         SessionState::Active(session) => {
@@ -170,7 +253,7 @@ fn end(
             let at = settled_at(&session, now);
             let reply = EndFleetSessionReply::Settled {
                 central_session_id: session.launch.session_id.clone(),
-                address: session.launch.address(),
+                address: session.attachment.address(),
                 settlement: settlement(cause.clone(), at)?,
             };
             Ok((
@@ -193,11 +276,11 @@ fn revoke(state: &SessionState, effective: SessionState, now: EngineTime) -> Ses
             };
             Ok((effective, vec![SessionReceipt::Revoke(reply)]))
         }
-        SessionState::Active(session) => {
+        SessionState::Active(session) | SessionState::Detached { session, .. } => {
             let at = settled_at(&session, now);
             let reply = RevokeSessionReply::Settled {
                 session_id: session.launch.session_id.clone(),
-                machine_id: session.launch.machine_id.clone(),
+                machine_id: session.attachment.machine_id.clone(),
                 settlement: settlement(EndedSessionCause::Revoked {}, at)?,
             };
             Ok((

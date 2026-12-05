@@ -9,18 +9,20 @@ use sqlx::{Connection, Row};
 /// The wake row copied under a new id with its target JSON respelled (a space after each
 /// comma), then the normalized target columns: `$machine` and `$session` as SQL expressions.
 macro_rules! copied_row {
-    ($machine:literal, $session:literal) => {
+    ($machine:literal, $session:literal, $central:literal) => {
         concat!(
             "INSERT INTO automation_wakes(wake_id,target,due_at,text,state,created_at,updated_at,",
             "wake_kind,created_by,delivery_mode,generation_guard,timing_rule,expires_at,next_due_at,",
             "first_fire_json,delivery_link_json,finished_reason,latest_change_id,target_machine_id,",
-            "target_session_id,created_by_key) SELECT ?1,replace(target,',',', '),due_at,text,state,",
+            "target_session_id,target_central_session_id,created_by_key) SELECT ?1,replace(target,',',', '),due_at,text,state,",
             "created_at,updated_at,wake_kind,created_by,delivery_mode,generation_guard,timing_rule,",
             "expires_at,next_due_at,first_fire_json,delivery_link_json,finished_reason,",
             "latest_change_id,",
             $machine,
             ",",
             $session,
+            ",",
+            $central,
             ",created_by_key FROM automation_wakes WHERE wake_id=?2"
         )
     };
@@ -45,12 +47,16 @@ async fn a_respelled_target_cannot_take_a_second_slot_or_pass_the_decoder() {
     );
 
     // Act: the same session under another spelling of its JSON.
-    let second = sqlx::query(copied_row!("target_machine_id", "target_session_id"))
-        .bind(op_id(80))
-        .bind(held.as_str())
-        .execute(&mut connection)
-        .await;
-    let elsewhere = sqlx::query(copied_row!("target_machine_id", "'elsewhere'"))
+    let second = sqlx::query(copied_row!(
+        "target_machine_id",
+        "target_session_id",
+        "target_central_session_id"
+    ))
+    .bind(op_id(80))
+    .bind(held.as_str())
+    .execute(&mut connection)
+    .await;
+    let elsewhere = sqlx::query(copied_row!("target_machine_id", "'elsewhere'", "NULL"))
         .bind(op_id(81))
         .bind(held.as_str())
         .execute(&mut connection)
@@ -223,13 +229,14 @@ async fn two_connections_cannot_both_take_a_slot_or_both_move_one_wake() {
     .unwrap();
     let racing = WakeRecord {
         wake: racing.wake,
+        target_central_session_id: Some("019bc1c0-0000-7000-8000-000000000001".parse().unwrap()),
         latest_change_id: op_id(90).parse().unwrap(),
         updated_at: at(0),
     };
-    let target = racing.wake.definition.message.target.clone();
+    let target_central = racing.target_central_session_id.as_ref().unwrap();
     let mut tx = lent(&mut second);
     let seen_empty = WakeRepository { tx: &mut tx }
-        .slot_holder(&target)
+        .slot_holder(target_central)
         .await
         .unwrap();
 

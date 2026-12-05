@@ -16,20 +16,21 @@ fn when(millis: i64) -> EngineTime {
 
 fn sample_session() -> RegisteredSession {
     let secret = SessionSecret::from_bytes(&[7_u8; 32]);
-    RegisteredSession {
-        launch: SessionLaunch {
-            session_id: "019ac1b0-0000-7000-8000-000000000002".parse().unwrap(),
-            machine_id: "019ac1b0-0000-7000-8000-000000000003".parse().unwrap(),
-            enrollment_id: EnrollmentId::try_from(
-                "019ac1b0-0000-7000-8000-000000000004".to_owned(),
-            )
+    let launch = SessionLaunch {
+        session_id: "019ac1b0-0000-7000-8000-000000000002".parse().unwrap(),
+        machine_id: "019ac1b0-0000-7000-8000-000000000003".parse().unwrap(),
+        enrollment_id: EnrollmentId::try_from("019ac1b0-0000-7000-8000-000000000004".to_owned())
             .unwrap(),
-            agent_session_id: "agent-session".parse().unwrap(),
-            workspace_id: "019ac1b0-0000-7000-8000-000000000005".parse().unwrap(),
-            creator: RecordedSessionCreator::Operator,
-            agent_program: HarnessKind::Codex,
-            kind: SessionKind::Ordinary {},
-        },
+        agent_session_id: "agent-session".parse().unwrap(),
+        workspace_id: "019ac1b0-0000-7000-8000-000000000005".parse().unwrap(),
+        creator: RecordedSessionCreator::Operator,
+        agent_program: HarnessKind::Codex,
+        kind: SessionKind::Ordinary {},
+    };
+    let attachment = crate::SessionAttachment::initial_from_launch(&launch);
+    RegisteredSession {
+        launch,
+        attachment,
         secret_hash: SessionSecretHash::from_secret(&secret).unwrap(),
         binding: SecretBindingState::Unconfirmed,
         registered_at: when(5),

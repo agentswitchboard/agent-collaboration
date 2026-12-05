@@ -313,6 +313,7 @@ impl ProviderSessionRegistration {
     ) -> Option<StartupDuty> {
         let end_target = EndSessionTarget::CentralId {
             session_id: central_session_id.clone(),
+            attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
         };
         if self
             .end(

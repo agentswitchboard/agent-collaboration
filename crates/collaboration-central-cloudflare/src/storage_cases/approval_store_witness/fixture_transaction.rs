@@ -43,7 +43,7 @@ impl WorkerApprovalTransaction {
             .bind(FIXTURE_CREATED_AT)
             .execute(&self.transaction)
             .await?;
-        sqlx::query("INSERT INTO actor_machine_sessions (central_session_id,machine_id,enrollment_id,agent_session_id,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?1,?2,?3,?1,?4,'claude','ordinary','external','fixture','confirmed','active',?5,?5,?5) ON CONFLICT (central_session_id) DO NOTHING")
+        sqlx::query("INSERT INTO actor_machine_sessions (central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?1,?2,?3,?1,?2,?3,?1,1,?4,'claude','ordinary','external','fixture','confirmed','active',?5,?5,?5) ON CONFLICT (central_session_id) DO NOTHING")
             .bind(session.session_id.as_str())
             .bind(session.machine.as_str())
             .bind(session.enrollment.as_str())
