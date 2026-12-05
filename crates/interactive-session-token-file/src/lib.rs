@@ -43,8 +43,8 @@ pub const TOKEN_HEX_LENGTH: usize = 64;
 
 /// The most bytes a token file may hold: the token and one trailing newline.
 const MAX_TOKEN_FILE_BYTES: u64 = 256;
-const PRIVATE_DIRECTORY_MODE: u32 = 0o700;
-const PRIVATE_FILE_MODE: u32 = 0o600;
+const PRIVATE_DIRECTORY_MODE: rustix::fs::RawMode = 0o700;
+const PRIVATE_FILE_MODE: rustix::fs::RawMode = 0o600;
 
 /// Why a token file, or a directory above it, cannot be trusted. The token is never
 /// included.
@@ -282,10 +282,9 @@ impl InteractiveSessionTokenFiles {
         };
         let stat =
             rustix::fs::fstat(&root).map_err(|error| io_error(self.router_root.clone(), error))?;
-        let mode = u32::from(stat.st_mode);
         if FileType::from_raw_mode(stat.st_mode) != FileType::Directory
             || stat.st_uid != rustix::process::geteuid().as_raw()
-            || mode & 0o077 != 0
+            || (stat.st_mode & 0o077) != 0
         {
             return Err(refused());
         }
@@ -348,11 +347,11 @@ enum DirectoryOpening {
 
 /// Whether the open descriptor is the expected kind, owned by this user, with exactly
 /// `mode` permission bits.
-fn is_private(file: impl AsFd, kind: FileType, mode: u32) -> Result<bool, Errno> {
+fn is_private(file: impl AsFd, kind: FileType, mode: rustix::fs::RawMode) -> Result<bool, Errno> {
     let stat = rustix::fs::fstat(file)?;
     Ok(FileType::from_raw_mode(stat.st_mode) == kind
         && stat.st_uid == rustix::process::geteuid().as_raw()
-        && u32::from(stat.st_mode) & 0o777 == mode)
+        && (stat.st_mode & 0o777) == mode)
 }
 
 fn write_private_file(directory: &OwnedFd, name: &str, token: &str) -> Result<(), Errno> {

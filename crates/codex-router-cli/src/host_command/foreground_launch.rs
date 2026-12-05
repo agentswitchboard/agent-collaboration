@@ -99,7 +99,7 @@ pub(super) async fn run_foreground_host(
     };
     codex_router_host::record_debug_readiness_timing("profileAndSpec", launch_started_at);
     // Validate the native destination before touching state or launch policy.
-    tokio::fs::create_dir_all(&router_root).await?;
+    ensure_private_router_root(&router_root).await?;
     // Sessions may write shared tool locations; create missing ones here, outside any
     // sandbox, so a first install can populate them. The app-server inherits this HOME.
     if let Some(home) = context.env_var("HOME") {
@@ -385,6 +385,38 @@ fn resolve_codex_home(context: &CliContext) -> Result<PathBuf, HostCommandError>
         .ok_or(HostCommandError::CodexHomeUnavailable)
 }
 
+async fn ensure_private_router_root(router_root: &Path) -> std::io::Result<()> {
+    let root = router_root.to_path_buf();
+    tokio::task::spawn_blocking(move || create_private_router_root_sync(&root))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+fn create_private_router_root_sync(router_root: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(router_root) {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if let Some(parent) = router_root.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(router_root)
+    };
+    #[cfg(not(unix))]
+    let created = std::fs::create_dir(router_root);
+    match created {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::HostPortOverrides;
@@ -614,5 +646,37 @@ mod tests {
                 OsString::from("--require-debug-isolation"),
             ])
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ensure_private_router_root_creates_missing_0700_and_leaves_existing_untouched() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let parent = tempfile::tempdir().expect("tempdir");
+        let missing_root = parent.path().join("nested").join("router-root");
+        super::ensure_private_router_root(&missing_root)
+            .await
+            .expect("create missing private root");
+        let mode = std::fs::symlink_metadata(&missing_root)
+            .expect("missing root metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700);
+
+        let existing_public = parent.path().join("existing-public");
+        std::fs::create_dir(&existing_public).expect("create public dir");
+        std::fs::set_permissions(&existing_public, std::fs::Permissions::from_mode(0o755))
+            .expect("set 0755");
+        super::ensure_private_router_root(&existing_public)
+            .await
+            .expect("existing dir returns Ok without chmod");
+        let preserved = std::fs::symlink_metadata(&existing_public)
+            .expect("existing metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(preserved, 0o755);
     }
 }

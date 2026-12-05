@@ -280,7 +280,7 @@ pub(super) async fn start_message_services(
 /// missing or refused token file leaves its session bearer-required; the operator re-admits.
 /// A store that cannot be read leaves every interactive proof refused (fail closed) until an
 /// admission reloads successfully; the Host keeps serving managed sessions meanwhile.
-fn log_bearer_reload(
+pub(super) fn log_bearer_reload(
     reloaded: Result<
         switchboard_session_registration::BearerReloadReport,
         switchboard_session_registration::InteractiveAdmissionFailure,

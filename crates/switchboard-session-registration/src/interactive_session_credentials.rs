@@ -249,7 +249,7 @@ impl InteractiveSessionCredentials {
             .await
             .map_err(|_| InteractiveAdmissionFailure::Store)?;
         if let Some(existing) = &existing
-            && let Some(enrollment) = self.calls.current_local_enrollment().await
+            && let Some(enrollment) = self.active_enrollment().await?
             && credential_uses_enrollment(existing, &enrollment)
         {
             return self.confirm_existing(&request, existing).await;
@@ -306,7 +306,7 @@ impl InteractiveSessionCredentials {
             .list_session_credentials()
             .await
             .map_err(|_| InteractiveAdmissionFailure::Store)?;
-        let enrollment = self.calls.current_local_enrollment().await;
+        let enrollment = self.active_enrollment().await?;
         let mut stored = StoredInteractiveSessions::default();
         for row in rows {
             // A row with no valid Router address can never prove: every proof path needs one.
@@ -546,7 +546,7 @@ impl InteractiveSessionCredentials {
         else {
             return Ok(false);
         };
-        let Some(enrollment) = self.calls.current_local_enrollment().await else {
+        let Some(enrollment) = self.active_enrollment().await? else {
             return Ok(false);
         };
         if !credential_uses_enrollment(&credential, &enrollment) {
@@ -555,6 +555,47 @@ impl InteractiveSessionCredentials {
         self.is_interactive(&credential)
             .await
             .map_err(|()| InteractiveAdmissionFailure::Store)
+    }
+
+    pub(super) async fn active_enrollment(
+        &self,
+    ) -> Result<Option<switchboard_message_system::WorkLinkEnrollment>, InteractiveAdmissionFailure>
+    {
+        if let Some(enrollment) = self.calls.current_local_enrollment().await {
+            return Ok(Some(enrollment));
+        }
+        if !self.calls.allows_durable_enrollment_fallback() {
+            return Ok(None);
+        }
+        let stored = self
+            .credentials
+            .lock()
+            .await
+            .read_any_enrollment_metadata()
+            .await
+            .map_err(|_| InteractiveAdmissionFailure::Store)?;
+        let Some((
+            machine_id,
+            switchboard_credentials_store::StoredEnrollmentRowMetadata::Active {
+                organization_id,
+                enrollment_id,
+                ..
+            },
+        )) = stored
+        else {
+            return Ok(None);
+        };
+        let organization_id = organization_id
+            .try_into()
+            .map_err(|_| InteractiveAdmissionFailure::Store)?;
+        let enrollment_id = enrollment_id
+            .try_into()
+            .map_err(|_| InteractiveAdmissionFailure::Store)?;
+        Ok(Some(switchboard_message_system::WorkLinkEnrollment {
+            machine_id,
+            organization_id,
+            enrollment_id,
+        }))
     }
 
     async fn credential_for(

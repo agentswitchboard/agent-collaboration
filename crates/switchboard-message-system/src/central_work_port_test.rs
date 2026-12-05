@@ -107,3 +107,42 @@ fn each_refusal_status_has_its_authorized_move() {
         );
     }
 }
+
+#[test]
+fn durable_enrollment_fallback_allowed_until_authoritative_denial() {
+    use tokio::sync::watch;
+
+    let (_, link_rx) = watch::channel(LinkStatus::Connecting);
+    let connecting_context = WorkCallContext {
+        supervisor: State::Observing {
+            phase: crate::ObservationPhase::Polling(crate::FrontRefusal::AwaitingFirstRead),
+        },
+        lane: None,
+        stored_ending: None,
+        ended_enrollment: None,
+        enrollment_store: None,
+    };
+    let (ctx_tx, ctx_rx) = watch::channel(connecting_context);
+    let port = super::CentralWorkPort {
+        context: ctx_rx,
+        link: link_rx,
+    };
+    assert!(port.allows_durable_enrollment_fallback());
+
+    ctx_tx.send_replace(WorkCallContext {
+        supervisor: State::Observing {
+            phase: crate::ObservationPhase::Polling(crate::FrontRefusal::NotEnrolled),
+        },
+        lane: None,
+        stored_ending: None,
+        ended_enrollment: None,
+        enrollment_store: None,
+    });
+    assert!(!port.allows_durable_enrollment_fallback());
+
+    ctx_tx.send_replace(running_context(Some(EnrollmentEnd::Revoked)));
+    assert!(!port.allows_durable_enrollment_fallback());
+
+    ctx_tx.send_replace(running_context(None));
+    assert!(port.allows_durable_enrollment_fallback());
+}

@@ -455,3 +455,82 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
     assert_eq!(again.central_session_id, cursor.central_session_id);
     runtime.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn cold_offline_startup_reloads_persisted_tokens_and_confirms_without_connected_link() {
+    let clock = Arc::new(ManualClock::new("2030-03-17T17:48:55Z".parse().unwrap()));
+    let central = start_session_link_fixture(clock.clone()).await.unwrap();
+    let parent = tempfile::tempdir_in("/tmp").unwrap();
+    let enrolled = Arc::new(enroll(&central, parent.path(), clock.clone()).await);
+    let root = enrolled.root().to_owned();
+    let link = DialAddress::test_loopback(
+        &central
+            .url(central.organization_id.as_str())
+            .replacen("http://", "ws://", 1),
+    )
+    .unwrap();
+
+    // Admit while using production root layout (`secrets_root == root`) so the active
+    // enrollment and the interactive session credential share one `credentials.sqlite`.
+    let online_fixture = HostMessageSystemFixture::new({
+        let enrolled = enrolled.clone();
+        let link = link.clone();
+        move |_, clock, recipients, events| {
+            let enrolled = enrolled.clone();
+            let link = link.clone();
+            Box::pin(async move {
+                enrolled
+                    .start_with_events(link, clock, recipients, |_| events)
+                    .await
+                    .system
+            })
+        }
+    });
+    let online_startup = HostMessageStartup::new(root.clone(), root.clone())
+        .with_fixture(Some(online_fixture))
+        .with_session_key_custody_fixture(super::persisted_wake_startup::test_session_key_custody(
+            root.join("secrets"),
+        ));
+    let cursor = crate::ExternalProviderStartup::unavailable(
+        collaboration_protocol::ProviderKind::Cursor,
+        "not Router-launched".to_owned(),
+        "fixture".to_owned(),
+    )
+    .unwrap();
+    let runtime =
+        start_host_with_providers(&root, Some(online_startup), clock.clone(), vec![cursor]).await;
+    let admitted_cursor =
+        admitted(&admit_over_operator_socket(&root, &runtime, CURSOR_CHAT, "cursor").await);
+    runtime.shutdown().await.unwrap();
+    central.close().await.unwrap();
+
+    // Restart with Central unreachable and the real `MessageSystem::start` (no fixture):
+    // `current_local_enrollment()` stays `None` because no link ever connects, yet startup
+    // reads the durable Active enrollment, binds the stored token and enforces bearer auth.
+    let offline_startup = HostMessageStartup::new(root.clone(), root.clone())
+        .with_session_key_custody_fixture(super::persisted_wake_startup::test_session_key_custody(
+            root.join("secrets"),
+        ));
+    let cursor = crate::ExternalProviderStartup::unavailable(
+        collaboration_protocol::ProviderKind::Cursor,
+        "not Router-launched".to_owned(),
+        "fixture".to_owned(),
+    )
+    .unwrap();
+    let offline_runtime =
+        start_host_with_providers(&root, Some(offline_startup), clock.clone(), vec![cursor]).await;
+
+    let impersonated = bearerless_wake_list(&offline_runtime, CURSOR_CHAT).await;
+    assert!(
+        impersonated.to_string().contains("authenticationRequired"),
+        "cold offline startup must reload bearer requirement: {impersonated}"
+    );
+    let confirmed =
+        admitted(&admit_over_operator_socket(&root, &offline_runtime, CURSOR_CHAT, "cursor").await);
+    assert!(confirmed.already_admitted);
+    assert_eq!(
+        confirmed.central_session_id,
+        admitted_cursor.central_session_id
+    );
+    offline_runtime.shutdown().await.unwrap();
+}

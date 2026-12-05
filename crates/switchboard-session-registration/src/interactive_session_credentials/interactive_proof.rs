@@ -34,9 +34,9 @@ impl InteractiveSessionCredentials {
             return Err(RequestSessionProofRefusal::TemporarilyUnavailable);
         }
         let enrollment = self
-            .calls
-            .current_local_enrollment()
+            .active_enrollment()
             .await
+            .map_err(|_| RequestSessionProofRefusal::TemporarilyUnavailable)?
             .ok_or(RequestSessionProofRefusal::TemporarilyUnavailable)?;
         let credential = self
             .credential_for(&address.session_id)

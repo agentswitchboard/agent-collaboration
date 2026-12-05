@@ -327,21 +327,34 @@ impl InteractiveSessionAdmissionService {
     ) -> Result<BearerReloadReport, InteractiveAdmissionFailure> {
         let stored = credentials.stored_interactive_sessions().await?;
         let mut report = BearerReloadReport::default();
+        let mut sessions =
+            Vec::with_capacity(stored.outside_active_enrollment.len() + stored.active.len());
         // A credential outside the active enrollment proves nothing, but it is still marked:
         // the enrollment read can fail, and a credential misjudged as stale must never be
         // left provable without a bearer once the enrollment reads again.
         for session in &stored.outside_active_enrollment {
             self.bearers.require_bearer(session);
+            sessions.push(session.clone());
         }
         report.outside_active_enrollment = stored.outside_active_enrollment.len();
         for admitted in stored.active {
             let session = admitted.session;
             self.bearers.require_bearer(&session);
+            sessions.push(session.clone());
             match self.bearers.adopt(&session) {
                 Ok(BearerAdoption::Rebound) => report.rebound += 1,
                 Ok(BearerAdoption::Missing) => report.missing += 1,
                 Err(refusal) => report.refused.push((session, refusal)),
             }
+        }
+        for session in &sessions {
+            tokio::select! {
+                () = self.retired.cancelled() => return Ok(report),
+                () = self.bearers.bearerless_calls_ended(session) => {}
+            }
+        }
+        if self.retired.is_cancelled() {
+            return Ok(report);
         }
         credentials.open_interactive_proofs();
         Ok(report)

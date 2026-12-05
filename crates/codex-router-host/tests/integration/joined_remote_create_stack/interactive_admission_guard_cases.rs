@@ -312,3 +312,40 @@ async fn a_credential_from_an_earlier_enrollment_gets_no_token_and_is_no_sightin
 
     stack.close().await;
 }
+
+#[tokio::test]
+async fn a_bearerless_call_running_during_reload_holds_interactive_proofs_closed_until_it_ends() {
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let mac_a = &stack.mac_a;
+    let chat = "reload-drain-cursor-chat";
+    let session = chat_ref(mac_a, "cursor", chat);
+    mac_a
+        .interactive
+        .admit(admit_input(&stack, chat, "cursor"))
+        .await
+        .unwrap();
+
+    // Restart with a fresh bearer registry that already has an in-flight bearerless call.
+    let credentials = mac_a.restarted_credentials();
+    let tokens = Arc::new(SessionMcpTokenRegistry::new());
+    let running_call = tokens.begin_bearerless_call(&session.session_id).unwrap();
+    let admission = Arc::new(mac_a.restarted_admission(credentials.clone(), tokens.clone()));
+    let reloading = tokio::spawn({
+        let admission = admission.clone();
+        async move { admission.reload_bearers().await }
+    });
+    until_marked(&tokens, &session).await;
+    for _ in 0..YIELDS_BEFORE_GIVING_UP {
+        tokio::task::yield_now().await;
+    }
+
+    assert!(!credentials.get().unwrap().interactive_proofs_open());
+    assert!(!reloading.is_finished());
+
+    drop(running_call);
+    let report = reloading.await.unwrap().unwrap();
+    assert_eq!(report.rebound, 1);
+    assert!(credentials.get().unwrap().interactive_proofs_open());
+
+    stack.close().await;
+}
