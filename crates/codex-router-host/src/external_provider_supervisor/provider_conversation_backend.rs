@@ -124,6 +124,18 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
         )
     }
 
+    fn create_remote_from_authenticated_session(
+        &self,
+        request: ConversationCreateRequest,
+        creator: collaboration_contracts::AuthenticatedSessionCreator,
+        workspace: Option<collaboration_protocol::WorkspaceId>,
+        timeout: Duration,
+    ) -> ProviderConversationFuture<'_, collaboration_protocol::ConversationCreateOutcome> {
+        ExternalProviderSupervisor::create_remote_from_authenticated_session(
+            self, request, creator, workspace, timeout,
+        )
+    }
+
     fn load(
         &self,
         request: ConversationLoadRequest,

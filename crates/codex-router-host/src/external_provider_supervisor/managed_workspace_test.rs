@@ -442,10 +442,12 @@ fn start_request(
     authority: &ProviderStartAuthority,
 ) -> ConversationCreateRequest {
     let caller = match authority {
-        ProviderStartAuthority::Operator { .. } => serde_json::from_value::<ProviderIdentity>(
-            json!({"humanId":"admitted-workspace-operator"}),
-        )
-        .unwrap(),
+        ProviderStartAuthority::Operator { .. } | ProviderStartAuthority::CentralGrant { .. } => {
+            serde_json::from_value::<ProviderIdentity>(
+                json!({"humanId":"admitted-workspace-operator"}),
+            )
+            .unwrap()
+        }
         ProviderStartAuthority::Session { creator, .. } => {
             ProviderIdentity::Session(creator.clone())
         }

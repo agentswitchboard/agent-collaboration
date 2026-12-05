@@ -238,27 +238,38 @@ impl CentralObject {
                 self.pending_mac_calls.clone(),
             ),
         );
-        let dispatcher = Arc::new(OrganizationLinkDispatcher::new(
-            WorkerSessionTransactions {
-                connection: host.connection.clone(),
-                #[cfg(feature = "test-support")]
-                fail_registered_session_reply: self.controls.fail_registered_session_reply.clone(),
-            },
-            WorkerApprovalTransactions {
-                connection: host.connection.clone(),
-                state: self.state.clone(),
-                clock: self.clock.clone(),
-                decide_alarm: host.decide_alarm.clone(),
-                #[cfg(feature = "test-support")]
-                fail_after_write: self.controls.fail_approval_after_write.clone(),
-                #[cfg(feature = "test-support")]
-                approval_write_probe: self.controls.approval_write_probe.clone(),
-            },
-            ending_transport.clone(),
-            clock.clone(),
-            self.link_ids.clone(),
-            fill_session_secret,
-        ));
+        let remote_create_transport =
+            Arc::new(workspace_remote_create::WorkerRemoteCreateTransport::new(
+                host.clone(),
+                self.pending_mac_calls.clone(),
+            ));
+        let dispatcher = Arc::new(
+            OrganizationLinkDispatcher::new(
+                WorkerSessionTransactions {
+                    connection: host.connection.clone(),
+                    #[cfg(feature = "test-support")]
+                    fail_registered_session_reply: self
+                        .controls
+                        .fail_registered_session_reply
+                        .clone(),
+                },
+                WorkerApprovalTransactions {
+                    connection: host.connection.clone(),
+                    state: self.state.clone(),
+                    clock: self.clock.clone(),
+                    decide_alarm: host.decide_alarm.clone(),
+                    #[cfg(feature = "test-support")]
+                    fail_after_write: self.controls.fail_approval_after_write.clone(),
+                    #[cfg(feature = "test-support")]
+                    approval_write_probe: self.controls.approval_write_probe.clone(),
+                },
+                ending_transport.clone(),
+                clock.clone(),
+                self.link_ids.clone(),
+                fill_session_secret,
+            )
+            .with_remote_create_transport(remote_create_transport.clone()),
+        );
         let central = central.with_person_approval_transactions(dispatcher.clone());
         #[cfg(not(feature = "test-support"))]
         let central = central.with_link_call_dispatcher(dispatcher);
@@ -316,6 +327,7 @@ impl CentralObject {
         );
         ending_transport.install_runtime(&central);
         schedule_transactions.install_runtime(&central);
+        remote_create_transport.install_runtime(&central);
         match startup {
             ColdAlarmStart::DriveFollows => central.recompute_alarm().await?,
             ColdAlarmStart::RecoverOverdueWakes => Box::pin(central.recover_cold_alarm()).await?,
@@ -523,6 +535,9 @@ mod s4a_wakes;
 
 #[path = "workspace_s4b_schedules.rs"]
 mod s4b_schedules;
+
+#[path = "workspace_remote_create.rs"]
+mod workspace_remote_create;
 
 #[path = "workspace_alarm_owner.rs"]
 mod workspace_alarm_owner;

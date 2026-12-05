@@ -79,6 +79,7 @@ use central_link_protocol::{
         LookupOrganizationWorkspace, ReadOrganizationChangeRecords,
         RevokeOrganizationMachineEnrollment, SetMachineWorkspaceAllowance,
     },
+    session_create_rpc::CreateRemoteSessionRequest,
 };
 use fleet_rpc::Envelope;
 use fleet_signin::approval_person_commands::{
@@ -136,6 +137,10 @@ pub enum PersonFrame {
     OwnerDecision {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, OwnerDecisionRequest>,
+    },
+    CreateSession {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, CreateRemoteSessionRequest>,
     },
     ProtocolViolation,
 }
@@ -287,6 +292,23 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                 }
             }
             CentralCall::RecordOwnerDecision(request) => refusal(
+                correlation_id,
+                if &request.target == connection.organization() {
+                    LinkCallRefusal::NotPermitted
+                } else {
+                    LinkCallRefusal::WrongTarget
+                },
+            ),
+            CentralCall::CreateSession(request)
+                if &request.target == connection.organization()
+                    && connection.client_type().allows_approval() =>
+            {
+                PersonFrame::CreateSession {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::CreateSession(request) => refusal(
                 correlation_id,
                 if &request.target == connection.organization() {
                     LinkCallRefusal::NotPermitted

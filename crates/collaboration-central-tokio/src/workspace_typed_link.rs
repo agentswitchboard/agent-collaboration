@@ -11,8 +11,73 @@ use collaboration_central_core::{
 };
 use std::{
     future::{Future, poll_fn},
+    sync::Arc,
     task::{Context, Poll},
 };
+use tokio::{sync::mpsc, task::JoinSet};
+
+pub(super) struct DeferredTypedCallOutcome {
+    pub(super) correlation_id: CorrelationId,
+    pub(super) outcome: Result<TypedCentralCallDispatch, central_storage::StoreFailure>,
+}
+
+/// Spawns a long-running session-carrier typed call (`CentralCall::CreateSession`) onto
+/// `tasks` so the machine WebSocket loop stays responsive to `EndFleetSession`,
+/// `RegisterFleetSession`, `MacCallReply`, and heartbeats while Central awaits `CallMac`.
+pub(super) fn spawn_deferred_typed_call(
+    tasks: &mut JoinSet<()>,
+    tx: mpsc::UnboundedSender<DeferredTypedCallOutcome>,
+    writes: &LinkWrites<'_>,
+    runtime: Arc<Runtime>,
+    connection: ValidatedMachineConnection,
+    correlation_id: CorrelationId,
+    request: CentralCall,
+) {
+    let stop = writes.stop.clone();
+    let replaced = writes.replaced.clone();
+    tasks.spawn(async move {
+        let outcome = runtime
+            .dispatch_typed_central_call(
+                connection.attachment_ref(),
+                Some(request),
+                TypedCallCarrier::Session,
+                || !replaced.is_cancelled() && !stop.is_cancelled(),
+            )
+            .await;
+        let _ = tx.send(DeferredTypedCallOutcome {
+            correlation_id,
+            outcome,
+        });
+    });
+}
+
+pub(super) async fn finish_deferred_typed_call(
+    socket: &mut WebSocket,
+    writes: &LinkWrites<'_>,
+    calls: &MacCallReceiver,
+    deferred: DeferredTypedCallOutcome,
+) -> bool {
+    let dispatched = match deferred.outcome {
+        Ok(TypedCentralCallDispatch::Reply(dispatched)) => dispatched,
+        Ok(TypedCentralCallDispatch::RetiredCarrier) => return false,
+        Err(_) => {
+            writes
+                .close(socket, close_code::ERROR, "central unavailable")
+                .await;
+            return false;
+        }
+    };
+    if let Some(run) = dispatched.registered_run {
+        calls.bind_run(run);
+    }
+    if !send_central_call_result(socket, writes, deferred.correlation_id, dispatched.result).await {
+        return false;
+    }
+    if let Some(completion) = dispatched.completion {
+        writes.schedule_completion(completion);
+    }
+    true
+}
 
 pub(super) async fn reply_to_typed_call(
     socket: &mut WebSocket,

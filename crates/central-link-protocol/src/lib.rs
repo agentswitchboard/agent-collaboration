@@ -20,6 +20,7 @@ mod parent_session_rpc_test;
 pub mod person_link_rpc;
 mod request_status;
 pub mod schedule_rpc;
+pub mod session_create_rpc;
 pub mod session_lifecycle_rpc;
 mod socket_direct_mail;
 mod socket_mac_call_capabilities;

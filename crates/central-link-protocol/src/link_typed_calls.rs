@@ -16,6 +16,7 @@ use crate::{
         WorkspaceCollaborationRpc,
     },
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc, StartScheduleRunRpc},
+    session_create_rpc::{CreateSessionRpc, ExecuteCreateSessionRpc},
     session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -304,6 +305,7 @@ register_calls! {
     "registerFleetSession" => RegisterFleetSession(RegisterFleetSessionRpc),
     "endFleetSession" => EndFleetSession(EndFleetSessionRpc),
     "endedSessionsSince" => EndedSessionsSince(EndedSessionsSinceRpc),
+    "createSession" => CreateSession(CreateSessionRpc),
     "scheduleCommand" => ScheduleCommand(ScheduleCommandRpc),
     "reportScheduleRunOutcome" => ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc),
     "wakeCommand" => WakeCommand(WakeCommandRpc),
@@ -316,6 +318,7 @@ register_calls! {
     "deliverEnding" => DeliverEnding(DeliverEndingRpc),
     "approvalNotice" => ApprovalNotice(ApprovalNoticeRpc),
     "startScheduleRun" => StartScheduleRun(StartScheduleRunRpc, crate::schedule_rpc::ScheduleRunTarget, crate::schedule_rpc::StartScheduleRun, crate::schedule_rpc::StartScheduleRunReceipt),
+    "createSession" => CreateSession(ExecuteCreateSessionRpc),
     #[cfg(any(test, feature = "test-support"))] "macProbe" => MacProbe(test_calls::MacProbe),
 }
 
@@ -327,6 +330,7 @@ impl MacCall {
             Self::DeliverEnding(_) => Some(crate::MacCallKind::DeliverEnding),
             Self::ApprovalNotice(_) => Some(crate::MacCallKind::ApprovalNotice),
             Self::StartScheduleRun(_) => Some(crate::MacCallKind::StartScheduleRun),
+            Self::CreateSession(_) => Some(crate::MacCallKind::CreateSession),
             #[cfg(any(test, feature = "test-support"))]
             Self::MacProbe(_) => None,
         }

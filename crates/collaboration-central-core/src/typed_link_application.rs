@@ -78,6 +78,7 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::RegisterFleetSession(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
+            | CentralCall::CreateSession(_)
             | CentralCall::ListApprovalsForSession(_)
             | CentralCall::ReadApprovalForSession(_)
             | CentralCall::DecideApprovalAsSession(_)
@@ -186,6 +187,24 @@ pub trait CentralLinkDispatcher: Send + Sync {
         request: CentralCall,
         carrier: TypedCallCarrier,
     ) -> Pin<Box<dyn Future<Output = Result<CentralCallWork, StoreFailure>> + Send + 'call>>;
+
+    fn dispatch_person_create_session<'call>(
+        &'call self,
+        _organization: &'call fleet_identity_protocol::OrganizationId,
+        _request: central_link_protocol::session_create_rpc::CreateRemoteSessionRequest,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        central_link_protocol::session_create_rpc::CreateRemoteSessionReply,
+                        StoreFailure,
+                    >,
+                > + Send
+                + 'call,
+        >,
+    > {
+        Box::pin(async { Err(StoreFailure::Unavailable) })
+    }
 }
 
 /// An enrollment ending that committed through the approval transaction.

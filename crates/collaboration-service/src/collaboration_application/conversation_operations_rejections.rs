@@ -51,6 +51,23 @@ impl ConversationOperations {
             .map_err(ConversationFailure::Operation)
     }
 
+    /// Creates a provider session on a remote Mac via Central `CreateSession` on behalf of
+    /// a verified live Parent session on this Mac.
+    #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
+    pub async fn conversation_create_remote_from_authenticated_session(
+        &self,
+        request: ConversationCreateRequest,
+        creator: AuthenticatedSessionCreator,
+        workspace: Option<WorkspaceId>,
+        timeout: std::time::Duration,
+    ) -> Result<collaboration_protocol::ConversationCreateOutcome, ConversationFailure> {
+        let backend = self.read_backend(&request.operation_id)?;
+        backend
+            .create_remote_from_authenticated_session(request, creator, workspace, timeout)
+            .await
+            .map_err(ConversationFailure::Operation)
+    }
+
     /// Changes one advertised provider setting.
     #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
     pub async fn settings_set(

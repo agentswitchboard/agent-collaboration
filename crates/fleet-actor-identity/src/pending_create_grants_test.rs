@@ -1,0 +1,167 @@
+use super::{PendingCreateGrantBinding, PendingRemoteCreateGrants};
+use crate::{CentralCreateGrantAuthority, CentralCreateGrantConsumer, ParentAttachmentFence};
+use central_engine_model::EngineTime;
+use fleet_identity_protocol::{EnrollmentId, HarnessKind, OrganizationId, SessionCreateGrant};
+use std::sync::Arc;
+use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
+
+fn org(suffix: &str) -> OrganizationId {
+    OrganizationId::try_from(format!("01960000-0000-7000-8000-0000000000{suffix}")).unwrap()
+}
+
+fn machine(suffix: &str) -> MachineId {
+    MachineId::try_from(format!("01960000-0000-7000-8000-0000000001{suffix}")).unwrap()
+}
+
+fn enrollment(suffix: &str) -> EnrollmentId {
+    EnrollmentId::try_from(format!("01960000-0000-7000-8000-0000000002{suffix}")).unwrap()
+}
+
+fn workspace(suffix: &str) -> WorkspaceId {
+    WorkspaceId::try_from(format!("01960000-0000-7000-8000-0000000003{suffix}")).unwrap()
+}
+
+fn central_session(suffix: &str) -> CentralSessionId {
+    CentralSessionId::try_from(format!("01960000-0000-7000-8000-0000000004{suffix}")).unwrap()
+}
+
+fn time(millis: i64) -> EngineTime {
+    EngineTime::from_timestamp_millis(millis).unwrap()
+}
+
+#[test]
+fn grant_is_single_use_and_bound_to_org_machine_and_enrollment() {
+    let store = Arc::new(PendingRemoteCreateGrants::new());
+    let grant = SessionCreateGrant::from_bytes(&[0x11; 32]);
+    let _guard = store.register(
+        &grant,
+        PendingCreateGrantBinding {
+            organization_id: org("01"),
+            target_machine_id: machine("01"),
+            target_enrollment_id: enrollment("01"),
+            workspace_id: workspace("01"),
+            agent_program: HarnessKind::Claude,
+            authority: CentralCreateGrantAuthority::ParentSession {
+                parent_central_session_id: central_session("01"),
+                parent_attachment: ParentAttachmentFence {
+                    machine_id: machine("09"),
+                    enrollment_id: enrollment("09"),
+                    agent_session_id: SessionId::try_from("parent-1".to_owned()).unwrap(),
+                },
+            },
+            now: time(1_000),
+            expires_at: time(61_000),
+        },
+    );
+
+    // Wrong machine/enrollment/org cannot consume or steal the grant.
+    assert!(
+        store
+            .consume_grant(
+                &grant,
+                &org("01"),
+                &machine("02"),
+                &enrollment("01"),
+                time(2_000)
+            )
+            .is_none()
+    );
+    assert!(
+        store
+            .consume_grant(
+                &grant,
+                &org("01"),
+                &machine("01"),
+                &enrollment("02"),
+                time(2_000)
+            )
+            .is_none()
+    );
+    assert!(
+        store
+            .consume_grant(
+                &grant,
+                &org("02"),
+                &machine("01"),
+                &enrollment("01"),
+                time(2_000)
+            )
+            .is_none()
+    );
+    assert_eq!(store.pending_count(), 1);
+
+    // Exact target consumes once; replay is refused.
+    let consumed = store
+        .consume_grant(
+            &grant,
+            &org("01"),
+            &machine("01"),
+            &enrollment("01"),
+            time(2_000),
+        )
+        .expect("exact target consumes grant");
+    assert_eq!(consumed.workspace_id, workspace("01"));
+    assert_eq!(consumed.agent_program, HarnessKind::Claude);
+    assert_eq!(store.pending_count(), 0);
+
+    assert!(
+        store
+            .consume_grant(
+                &grant,
+                &org("01"),
+                &machine("01"),
+                &enrollment("01"),
+                time(2_001)
+            )
+            .is_none()
+    );
+}
+
+#[test]
+fn grant_expires_and_guard_drop_cleans_up_unconsumed_entry() {
+    let store = Arc::new(PendingRemoteCreateGrants::new());
+    let grant_a = SessionCreateGrant::from_bytes(&[0x22; 32]);
+    let guard_a = store.register(
+        &grant_a,
+        PendingCreateGrantBinding {
+            organization_id: org("01"),
+            target_machine_id: machine("01"),
+            target_enrollment_id: enrollment("01"),
+            workspace_id: workspace("01"),
+            agent_program: HarnessKind::Cursor,
+            authority: CentralCreateGrantAuthority::Owner,
+            now: time(1_000),
+            expires_at: time(5_000),
+        },
+    );
+    assert_eq!(store.pending_count(), 1);
+    drop(guard_a);
+    assert_eq!(store.pending_count(), 0);
+
+    let grant_b = SessionCreateGrant::from_bytes(&[0x33; 32]);
+    let _guard_b = store.register(
+        &grant_b,
+        PendingCreateGrantBinding {
+            organization_id: org("01"),
+            target_machine_id: machine("01"),
+            target_enrollment_id: enrollment("01"),
+            workspace_id: workspace("01"),
+            agent_program: HarnessKind::Cursor,
+            authority: CentralCreateGrantAuthority::Owner,
+            now: time(1_000),
+            expires_at: time(5_000),
+        },
+    );
+    assert!(
+        store
+            .consume_grant(
+                &grant_b,
+                &org("01"),
+                &machine("01"),
+                &enrollment("01"),
+                time(5_000)
+            )
+            .is_none()
+    );
+    assert_eq!(store.pending_count(), 0);
+}

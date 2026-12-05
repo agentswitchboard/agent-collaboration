@@ -43,12 +43,17 @@ mod local_approval_records;
 #[path = "provider_registration_recovery.rs"]
 mod recovery;
 mod registration_state;
+mod remote_create_registration;
 mod wake_session_proof;
 
 pub use approval_session_record::ApprovalSessionRecord;
 use local_approval_records::LocalApprovalRecordCache;
 pub use registration_state::RegistrationFailure;
 use registration_state::{RegistrationAttempt, StartupReadCustody};
+pub use remote_create_registration::{
+    LookupRemoteCreateRuntime, RemoteCreateRefusal, RunAdmittedRemoteCreate,
+    remote_create_execution_failed, remote_create_executor, remote_create_full_access_forbidden,
+};
 pub use wake_session_proof::WakeSessionProof;
 
 #[derive(Clone)]
@@ -129,6 +134,11 @@ pub enum ProviderStartAuthority<OperatorWorkspace = OperatorWorkspaceSelection> 
         workspace: Option<WorkspaceId>,
         delegate: bool,
     },
+    CentralGrant {
+        grant: fleet_identity_protocol::SessionCreateGrant,
+        workspace: WorkspaceId,
+        parent: Option<CentralSessionId>,
+    },
 }
 
 pub enum OperatorWorkspaceSelection {
@@ -194,7 +204,17 @@ impl ProviderSessionRegistration {
         self.calls.registered_link()
     }
 
-    fn admit_exact_start(
+    #[must_use]
+    pub fn central_calls(&self) -> &CentralWorkPort {
+        &self.calls
+    }
+
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn RuntimeClock> {
+        &self.clock
+    }
+
+    pub(crate) fn admit_exact_start(
         &self,
         request: ConversationCreateRequest,
         authority: ProviderStartAuthority,
@@ -221,6 +241,15 @@ impl ProviderSessionRegistration {
                 creator,
                 workspace,
                 delegate,
+            },
+            ProviderStartAuthority::CentralGrant {
+                grant,
+                workspace,
+                parent,
+            } => ProviderStartAuthority::CentralGrant {
+                grant,
+                workspace,
+                parent,
             },
         };
         Ok(AdmittedProviderStart {
@@ -300,15 +329,23 @@ impl ProviderSessionRegistration {
         };
         let launch = ProviderRegistrationLaunch {
             agent_program,
-            session_kind,
-            creator: match &creator {
-                SessionCreator::RouterOperator {} => ProviderRegistrationCreator::RouterOperator,
-                SessionCreator::Session { session_id, .. } => {
+            creator: match (&creator, &session_kind) {
+                (SessionCreator::RouterOperator {}, _)
+                | (SessionCreator::CentralGrant { .. }, StoredSessionKind::Ordinary {}) => {
+                    ProviderRegistrationCreator::RouterOperator
+                }
+                (SessionCreator::Session { session_id, .. }, _) => {
                     ProviderRegistrationCreator::Session {
                         central_session_id: session_id.clone(),
                     }
                 }
+                (SessionCreator::CentralGrant { .. }, StoredSessionKind::Delegate { parent }) => {
+                    ProviderRegistrationCreator::Session {
+                        central_session_id: parent.clone(),
+                    }
+                }
             },
+            session_kind,
         };
         Ok((
             request,
@@ -340,6 +377,21 @@ impl ProviderSessionRegistration {
                 workspace,
                 delegate,
             } => (creator, workspace, delegate),
+            ProviderStartAuthority::CentralGrant {
+                grant,
+                workspace,
+                parent,
+            } => {
+                let session_kind = match parent {
+                    Some(parent) => StoredSessionKind::Delegate { parent },
+                    None => StoredSessionKind::Ordinary {},
+                };
+                return Ok(WorkStartFacts {
+                    workspace,
+                    creator: SessionCreator::CentralGrant { grant },
+                    session_kind,
+                });
+            }
         };
         let state = self
             .store

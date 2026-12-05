@@ -478,6 +478,7 @@ impl Interpreter {
                     )
                 }),
             approval_link: self.inputs.events.approval_link.clone(),
+            remote_create_executor: self.inputs.events.remote_create_executor.clone(),
             link_status: self.link_publication.clone(),
         })
     }

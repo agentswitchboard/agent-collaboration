@@ -90,6 +90,37 @@ pub trait ProviderConversationBackend: Send + Sync {
             })
         })
     }
+    fn create_remote_from_authenticated_session(
+        &self,
+        request: ConversationCreateRequest,
+        _creator: crate::AuthenticatedSessionCreator,
+        _workspace: Option<collaboration_protocol::WorkspaceId>,
+        _timeout: std::time::Duration,
+    ) -> ProviderConversationFuture<'_, collaboration_protocol::ConversationCreateOutcome> {
+        Box::pin(async move {
+            let Ok(message) = collaboration_protocol::NonEmptyText::try_from(
+                "remote session creation is unavailable on this backend".to_owned(),
+            ) else {
+                return self.create(request).await.map(|submission| {
+                    collaboration_protocol::ConversationCreateOutcome::Pending {
+                        operation_id: submission.operation.operation_id,
+                    }
+                });
+            };
+            Err(ConversationOperationFailure {
+                kind: collaboration_protocol::ConversationOperationFailureKind::Unavailable,
+                stage: collaboration_protocol::ConversationOperationFailureStage::Validation,
+                effect: collaboration_protocol::ProviderOperationEffect::None,
+                message,
+                operation_id: Some(request.operation_id),
+                invalid_setting: None,
+                provider_code: None,
+                target: None,
+                endpoint: Some(request.endpoint),
+                availability: None,
+            })
+        })
+    }
     fn load(
         &self,
         request: ConversationLoadRequest,

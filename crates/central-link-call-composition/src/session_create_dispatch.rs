@@ -1,0 +1,458 @@
+//! Central authorization and `CallMac(CreateSession)` dispatch for both signed-in Owners
+//! (Person WS) and authenticated live Parent sessions (Machine Link).
+//!
+//! Neither entry point holds a SQL transaction or Central's organization turn while awaiting
+//! `CallMac(CreateSession)`, allowing the target Mac's `RegisterFleetSession` callback to
+//! enter Central, atomically consume the single-use grant, and commit cleanly.
+
+use super::OrganizationLinkDispatcher;
+use crate::{
+    OrganizationSessionTransactions, SessionApplyFailure, SessionApplyFault,
+    apply_failure::SessionApplySuccess,
+};
+use central_engine_model::{Context, EngineTime};
+use central_link_protocol::{
+    CentralCallReply, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
+    session_create_rpc::{
+        CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateRemoteSessionRequest,
+        CreateSessionRpc, CreateSessionTarget, ExecuteCreateSession, ExecuteCreateSessionReply,
+        RemoteCreateCreator, is_forbidden_remote_mode,
+    },
+};
+use central_storage::StoreFailure;
+use collaboration_central_core::{
+    CentralCallWork, RemoteCreateTransportError, ValidatedMachineConnection,
+    recheck_lent_link_authority,
+};
+use fleet_actor_identity::{
+    AuthenticatedRemoteCreateParent, CentralCreateGrantAuthority,
+    DEFAULT_REMOTE_CREATE_GRANT_TTL_MS, PendingCreateGrantBinding,
+    RemoteCreateAuthorizationRefusal, SessionService,
+};
+use fleet_identity_protocol::{OrganizationId, PresentedSessionSecret, SessionCreateGrant};
+use fleet_lent_transaction::CentralTransaction;
+use fleet_rpc::Envelope;
+use sqlx_core::{
+    arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
+    encode::Encode, types::Type,
+};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+};
+use workspace_ids::WorkspaceId;
+use zeroize::Zeroizing;
+
+enum ParentPrecheckOutcome {
+    Authorized {
+        parent: AuthenticatedRemoteCreateParent,
+        now: EngineTime,
+    },
+    Refused(CreateRemoteSessionRefusal),
+}
+
+enum OwnerPrecheckOutcome {
+    Authorized { now: EngineTime },
+    Refused(CreateRemoteSessionRefusal),
+}
+
+impl<Transactions, Approvals, Db> OrganizationLinkDispatcher<Transactions, Approvals>
+where
+    Transactions: OrganizationSessionTransactions,
+    Approvals: Send + Sync,
+    for<'loan> Transactions::Transaction<'loan>: CentralTransaction<Database = Db>,
+    Db: Database,
+    Db::Arguments: IntoArguments<Db>,
+    String: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
+    Option<String>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
+    Option<i64>: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
+    i64: Type<Db> + for<'query> Encode<'query, Db> + for<'row> Decode<'row, Db>,
+    for<'row> &'row str: ColumnIndex<Db::Row>,
+{
+    pub(super) fn dispatch_machine_create_session<'call>(
+        &'call self,
+        machine: &'call ValidatedMachineConnection,
+        envelope: Envelope<OrganizationId, CreateRemoteSessionRequest>,
+    ) -> Pin<Box<dyn Future<Output = Result<CentralCallWork, StoreFailure>> + Send + 'call>> {
+        Box::pin(async move {
+            if &envelope.target != machine.organization_id() {
+                return Ok(TypedCallResult::Refused {
+                    reason: LinkCallRefusal::WrongTarget,
+                }
+                .into());
+            }
+            let target_org = envelope.target;
+            let request = envelope.body;
+            let answer_reply = |body: CreateRemoteSessionReply| -> CentralCallWork {
+                TypedCallResult::Answered {
+                    reply: CreateSessionRpc::reply(Envelope {
+                        target: target_org.clone(),
+                        body,
+                    }),
+                }
+                .into()
+            };
+
+            if !request.delegate {
+                return Ok(answer_reply(CreateRemoteSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::CallerMismatch {},
+                }));
+            }
+            let Some(proof) = request.caller_session.clone() else {
+                return Ok(answer_reply(CreateRemoteSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::AuthenticationRequired {},
+                }));
+            };
+            if is_forbidden_remote_mode(&request.mode) {
+                return Ok(answer_reply(CreateRemoteSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::FullAccessForbidden {},
+                }));
+            }
+
+            // Step 1: Short SQL transaction to verify link authority, authenticate the Parent,
+            // confirm its secret if unconfirmed, check target workspace + collaboration, and
+            // capture the Parent's exact authenticating attachment for Lane 3 old-host fencing.
+            let precheck_slot: Arc<Mutex<Option<ParentPrecheckOutcome>>> =
+                Arc::new(Mutex::new(None));
+            let slot_writer = Arc::clone(&precheck_slot);
+            let machine_cloned = machine.clone();
+            let inputs = self.inputs.clone();
+            let target_machine_id = request.target_machine_id.clone();
+            let requested_workspace = request.workspace_id.clone();
+            let org_for_reply = target_org.clone();
+            let tx_result = self
+                .transactions
+                .apply(target_org.clone(), move |loan| {
+                    Box::pin(async move {
+                        let (time, lapse) = recheck_lent_link_authority(
+                            loan,
+                            machine_cloned.attachment_ref(),
+                            inputs.clock.as_ref(),
+                        )
+                        .await?;
+                        if let Some(cause) = lapse {
+                            return Ok(SessionApplySuccess::AuthorityLapsed(cause));
+                        }
+                        let now = EngineTime::from_timestamp_millis(time.unix_millis()).ok_or(
+                            SessionApplyFailure::Terminal(
+                                SessionApplyFault::ApplyingClockOutOfRange,
+                            ),
+                        )?;
+                        let mut ids = super::ApplyingIds(inputs.ids.as_ref());
+                        let mut context = Context { now, ids: &mut ids };
+                        let presented = PresentedSessionSecret::Secret {
+                            secret: proof.secret,
+                        };
+                        let outcome = SessionService::in_transaction(loan)
+                            .authorize_parent_remote_create(
+                                &machine_cloned,
+                                &proof.central_session_id,
+                                &presented,
+                                &target_machine_id,
+                                requested_workspace,
+                                &mut context,
+                            )
+                            .await
+                            .map_err(SessionApplyFailure::Store)?;
+                        let stored = match outcome {
+                            Ok(parent) => ParentPrecheckOutcome::Authorized { parent, now },
+                            Err(refusal) => {
+                                ParentPrecheckOutcome::Refused(map_auth_refusal(refusal))
+                            }
+                        };
+                        *slot_writer
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stored);
+                        Ok(SessionApplySuccess::Answered(Box::new(placeholder_reply(
+                            org_for_reply,
+                        ))))
+                    })
+                })
+                .await;
+
+            match tx_result {
+                Ok(SessionApplySuccess::AuthorityLapsed(cause)) => {
+                    return Ok(TypedCallResult::Refused {
+                        reason: LinkCallRefusal::AuthorityLapsed { cause },
+                    }
+                    .into());
+                }
+                Ok(SessionApplySuccess::Answered(_)) => {}
+                Err(SessionApplyFailure::Store(failure)) => return Err(failure),
+                Err(_) => {
+                    return Ok(TypedCallResult::Refused {
+                        reason: LinkCallRefusal::CentralFault,
+                    }
+                    .into());
+                }
+            }
+
+            let Some(precheck) = precheck_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            else {
+                return Ok(TypedCallResult::Refused {
+                    reason: LinkCallRefusal::CentralFault,
+                }
+                .into());
+            };
+            let (parent, now) = match precheck {
+                ParentPrecheckOutcome::Authorized { parent, now } => (parent, now),
+                ParentPrecheckOutcome::Refused(reason) => {
+                    return Ok(answer_reply(CreateRemoteSessionReply::Refused { reason }));
+                }
+            };
+
+            // Step 2 (no transaction / no turn held): mint attachment-pinned grant & CallMac.
+            let reply = self
+                .mint_and_execute_remote_create(
+                    &target_org,
+                    request,
+                    parent.resolved_workspace_id,
+                    CentralCreateGrantAuthority::ParentSession {
+                        parent_central_session_id: parent.parent_central_session_id.clone(),
+                        parent_attachment: parent.parent_attachment,
+                    },
+                    RemoteCreateCreator::ParentSession {
+                        parent_central_session_id: parent.parent_central_session_id,
+                    },
+                    now,
+                )
+                .await?;
+            Ok(answer_reply(reply))
+        })
+    }
+
+    pub(super) fn dispatch_owner_create_session<'call>(
+        &'call self,
+        organization: &'call OrganizationId,
+        request: CreateRemoteSessionRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<CreateRemoteSessionReply, StoreFailure>> + Send + 'call>>
+    {
+        Box::pin(async move {
+            if request.delegate || request.caller_session.is_some() {
+                return Ok(CreateRemoteSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::CallerMismatch {},
+                });
+            }
+            let Some(workspace_id) = request.workspace_id.clone() else {
+                return Ok(CreateRemoteSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::WorkspaceRequired {},
+                });
+            };
+            if is_forbidden_remote_mode(&request.mode) {
+                return Ok(CreateRemoteSessionReply::Refused {
+                    reason: CreateRemoteSessionRefusal::FullAccessForbidden {},
+                });
+            }
+
+            // Step 1: Short SQL transaction to verify workspace active & target Mac allowance.
+            let precheck_slot: Arc<Mutex<Option<OwnerPrecheckOutcome>>> =
+                Arc::new(Mutex::new(None));
+            let slot_writer = Arc::clone(&precheck_slot);
+            let inputs = self.inputs.clone();
+            let target_machine_id = request.target_machine_id.clone();
+            let workspace_for_check = workspace_id.clone();
+            let org_for_reply = organization.clone();
+            let tx_result = self
+                .transactions
+                .apply(organization.clone(), move |loan| {
+                    Box::pin(async move {
+                        let now =
+                            EngineTime::from_timestamp_millis(inputs.clock.now().unix_millis())
+                                .ok_or(SessionApplyFailure::Terminal(
+                                    SessionApplyFault::ApplyingClockOutOfRange,
+                                ))?;
+                        let outcome = SessionService::in_transaction(loan)
+                            .authorize_owner_remote_create_workspace(
+                                &target_machine_id,
+                                &workspace_for_check,
+                            )
+                            .await
+                            .map_err(SessionApplyFailure::Store)?;
+                        let stored = match outcome {
+                            Ok(()) => OwnerPrecheckOutcome::Authorized { now },
+                            Err(refusal) => {
+                                OwnerPrecheckOutcome::Refused(map_auth_refusal(refusal))
+                            }
+                        };
+                        *slot_writer
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stored);
+                        Ok(SessionApplySuccess::Answered(Box::new(placeholder_reply(
+                            org_for_reply,
+                        ))))
+                    })
+                })
+                .await;
+
+            match tx_result {
+                Ok(SessionApplySuccess::Answered(_)) => {}
+                Err(SessionApplyFailure::Store(failure)) => return Err(failure),
+                _ => return Err(StoreFailure::Unavailable),
+            }
+
+            let Some(precheck) = precheck_slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            else {
+                return Err(StoreFailure::Unavailable);
+            };
+            let now = match precheck {
+                OwnerPrecheckOutcome::Authorized { now } => now,
+                OwnerPrecheckOutcome::Refused(reason) => {
+                    return Ok(CreateRemoteSessionReply::Refused { reason });
+                }
+            };
+
+            // Step 2 (no transaction / no turn held): mint Owner grant & CallMac.
+            self.mint_and_execute_remote_create(
+                organization,
+                request,
+                workspace_id,
+                CentralCreateGrantAuthority::Owner,
+                RemoteCreateCreator::Owner {},
+                now,
+            )
+            .await
+        })
+    }
+
+    async fn mint_and_execute_remote_create(
+        &self,
+        organization: &OrganizationId,
+        request: CreateRemoteSessionRequest,
+        workspace_id: WorkspaceId,
+        authority: CentralCreateGrantAuthority,
+        creator: RemoteCreateCreator,
+        now: EngineTime,
+    ) -> Result<CreateRemoteSessionReply, StoreFailure> {
+        let target_enrollment_id = match self
+            .remote_create_transport
+            .target_enrollment_for_create(organization, &request.target_machine_id)
+            .await
+        {
+            Ok(enrollment_id) => enrollment_id,
+            Err(error) => {
+                return Ok(CreateRemoteSessionReply::Refused {
+                    reason: map_transport_error(error),
+                });
+            }
+        };
+
+        let mut grant_bytes = Zeroizing::new([0_u8; 32]);
+        if (self.inputs.fill_secret)(&mut grant_bytes).is_err() {
+            return Err(StoreFailure::Unavailable);
+        }
+        let grant = SessionCreateGrant::from_bytes(&grant_bytes);
+        let expires_at = EngineTime::from_timestamp_millis(
+            now.timestamp_millis()
+                .saturating_add(DEFAULT_REMOTE_CREATE_GRANT_TTL_MS),
+        )
+        .ok_or(StoreFailure::Unavailable)?;
+
+        let _grant_guard = self.pending_create_grants.register(
+            &grant,
+            PendingCreateGrantBinding {
+                organization_id: organization.clone(),
+                target_machine_id: request.target_machine_id.clone(),
+                target_enrollment_id: target_enrollment_id.clone(),
+                workspace_id: workspace_id.clone(),
+                agent_program: request.agent_program.clone(),
+                authority,
+                now,
+                expires_at,
+            },
+        );
+
+        let target = CreateSessionTarget {
+            organization_id: organization.clone(),
+            machine_id: request.target_machine_id,
+            enrollment_id: target_enrollment_id,
+        };
+        let execute = ExecuteCreateSession {
+            operation_id: request.operation_id,
+            grant,
+            workspace_id,
+            agent_program: request.agent_program,
+            working_directory: request.working_directory,
+            access: request.access,
+            mode: request.mode,
+            model: request.model,
+            effort: request.effort,
+            fast: request.fast,
+            work_roots: request.work_roots,
+            creator,
+        };
+
+        match self
+            .remote_create_transport
+            .execute_create_session(target, execute)
+            .await
+        {
+            Ok(ExecuteCreateSessionReply::Created {
+                session,
+                central_session_id,
+            }) => Ok(CreateRemoteSessionReply::Created {
+                target: session,
+                central_session_id,
+            }),
+            Ok(ExecuteCreateSessionReply::Refused { reason }) => {
+                Ok(CreateRemoteSessionReply::Refused { reason })
+            }
+            Err(error) => Ok(CreateRemoteSessionReply::Refused {
+                reason: map_transport_error(error),
+            }),
+        }
+    }
+}
+
+fn placeholder_reply(organization_id: OrganizationId) -> CentralCallReply {
+    CreateSessionRpc::reply(Envelope {
+        target: organization_id,
+        body: CreateRemoteSessionReply::Refused {
+            reason: CreateRemoteSessionRefusal::AuthenticationRequired {},
+        },
+    })
+}
+
+fn map_auth_refusal(refusal: RemoteCreateAuthorizationRefusal) -> CreateRemoteSessionRefusal {
+    match refusal {
+        RemoteCreateAuthorizationRefusal::AuthenticationRequired => {
+            CreateRemoteSessionRefusal::AuthenticationRequired {}
+        }
+        RemoteCreateAuthorizationRefusal::ParentNotActive => {
+            CreateRemoteSessionRefusal::ParentNotActive {}
+        }
+        RemoteCreateAuthorizationRefusal::ParentIsDelegate => {
+            CreateRemoteSessionRefusal::ParentIsDelegate {}
+        }
+        RemoteCreateAuthorizationRefusal::WorkspaceNotFound => {
+            CreateRemoteSessionRefusal::WorkspaceNotFound {}
+        }
+        RemoteCreateAuthorizationRefusal::WorkspaceNotActive => {
+            CreateRemoteSessionRefusal::WorkspaceNotActive {}
+        }
+        RemoteCreateAuthorizationRefusal::WorkspaceNotAllowed => {
+            CreateRemoteSessionRefusal::WorkspaceNotAllowed {}
+        }
+        RemoteCreateAuthorizationRefusal::WorkspaceCollaborationRequired => {
+            CreateRemoteSessionRefusal::WorkspaceCollaborationRequired {}
+        }
+    }
+}
+
+fn map_transport_error(error: RemoteCreateTransportError) -> CreateRemoteSessionRefusal {
+    match error {
+        RemoteCreateTransportError::MachineOffline => CreateRemoteSessionRefusal::MachineOffline {},
+        RemoteCreateTransportError::MachineDoesNotHandleCreate => {
+            CreateRemoteSessionRefusal::MachineDoesNotHandleCreate {}
+        }
+        RemoteCreateTransportError::CallFailed(message) => {
+            CreateRemoteSessionRefusal::execution_failed(message)
+        }
+    }
+}

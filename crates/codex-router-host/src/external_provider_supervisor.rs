@@ -40,6 +40,7 @@ mod central_registration_composition;
 mod provider_conversation_backend;
 mod provider_conversation_create;
 mod provider_create_result;
+mod provider_remote_create;
 mod supervisor_builder;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use provider_create_result::provider_create_failure;

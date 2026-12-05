@@ -9,10 +9,6 @@ use crate::{
 };
 use collaboration_central_core::WorkspaceCaller;
 use fleet_contracts::{
-    OrganizationStatementDigestReply, ProvisionOrganization, ProvisionOrganizationResult,
-    ReadOrganizationStatementDigest,
-};
-use fleet_contracts::{
     WorkspaceRequest as WorkspaceRpcRequest, WorkspaceResponse, WorkspaceServiceProtocol,
     WorkspaceStatusFailure,
 };
@@ -22,6 +18,10 @@ use fleet_workspace_service::WorkspaceService;
 mod workspace_alarm_owner;
 #[path = "workspace_approval_delivery.rs"]
 pub(crate) mod workspace_approval_delivery;
+#[path = "workspace_remote_create.rs"]
+mod workspace_remote_create;
+#[path = "workspace_signin_port.rs"]
+mod workspace_signin_port;
 use crate::object_storage::session_transaction_owner::{
     NativeSessionTransactions, fill_session_secret,
 };
@@ -31,11 +31,8 @@ use central_storage::{
     BatchOutcome, ReadOutcome, Statement, StatementBatch, StoreCall, StoreFailure, StoreReply,
 };
 use collaboration_central_core::{
-    MacCallResult, OrganizationSignInPort, SignInTrustSettings, TYPED_LINK_CALL_TIMEOUT,
-    WorkspaceRuntime, finish_mac_call,
-    identity_contract::{AuthorizationRevision, AuthorizationRevisionAcknowledgement},
+    MacCallResult, SignInTrustSettings, TYPED_LINK_CALL_TIMEOUT, WorkspaceRuntime, finish_mac_call,
 };
-use fleet_contracts::AuthorizationRevisionFailure;
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime::{ClockIds, FleetRuntime};
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
@@ -318,16 +315,24 @@ impl TokioWorkspaceHost {
             self.push_registry.clone(),
             self.clock.clone(),
         ));
-        let dispatcher = Arc::new(OrganizationLinkDispatcher::new(
-            NativeSessionTransactions {
-                storage: storage.clone(),
-            },
-            NativeSessionTransactions { storage },
-            ending_transport.clone(),
-            clock.clone(),
-            ids,
-            fill_session_secret,
-        ));
+        let dispatcher = Arc::new(
+            OrganizationLinkDispatcher::new(
+                NativeSessionTransactions {
+                    storage: storage.clone(),
+                },
+                NativeSessionTransactions { storage },
+                ending_transport.clone(),
+                clock.clone(),
+                ids,
+                fill_session_secret,
+            )
+            .with_remote_create_transport(Arc::new(
+                workspace_remote_create::NativeRemoteCreateTransport::new(
+                    self.push_registry.clone(),
+                    self.clock.clone(),
+                ),
+            )),
+        );
         let central = central.with_person_approval_transactions(dispatcher.clone());
         #[cfg(not(feature = "test-support"))]
         let central = central.with_link_call_dispatcher(dispatcher);
@@ -558,59 +563,5 @@ impl TokioWorkspaceHost {
         for store in self.stores.stores.lock().await.values() {
             store.close().await;
         }
-    }
-}
-
-impl OrganizationSignInPort for TokioWorkspaceHost {
-    async fn provision(
-        &self,
-        request: &ProvisionOrganization,
-    ) -> Result<ProvisionOrganizationResult, fleet_contracts::ProvisionFailure> {
-        self.central(&request.organization_id)
-            .await
-            .map_err(|_| fleet_contracts::ProvisionFailure::Unavailable)?
-            .provision(request)
-            .await
-    }
-
-    async fn digest(
-        &self,
-        request: &ReadOrganizationStatementDigest,
-    ) -> Result<OrganizationStatementDigestReply, fleet_contracts::DigestFailure> {
-        self.central(&request.organization_id)
-            .await
-            .map_err(|_| fleet_contracts::DigestFailure::Unavailable)?
-            .digest(request)
-            .await
-    }
-
-    async fn revision(
-        &self,
-        request: &AuthorizationRevision,
-    ) -> Result<AuthorizationRevisionAcknowledgement, AuthorizationRevisionFailure> {
-        self.central(request.organization_id())
-            .await
-            .map_err(|_| AuthorizationRevisionFailure::Unavailable)?
-            .revision(request)
-            .await
-    }
-
-    async fn device_login(
-        &self,
-        request: &fleet_contracts::DecideDeviceLogin,
-    ) -> Result<fleet_contracts::DeviceLoginDecision, StoreFailure> {
-        self.central(&request.organization_id)
-            .await?
-            .device_login(request)
-            .await
-    }
-    async fn machine_token(
-        &self,
-        request: &fleet_contracts::DecideMachineToken,
-    ) -> Result<fleet_contracts::MachineTokenDecision, StoreFailure> {
-        self.central(&request.organization_id)
-            .await?
-            .machine_token(request)
-            .await
     }
 }

@@ -14,6 +14,7 @@ test-support = [
     "harness-work-observation",
     "acp-client-runtime/test-observation",
     "switchboard-session-events/test-support",
+    "switchboard-session-registration/test-support",
     "switchboard-session-store/test-support",
 ]
 runtime-test-support = [

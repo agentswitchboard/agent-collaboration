@@ -14,7 +14,6 @@ use central_engine_model::{Context, EngineTime};
 use central_link_protocol::{
     CentralCall, CentralLinkRpc, LinkCallRefusal, TypedCallResult,
     approval_rpc::{RaiseApprovalRpc, RegisterRunRpc, StopApprovalRpc},
-    keep_warm_rpc::KeepWarmCommandRpc,
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{
         ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
@@ -23,12 +22,13 @@ use central_link_protocol::{
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
-    CentralCallWork, CentralLinkDispatcher, TypedCallCarrier, ValidatedMachineConnection,
-    apply_keep_warm_command, dispatch_fallible_central_call,
+    CentralCallWork, CentralLinkDispatcher, NoRemoteCreateMacTransport, RemoteCreateMacTransport,
+    TypedCallCarrier, ValidatedMachineConnection, dispatch_fallible_central_call,
     dispatch_fallible_correlated_central_call,
 };
 use fleet_actor_identity::{
-    SessionCallOutcome, SessionSecretSource, SessionService, SessionServiceError,
+    PendingRemoteCreateGrants, SessionCallOutcome, SessionSecretSource, SessionService,
+    SessionServiceError,
 };
 use fleet_identity_protocol::{OrganizationId, SessionSecret};
 use fleet_lent_transaction::CentralTransaction;
@@ -45,11 +45,17 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy, Debug)]
 pub struct SessionEntropyUnavailable;
 
+#[path = "keep_warm_dispatch.rs"]
+mod keep_warm_dispatch;
+
 #[path = "organization_session_apply.rs"]
 mod organization_session_apply;
 
 #[path = "person_approval_dispatch.rs"]
 mod person_approval_dispatch;
+
+#[path = "session_create_dispatch.rs"]
+mod session_create_dispatch;
 
 #[path = "session_request_dispatch.rs"]
 mod session_request_dispatch;
@@ -69,6 +75,8 @@ pub struct OrganizationLinkDispatcher<Transactions, Approvals> {
     inputs: ApplyingInputs,
     approvals: ApprovalLinkApplication<Approvals>,
     ending_transport: Arc<dyn crate::ApprovalDeliveryTransport>,
+    pending_create_grants: Arc<PendingRemoteCreateGrants>,
+    remote_create_transport: Arc<dyn RemoteCreateMacTransport>,
 }
 
 impl<Transactions: OrganizationSessionTransactions, Approvals>
@@ -85,6 +93,8 @@ impl<Transactions: OrganizationSessionTransactions, Approvals>
         Self {
             transactions,
             ending_transport,
+            pending_create_grants: Arc::new(PendingRemoteCreateGrants::new()),
+            remote_create_transport: Arc::new(NoRemoteCreateMacTransport),
             approvals: ApprovalLinkApplication {
                 transactions: Arc::new(approval_transactions),
                 clock: clock.clone(),
@@ -96,6 +106,15 @@ impl<Transactions: OrganizationSessionTransactions, Approvals>
                 fill_secret,
             },
         }
+    }
+
+    #[must_use]
+    pub fn with_remote_create_transport(
+        mut self,
+        transport: Arc<dyn RemoteCreateMacTransport>,
+    ) -> Self {
+        self.remote_create_transport = transport;
+        self
     }
 
     fn approval_delivery(&self) -> ApprovalDelivery<Approvals> {
@@ -295,11 +314,12 @@ where
                     reason: LinkCallRefusal::WrongTarget,
                 }
                 .into()),
-                CentralCall::RegisterFleetSession(request) => self
-                    .apply::<RegisterFleetSessionRpc>(
+                CentralCall::RegisterFleetSession(request) => {
+                    let grants = Arc::clone(&self.pending_create_grants);
+                    self.apply::<RegisterFleetSessionRpc>(
                         machine,
                         request,
-                        |request, loan, machine, inputs, time| {
+                        move |request, loan, machine, inputs, time| {
                             Box::pin(async move {
                                 dispatch_fallible_correlated_central_call(request, |body| async {
                                     let mut ids = ApplyingIds(inputs.ids.as_ref());
@@ -310,11 +330,12 @@ where
                                     let mut service = SessionService::in_transaction(loan);
                                     session_reply(
                                         service
-                                            .register(
+                                            .register_with_grants(
                                                 &machine,
                                                 body,
                                                 &mut context,
                                                 &mut ApplyingSecrets(inputs.fill_secret),
+                                                grants.as_ref(),
                                             )
                                             .await,
                                     )
@@ -325,7 +346,11 @@ where
                         },
                     )
                     .await
-                    .map(CentralCallWork::from),
+                    .map(CentralCallWork::from)
+                }
+                CentralCall::CreateSession(request) => {
+                    self.dispatch_machine_create_session(machine, request).await
+                }
                 CentralCall::EndedSessionsSince(request) => self
                     .apply::<EndedSessionsSinceRpc>(
                         machine,
@@ -381,67 +406,9 @@ where
                     let call = check_wake_target::<WaitWakeFirstFireRpc>(machine, request);
                     dispatch_wake_call(&self.approvals, machine, call.map(WakeLinkCall::Wait)).await
                 }
-                CentralCall::KeepWarmCommand(request) => self
-                    .apply::<KeepWarmCommandRpc>(
-                        machine,
-                        request,
-                        |request, loan, machine, inputs, time| {
-                            Box::pin(async move {
-                                dispatch_fallible_correlated_central_call(request, |body| async {
-                                    match body {
-                                        central_link_protocol::keep_warm_rpc::KeepWarmCallRequest::Session {
-                                            session_id,
-                                            secret,
-                                            operation,
-                                        } => {
-                                            let proof = fleet_identity_protocol::PresentedSessionSecret::Secret {
-                                                secret,
-                                            };
-                                            let mut session_ids = ApplyingIds(inputs.ids.as_ref());
-                                            let mut context = Context {
-                                                now: time,
-                                                ids: &mut session_ids,
-                                            };
-                                            let admitted = SessionService::in_transaction(loan)
-                                                .authenticate_live_session(
-                                                    &machine,
-                                                    &session_id,
-                                                    &proof,
-                                                    &mut context,
-                                                )
-                                                .await?;
-                                            if admitted.is_none() {
-                                                return Err(
-                                                    SessionApplyFailure::SessionProofNotAccepted,
-                                                );
-                                            }
-                                            apply_keep_warm_command(
-                                                loan,
-                                                operation,
-                                                time,
-                                                inputs.ids.as_ref(),
-                                            )
-                                            .await
-                                            .map_err(SessionApplyFailure::Store)
-                                        }
-                                        central_link_protocol::keep_warm_rpc::KeepWarmCallRequest::ResolveForRegisteredSession {
-                                            session_id,
-                                        } => collaboration_central_core::apply_keep_warm_for_registered_session(
-                                            loan,
-                                            machine.machine_id(),
-                                            session_id,
-                                        )
-                                        .await
-                                        .map_err(SessionApplyFailure::Store),
-                                    }
-                                })
-                                .await
-                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
-                            })
-                        },
-                    )
-                    .await
-                    .map(CentralCallWork::from),
+                CentralCall::KeepWarmCommand(request) => {
+                    self.dispatch_keep_warm_command(machine, request).await
+                }
                 CentralCall::ListApprovalsForSession(request) => {
                     dispatch_parent_approval(
                         &self.approval_delivery(),
@@ -534,6 +501,24 @@ where
                 }
             }
         })
+    }
+
+    fn dispatch_person_create_session<'call>(
+        &'call self,
+        organization: &'call OrganizationId,
+        request: central_link_protocol::session_create_rpc::CreateRemoteSessionRequest,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        central_link_protocol::session_create_rpc::CreateRemoteSessionReply,
+                        StoreFailure,
+                    >,
+                > + Send
+                + 'call,
+        >,
+    > {
+        self.dispatch_owner_create_session(organization, request)
     }
 }
 

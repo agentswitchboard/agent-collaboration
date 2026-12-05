@@ -2,7 +2,10 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 //! Host-supplied delivery ports for a message system.
 
-use crate::{approval_link::ApprovalLinkBridge, schedule_run_port::ScheduleRunExecutionPort};
+use crate::{
+    approval_link::ApprovalLinkBridge, remote_create_port::RemoteCreateExecutionPort,
+    schedule_run_port::ScheduleRunExecutionPort,
+};
 use std::sync::Arc;
 use switchboard_machine_enrollment::MachineId;
 use switchboard_message_custody::{
@@ -21,6 +24,7 @@ pub struct MessageSystemEvents {
     pub(crate) session_proofs: Option<Arc<dyn RequestSessionProofProvider>>,
     pub(crate) schedule_executor: Option<Arc<dyn ScheduleRunExecutionPort>>,
     pub(crate) approval_link: Option<ApprovalLinkBridge>,
+    pub(crate) remote_create_executor: Option<Arc<dyn RemoteCreateExecutionPort>>,
     #[cfg(all(feature = "test-support", debug_assertions))]
     pub(crate) status_publication_hold: Option<crate::status::StatusPublicationHold>,
 }
@@ -35,6 +39,7 @@ impl MessageSystemEvents {
             session_proofs: None,
             schedule_executor: None,
             approval_link: None,
+            remote_create_executor: None,
             #[cfg(all(feature = "test-support", debug_assertions))]
             status_publication_hold: None,
         }
@@ -85,6 +90,16 @@ impl MessageSystemEvents {
     #[must_use]
     pub fn with_approval_link(mut self, bridge: ApprovalLinkBridge) -> Self {
         self.approval_link = Some(bridge);
+        self
+    }
+
+    /// Connect remote session creation (`CallMac(CreateSession)`) to each generation's live link.
+    #[must_use]
+    pub fn with_remote_create_executor(
+        mut self,
+        executor: Arc<dyn RemoteCreateExecutionPort>,
+    ) -> Self {
+        self.remote_create_executor = Some(executor);
         self
     }
 }

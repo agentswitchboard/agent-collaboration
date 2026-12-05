@@ -13,6 +13,7 @@ use crate::{
     },
     keep_warm_rpc::KeepWarmCommandRpc,
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
+    session_create_rpc::CreateSessionRpc,
     session_lifecycle_rpc::{EndFleetSessionRpc, EndedSessionsSinceRpc, RegisterFleetSessionRpc},
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -151,6 +152,7 @@ mac_work_calls! {
     RegisterFleetSession(RegisterFleetSessionRpc, CorrelatedCheck),
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
+    CreateSession(CreateSessionRpc, IndependentCheck),
     WakeCommand(WakeCommandRpc, CorrelatedCheck),
     ScheduleCommand(ScheduleCommandRpc, CorrelatedCheck),
     ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc, CorrelatedCheck),
@@ -185,6 +187,9 @@ impl MacReplyExpectation {
             }
             CentralCall::EndedSessionsSince(request) => {
                 Check::EndedSessionsSince(IndependentCheck::from_request(request))
+            }
+            CentralCall::CreateSession(request) => {
+                Check::CreateSession(IndependentCheck::from_request(request))
             }
             CentralCall::WakeCommand(request) => {
                 Check::WakeCommand(CorrelatedCheck::from_request(request))

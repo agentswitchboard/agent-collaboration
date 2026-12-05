@@ -196,6 +196,27 @@ impl MachinePushRegistry {
             })
     }
 
+    pub(crate) fn target_enrollment_for_create(
+        &self,
+        organization: &OrganizationId,
+        machine: &MachineId,
+    ) -> Result<EnrollmentId, collaboration_central_core::RemoteCreateTransportError> {
+        let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(socket) = sockets
+            .get(&(organization.clone(), machine.clone()))
+            .and_then(|sockets| sockets.last())
+            .filter(|socket| !socket.replaced.is_cancelled())
+        else {
+            return Err(collaboration_central_core::RemoteCreateTransportError::MachineOffline);
+        };
+        if !socket.calls.supports_create_session() {
+            return Err(
+                collaboration_central_core::RemoteCreateTransportError::MachineDoesNotHandleCreate,
+            );
+        }
+        Ok(socket.enrollment.clone())
+    }
+
     pub(crate) fn mail_claim_retired(&self, organization: &OrganizationId, machine: MachineId) {
         let sockets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(socket) = sockets

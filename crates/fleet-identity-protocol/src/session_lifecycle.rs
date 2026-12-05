@@ -5,7 +5,7 @@
 //! The machine and enrollment of every call come from the authenticated link,
 //! never from the request.
 
-use crate::{HarnessKind, SessionSecret, SessionTime};
+use crate::{HarnessKind, SessionCreateGrant, SessionSecret, SessionTime};
 use serde::{Deserialize, Deserializer, de::value::StrDeserializer};
 use workspace_ids::{CentralSessionId, SessionId, SessionRef, WorkspaceId};
 
@@ -96,6 +96,9 @@ named_wire_record! {
             presented: PresentedSessionSecret,
         },
         RouterOperator {},
+        CentralGrant {
+            grant: SessionCreateGrant,
+        },
     }
 }
 
