@@ -13,21 +13,34 @@ impl CollaborationMcpServer {
         &self,
         Parameters(request): Parameters<ProviderSettingsSetRequest>,
     ) -> CallToolResult {
+        let transport = if self.owner_socket {
+            collaboration_contracts::SettingsTransportAuthority::OwnerSocket
+        } else {
+            collaboration_contracts::SettingsTransportAuthority::ModelTcp
+        };
         typed_failure_result::<ProviderSettingsFailure, _, _>(
-            self.application.conversations().settings_set(request).await,
+            self.application
+                .conversations()
+                .settings_set_with_transport(request, transport)
+                .await,
             OperationEffect::Unknown,
         )
     }
 
-    #[tool(name = "conversation_settings_accept", description = "Accepts the provider Session's currently reported settings as its creator or Approver and clears the prompt gate without an agent RPC.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ProviderSettingsResult>>())]
+    #[tool(name = "conversation_settings_accept", description = "Accepts the provider Session's currently reported settings as an authorized Owner, Parent, or Delegate and clears the prompt gate without an agent RPC.", output_schema = rmcp::handler::server::tool::schema_for_type::<McpToolOutput<ProviderSettingsResult>>())]
     pub(super) async fn conversation_settings_accept(
         &self,
         Parameters(request): Parameters<ProviderSettingsAcceptRequest>,
     ) -> CallToolResult {
+        let transport = if self.owner_socket {
+            collaboration_contracts::SettingsTransportAuthority::OwnerSocket
+        } else {
+            collaboration_contracts::SettingsTransportAuthority::ModelTcp
+        };
         typed_failure_result::<ProviderSettingsFailure, _, _>(
             self.application
                 .conversations()
-                .settings_accept(request)
+                .settings_accept_with_transport(request, transport)
                 .await,
             OperationEffect::None,
         )

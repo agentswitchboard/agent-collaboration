@@ -7,8 +7,10 @@ mod enrollment_row;
 mod enrollment_row_store;
 mod legacy_migration;
 mod machine_identity_store;
+mod private_file_guard;
 mod session_credential;
 mod session_credential_store;
+mod upgrade_rescue;
 
 pub use credentials_store::{CREDENTIALS_DATABASE, CredentialsStore, CredentialsStoreError};
 pub use enrollment_metadata_read::{
@@ -20,11 +22,11 @@ pub use enrollment_row::{
     StoredInvalidEnrollmentReason,
 };
 pub use enrollment_row_store::{EnrollmentRowChange, EnrollmentRowStoreError, EnrollmentRowWrite};
-pub use legacy_migration::{
-    rescue_legacy_machine_identity_from_path, rescue_legacy_provider_secrets_from_path,
-};
 pub use machine_identity_store::{MachineIdentityError, load_or_create_machine_id};
 pub use session_credential::{
     SessionCredentialStoreError, SessionCredentialWrite, StoredCredentialHarness,
     StoredSessionCredential,
+};
+pub use upgrade_rescue::{
+    rescue_legacy_machine_identity_from_path, rescue_legacy_provider_secrets_from_path,
 };

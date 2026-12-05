@@ -23,7 +23,7 @@ async fn enrollment_snapshot_sees_a_commit_after_read_setup_and_before_sqlite_op
         .expect("fixture identity");
     writer.close().await.expect("checkpoint fixture database");
 
-    let options = existing_database_read_options(&database)
+    let (options, expected_identity) = existing_database_read_options(&database)
         .expect("reader setup")
         .expect("database exists");
     let wal = directory.path().join(format!("{CREDENTIALS_DATABASE}-wal"));
@@ -57,7 +57,7 @@ async fn enrollment_snapshot_sees_a_commit_after_read_setup_and_before_sqlite_op
         checkpointed
     );
 
-    let snapshot = read_enrollment_snapshot(&options)
+    let snapshot = read_enrollment_snapshot(&database, &options, expected_identity)
         .await
         .expect("read one SQLite snapshot");
     assert!(

@@ -496,7 +496,7 @@ fn advertised_create_and_settings_inputs_carry_fast_and_the_mode_rule() {
     for name in ["conversation_create", "conversation_create_and_prompt"] {
         let description = tool(name).description.unwrap_or_default();
         assert!(
-            description.contains("Claude and Cursor require mode"),
+            description.contains("Claude, Cursor, and Antigravity require mode"),
             "{name}: {description}"
         );
     }

@@ -114,6 +114,101 @@ async fn a_core_database_with_four_migrations_rescues_its_machine_into_credentia
     assert_eq!(reopened.as_str(), machine);
 }
 
+#[tokio::test]
+async fn upgrading_legacy_wal_machine_database_rescues_and_physically_scrubs_enrollment_bytes() {
+    use sqlx::{
+        Connection, SqliteConnection,
+        migrate::Migrator,
+        sqlite::{SqliteConnectOptions, SqliteJournalMode},
+    };
+    use std::borrow::Cow;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = root.path().join(MACHINE_LOCAL_DATABASE);
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    let mut old_connection = SqliteConnection::connect_with(&options).await.unwrap();
+    let pre_drop = Migrator {
+        migrations: Cow::Owned(
+            super::MIGRATOR
+                .iter()
+                .filter(|migration| migration.version < 20261204000001)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    pre_drop.run(&mut old_connection).await.unwrap();
+    let machine = "019a0000-0000-7000-8000-000000000009";
+    let org_id = "019a0000-0000-7000-8000-000000000010";
+    let enrollment_id = "019a0000-0000-7000-8000-000000000011";
+    let enrollment_json = serde_json::json!({
+        "state": "active",
+        "organizationId": org_id,
+        "deployment": "https://switchboard.example",
+        "enrollmentId": enrollment_id,
+    })
+    .to_string();
+    let mut marker_secret = vec![1u8];
+    marker_secret.extend_from_slice(b"LEGACY-ENROLLMENT-CIPHERTEXT-MARKER-99887766");
+    sqlx::query(
+        "INSERT INTO machine_identity (
+            machine_id, enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at
+         ) VALUES (?, 2, ?, ?, ?, ?)",
+    )
+    .bind(machine)
+    .bind(&enrollment_json)
+    .bind(&marker_secret)
+    .bind(IDENTITY_TIME)
+    .bind(IDENTITY_TIME)
+    .execute(&mut old_connection)
+    .await
+    .unwrap();
+    old_connection.close().await.unwrap();
+
+    let mut upgraded = MachineLocalStore::open(&path).await.unwrap();
+    assert_all_seven_migrations_without_secrets(&mut upgraded).await;
+    upgraded.close().await.unwrap();
+
+    // Rescued bytes exist in 0600 credentials.sqlite.
+    let mut creds = switchboard_credentials_store::CredentialsStore::open_in_directory(root.path())
+        .await
+        .unwrap();
+    let row = creds
+        .read_enrollment_row(&machine.parse().unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(
+        row,
+        switchboard_credentials_store::StoredEnrollmentRow::Active { generation: 2, sealed, .. }
+            if sealed == marker_secret
+    ));
+    creds.close().await.unwrap();
+
+    // Physically scrubbed from machine_local.sqlite and its WAL file.
+    let main_bytes = std::fs::read(&path).unwrap();
+    assert!(
+        !main_bytes
+            .windows(marker_secret.len())
+            .any(|window| window == marker_secret.as_slice()),
+        "legacy enrollment ciphertext must be physically scrubbed from machine_local.sqlite"
+    );
+    let wal_path = root.path().join("machine_local.sqlite-wal");
+    if wal_path.exists() {
+        let wal_bytes = std::fs::read(&wal_path).unwrap();
+        assert!(
+            !wal_bytes
+                .windows(marker_secret.len())
+                .any(|window| window == marker_secret.as_slice()),
+            "legacy enrollment ciphertext must be physically scrubbed from machine_local.sqlite-wal"
+        );
+    }
+}
+
 async fn rollback_journal_database(path: &std::path::Path) -> sqlx::SqliteConnection {
     use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 

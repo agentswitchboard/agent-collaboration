@@ -1,6 +1,6 @@
 //! Keychain-free, read-only enrollment metadata lookup on `credentials.sqlite`.
 
-use std::{fs, io, path::Path};
+use std::{io, path::Path};
 
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use workspace_ids::MachineId;
@@ -8,6 +8,9 @@ use workspace_ids::MachineId;
 use crate::{
     CREDENTIALS_DATABASE, EnrollmentRowCorruption, StoredEnrollmentRowMetadata,
     credentials_store::LEGACY_MACHINE_LOCAL_DATABASE,
+    private_file_guard::{
+        FileIdentity, PrivateFileError, confirm_read_identity, verify_existing_database_for_read,
+    },
 };
 
 /// A read found no database, no identity, or metadata on the durable identity.
@@ -66,10 +69,10 @@ fn is_sqlite_busy_or_locked(error: &sqlx::Error) -> bool {
 pub async fn read_machine_enrollment_row(
     database: &Path,
 ) -> Result<MachineEnrollmentMetadataRow, EnrollmentMetadataReadError> {
-    let Some(options) = existing_database_read_options(database)? else {
+    let Some((options, expected_identity)) = existing_database_read_options(database)? else {
         return Ok(MachineEnrollmentMetadataRow::DatabaseAbsent);
     };
-    read_enrollment_snapshot(&options).await
+    read_enrollment_snapshot(database, &options, expected_identity).await
 }
 
 /// Reads enrollment metadata from `<directory>/credentials.sqlite` without creating
@@ -82,12 +85,17 @@ pub async fn read_machine_enrollment_row_in_directory(
     match read_machine_enrollment_row(&credentials).await? {
         MachineEnrollmentMetadataRow::DatabaseAbsent => {
             let legacy = directory.join(LEGACY_MACHINE_LOCAL_DATABASE);
-            let Some(options) = existing_database_read_options(&legacy)? else {
+            let Some((options, expected_identity)) = existing_database_read_options(&legacy)?
+            else {
                 return Ok(MachineEnrollmentMetadataRow::DatabaseAbsent);
             };
             let mut connection = SqliteConnection::connect_with(&options)
                 .await
                 .map_err(EnrollmentMetadataQueryError::from)?;
+            if let Err(error) = confirm_read_identity(&legacy, expected_identity) {
+                let _ = connection.close().await;
+                return Err(private_file_error_to_io(error).into());
+            }
             let has_table: Option<i64> = sqlx::query_scalar(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'machine_identity' LIMIT 1",
             )
@@ -114,29 +122,44 @@ pub async fn read_machine_enrollment_row_in_directory(
     }
 }
 
-fn existing_database_read_options(database: &Path) -> io::Result<Option<SqliteConnectOptions>> {
-    match fs::symlink_metadata(database) {
-        Ok(metadata) if metadata.is_file() => Ok(Some(
-            SqliteConnectOptions::new()
-                .filename(database)
-                .create_if_missing(false)
-                .read_only(true),
-        )),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "expected a regular file",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+fn private_file_error_to_io(error: PrivateFileError) -> io::Error {
+    match error {
+        PrivateFileError::InvalidPath => {
+            io::Error::new(io::ErrorKind::InvalidData, "expected a regular file")
+        }
+        PrivateFileError::Io(source) => source,
     }
 }
 
+fn existing_database_read_options(
+    database: &Path,
+) -> io::Result<Option<(SqliteConnectOptions, FileIdentity)>> {
+    let Some(identity) =
+        verify_existing_database_for_read(database).map_err(private_file_error_to_io)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some((
+        SqliteConnectOptions::new()
+            .filename(database)
+            .create_if_missing(false)
+            .read_only(true),
+        identity,
+    )))
+}
+
 async fn read_enrollment_snapshot(
+    database: &Path,
     options: &SqliteConnectOptions,
+    expected_identity: FileIdentity,
 ) -> Result<MachineEnrollmentMetadataRow, EnrollmentMetadataReadError> {
     let mut connection = SqliteConnection::connect_with(options)
         .await
         .map_err(EnrollmentMetadataQueryError::from)?;
+    if let Err(error) = confirm_read_identity(database, expected_identity) {
+        let _ = connection.close().await;
+        return Err(private_file_error_to_io(error).into());
+    }
     let result = fetch_enrollment_metadata(&mut connection, None).await;
     let closed = connection.close().await;
     let row = result?;

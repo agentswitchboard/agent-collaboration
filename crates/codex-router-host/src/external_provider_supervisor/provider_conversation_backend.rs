@@ -51,14 +51,36 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
     }
 
     fn settings_set(&self, request: ProviderSettingsSetRequest) -> ProviderSettingsFuture<'_> {
-        Box::pin(provider_settings_control::set(self, request))
+        self.settings_set_with_transport(
+            request,
+            collaboration_contracts::SettingsTransportAuthority::ModelTcp,
+        )
+    }
+
+    fn settings_set_with_transport(
+        &self,
+        request: ProviderSettingsSetRequest,
+        transport: collaboration_contracts::SettingsTransportAuthority,
+    ) -> ProviderSettingsFuture<'_> {
+        Box::pin(provider_settings_control::set(self, request, transport))
     }
 
     fn settings_accept(
         &self,
         request: ProviderSettingsAcceptRequest,
     ) -> ProviderSettingsFuture<'_> {
-        Box::pin(provider_settings_control::accept(self, request))
+        self.settings_accept_with_transport(
+            request,
+            collaboration_contracts::SettingsTransportAuthority::ModelTcp,
+        )
+    }
+
+    fn settings_accept_with_transport(
+        &self,
+        request: ProviderSettingsAcceptRequest,
+        transport: collaboration_contracts::SettingsTransportAuthority,
+    ) -> ProviderSettingsFuture<'_> {
+        Box::pin(provider_settings_control::accept(self, request, transport))
     }
 
     fn binding(&self, endpoint: &EndpointRef) -> Option<ProviderBindingIdentity> {

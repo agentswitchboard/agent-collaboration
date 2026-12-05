@@ -5,9 +5,9 @@ use std::{
     sync::Arc,
 };
 
-/// A select option's vendor-provided ID for turning fast off.
+/// A select option's vendor-provided ID for turning fast off (or standard/non-fast speed).
 pub fn is_fast_off_select_value(value: &str) -> bool {
-    matches!(value, "false" | "off")
+    matches!(value, "false" | "off" | "standard")
 }
 
 /// A boolean fast option's accepted text tokens for turning fast on.

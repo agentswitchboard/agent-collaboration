@@ -192,4 +192,157 @@ async fn rescues_legacy_machine_identity_and_provider_secrets_losslessly() {
     assert_eq!(session_cred.sealed_secret(), sealed_session.as_slice());
     assert_eq!(session_cred.agent_session_id.as_str(), "legacy-claude-1");
     store.close().await.expect("close");
+
+    // Re-running legacy rescue is idempotent when destination already matches identically.
+    assert!(
+        !rescue_legacy_machine_identity_from_path(&legacy_machine_db)
+            .await
+            .expect("idempotent machine identity rescue")
+    );
+    assert_eq!(
+        rescue_legacy_provider_secrets_from_path(&legacy_provider_db)
+            .await
+            .expect("idempotent provider secret rescue"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn legacy_rescue_fails_closed_on_corrupt_source_and_destination_conflicts() {
+    let dir = private_dir();
+    let legacy_machine_db = dir.path().join("machine_local.sqlite");
+    let legacy_provider_db = dir.path().join("provider-operations.sqlite");
+
+    // Case 1: Partial enrollment schema (missing enrollment_sealed column) must fail closed.
+    let mut partial_conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&legacy_machine_db)
+            .create_if_missing(true),
+    )
+    .await
+    .expect("create partial legacy machine db");
+    sqlx::query(
+        "CREATE TABLE machine_identity (
+            machine_id TEXT PRIMARY KEY NOT NULL,
+            enrollment_generation INTEGER NOT NULL DEFAULT 0,
+            enrollment_json TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+         )",
+    )
+    .execute(&mut partial_conn)
+    .await
+    .expect("create partial table");
+    partial_conn.close().await.expect("close partial db");
+
+    let err = rescue_legacy_machine_identity_from_path(&legacy_machine_db)
+        .await
+        .expect_err("partial enrollment schema must fail closed");
+    assert!(
+        matches!(
+            err,
+            switchboard_credentials_store::CredentialsStoreError::LegacyMigrationCorrupt(_)
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Case 2: Corrupt provider secret row (invalid attachment JSON) must fail closed.
+    let mut bad_provider_conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&legacy_provider_db)
+            .create_if_missing(true),
+    )
+    .await
+    .expect("create corrupt legacy provider db");
+    sqlx::query(
+        "CREATE TABLE provider_session_records (
+            target_service_id TEXT NOT NULL,
+            target_endpoint_id TEXT NOT NULL,
+            target_session_id TEXT NOT NULL,
+            registration_phase TEXT,
+            registration_attachment_json TEXT,
+            central_session_id TEXT,
+            central_secret_sealed BLOB,
+            updated_at_ms INTEGER NOT NULL
+         )",
+    )
+    .execute(&mut bad_provider_conn)
+    .await
+    .expect("create provider table");
+    sqlx::query(
+        "INSERT INTO provider_session_records (
+            target_service_id, target_endpoint_id, target_session_id,
+            registration_phase, registration_attachment_json,
+            central_session_id, central_secret_sealed, updated_at_ms
+         ) VALUES (?, 'claude-local', 'legacy-bad-1', 'registered', '{not-json', ?, ?, ?)",
+    )
+    .bind(Uuid::now_v7().to_string())
+    .bind(Uuid::now_v7().to_string())
+    .bind(b"legacy-sealed-corrupt".as_slice())
+    .bind(NOW_MS)
+    .execute(&mut bad_provider_conn)
+    .await
+    .expect("seed corrupt row");
+    bad_provider_conn
+        .close()
+        .await
+        .expect("close corrupt provider db");
+
+    let err = rescue_legacy_provider_secrets_from_path(&legacy_provider_db)
+        .await
+        .expect_err("corrupt legacy provider secret must fail closed");
+    assert!(
+        matches!(
+            err,
+            switchboard_credentials_store::CredentialsStoreError::LegacyMigrationCorrupt(_)
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Case 3: Destination conflict on existing machine_id must fail closed instead of silently skipping.
+    let conflict_dir = private_dir();
+    let existing_id = load_or_create_machine_id(conflict_dir.path(), NOW_MS)
+        .await
+        .expect("mint existing machine id");
+    let other_id: MachineId = Uuid::now_v7().to_string().parse().expect("other id");
+    assert_ne!(existing_id, other_id);
+    let conflict_legacy_db = conflict_dir.path().join("machine_local.sqlite");
+    let mut conflict_conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&conflict_legacy_db)
+            .create_if_missing(true),
+    )
+    .await
+    .expect("create conflicting legacy db");
+    sqlx::query(
+        "CREATE TABLE machine_identity (
+            machine_id TEXT PRIMARY KEY NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+         )",
+    )
+    .execute(&mut conflict_conn)
+    .await
+    .expect("create table");
+    sqlx::query(
+        "INSERT INTO machine_identity (machine_id, created_at, updated_at) VALUES (?, ?, ?)",
+    )
+    .bind(other_id.as_str())
+    .bind(NOW_MS)
+    .bind(NOW_MS)
+    .execute(&mut conflict_conn)
+    .await
+    .expect("seed different machine id");
+    conflict_conn.close().await.expect("close conflict db");
+
+    let err = rescue_legacy_machine_identity_from_path(&conflict_legacy_db)
+        .await
+        .expect_err("conflicting machine identity must fail closed");
+    assert!(
+        matches!(
+            err,
+            switchboard_credentials_store::CredentialsStoreError::LegacyMigrationConflict(_)
+        ),
+        "unexpected error: {err:?}"
+    );
 }

@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT machine_id, enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at\n         FROM machine_identity LIMIT 2",
+  "describe": {
+    "columns": [
+      {
+        "name": "machine_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "machine_identity",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "enrollment_generation",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "machine_identity",
+            "name": "enrollment_generation"
+          }
+        }
+      },
+      {
+        "name": "enrollment_json",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "machine_identity",
+            "name": "enrollment_json"
+          }
+        }
+      },
+      {
+        "name": "enrollment_sealed",
+        "ordinal": 3,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "machine_identity",
+            "name": "enrollment_sealed"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "machine_identity",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "machine_identity",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "4c6930ee1cffdd9e9a6cc8c78b2c86618b0c487efecad6aeb7e396037e159254"
+}

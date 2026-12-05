@@ -3,7 +3,7 @@
 use crate::collaboration_rejection::{
     CollaborationRejection, CollaborationRejectionReason, PublishedRejection,
 };
-use collaboration_contracts::ProviderConversationBackend;
+use collaboration_contracts::{ProviderConversationBackend, SettingsTransportAuthority};
 use collaboration_protocol::{
     CodexGeneration, ConversationAdmissionState, ConversationBindingIdentity,
     ConversationCancelRequest, ConversationCloseRequest, ConversationCreateRequest,
@@ -138,28 +138,54 @@ impl ConversationOperations {
         conversation_cancel(ConversationCancelRequest) => cancel as ConversationCancel;
     }
 
-    /// Changes one advertised provider setting.
+    /// Changes one advertised provider setting over an unauthenticated model transport.
     #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
     pub async fn settings_set(
         &self,
         request: ProviderSettingsSetRequest,
     ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
+        self.settings_set_with_transport(request, SettingsTransportAuthority::ModelTcp)
+            .await
+    }
+
+    /// Changes one advertised provider setting with explicit transport-level caller authority.
+    #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
+    pub async fn settings_set_with_transport(
+        &self,
+        request: ProviderSettingsSetRequest,
+        transport: SettingsTransportAuthority,
+    ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
         let Some(backend) = self.backend() else {
             return Err(settings_unavailable(request.target));
         };
-        backend.settings_set(request).await
+        backend
+            .settings_set_with_transport(request, transport)
+            .await
     }
 
-    /// Accepts the provider's current settings without calling the agent.
+    /// Accepts the provider's current settings over an unauthenticated model transport.
     #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
     pub async fn settings_accept(
         &self,
         request: ProviderSettingsAcceptRequest,
     ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
+        self.settings_accept_with_transport(request, SettingsTransportAuthority::ModelTcp)
+            .await
+    }
+
+    /// Accepts the provider's current settings with explicit transport-level caller authority.
+    #[expect(clippy::result_large_err, reason = "Preserve typed failure payloads.")]
+    pub async fn settings_accept_with_transport(
+        &self,
+        request: ProviderSettingsAcceptRequest,
+        transport: SettingsTransportAuthority,
+    ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
         let Some(backend) = self.backend() else {
             return Err(settings_unavailable(request.target));
         };
-        backend.settings_accept(request).await
+        backend
+            .settings_accept_with_transport(request, transport)
+            .await
     }
 
     /// Reads a provider session's live state.

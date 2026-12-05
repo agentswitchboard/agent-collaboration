@@ -51,20 +51,20 @@ impl StoredCredentialHarness {
     }
 }
 
-/// Validated write input for inserting or upserting an encrypted session credential.
+/// Validated immutable write input for inserting or upserting an encrypted session credential.
 #[derive(Clone, Eq, PartialEq)]
 pub struct SessionCredentialWrite {
-    pub central_session_id: CentralSessionId,
-    pub machine_id: MachineId,
-    pub organization_id: String,
-    pub enrollment_id: String,
-    pub workspace_id: WorkspaceId,
-    pub agent_program: StoredCredentialHarness,
-    pub endpoint_service_id: String,
-    pub endpoint_id: String,
-    pub agent_session_id: SessionId,
+    central_session_id: CentralSessionId,
+    machine_id: MachineId,
+    organization_id: String,
+    enrollment_id: String,
+    workspace_id: WorkspaceId,
+    agent_program: StoredCredentialHarness,
+    endpoint_service_id: String,
+    endpoint_id: String,
+    agent_session_id: SessionId,
     secret_sealed: Vec<u8>,
-    pub attachment_generation: i64,
+    attachment_generation: i64,
 }
 
 impl SessionCredentialWrite {
@@ -118,8 +118,83 @@ impl SessionCredentialWrite {
     }
 
     #[must_use]
+    pub fn central_session_id(&self) -> &CentralSessionId {
+        &self.central_session_id
+    }
+
+    #[must_use]
+    pub fn machine_id(&self) -> &MachineId {
+        &self.machine_id
+    }
+
+    #[must_use]
+    pub fn organization_id(&self) -> &str {
+        &self.organization_id
+    }
+
+    #[must_use]
+    pub fn enrollment_id(&self) -> &str {
+        &self.enrollment_id
+    }
+
+    #[must_use]
+    pub fn workspace_id(&self) -> &WorkspaceId {
+        &self.workspace_id
+    }
+
+    #[must_use]
+    pub const fn agent_program(&self) -> StoredCredentialHarness {
+        self.agent_program
+    }
+
+    #[must_use]
+    pub fn endpoint_service_id(&self) -> &str {
+        &self.endpoint_service_id
+    }
+
+    #[must_use]
+    pub fn endpoint_id(&self) -> &str {
+        &self.endpoint_id
+    }
+
+    #[must_use]
+    pub fn agent_session_id(&self) -> &SessionId {
+        &self.agent_session_id
+    }
+
+    #[must_use]
     pub fn sealed_secret(&self) -> &[u8] {
         &self.secret_sealed
+    }
+
+    #[must_use]
+    pub const fn attachment_generation(&self) -> i64 {
+        self.attachment_generation
+    }
+
+    pub(crate) fn matches_stored_record(&self, stored: &StoredSessionCredential) -> bool {
+        stored.central_session_id == self.central_session_id
+            && stored.machine_id == self.machine_id
+            && stored.organization_id == self.organization_id
+            && stored.enrollment_id == self.enrollment_id
+            && stored.workspace_id == self.workspace_id
+            && stored.agent_program == self.agent_program
+            && stored.endpoint_service_id == self.endpoint_service_id
+            && stored.endpoint_id == self.endpoint_id
+            && stored.agent_session_id == self.agent_session_id
+            && stored.sealed_secret() == self.sealed_secret()
+    }
+
+    pub(crate) fn matches_attachment_identity(&self, stored: &StoredSessionCredential) -> bool {
+        stored.central_session_id == self.central_session_id
+            && stored.machine_id == self.machine_id
+            && stored.organization_id == self.organization_id
+            && stored.enrollment_id == self.enrollment_id
+            && stored.workspace_id == self.workspace_id
+            && stored.agent_program == self.agent_program
+            && stored.endpoint_service_id == self.endpoint_service_id
+            && stored.endpoint_id == self.endpoint_id
+            && stored.agent_session_id == self.agent_session_id
     }
 }
 

@@ -248,13 +248,16 @@ impl ProviderSessionRegistration {
                         .await
                     }
                     Ok(SaveDisposition::Committed) => {
-                        match self
-                            .credentials
-                            .lock()
-                            .await
-                            .reopen_session_credential_by_central_id(&expected.central_session_id)
-                            .await
-                        {
+                        let reopened_credential = {
+                            self.credentials
+                                .lock()
+                                .await
+                                .reopen_session_credential_by_central_id(
+                                    &expected.central_session_id,
+                                )
+                                .await
+                        };
+                        match reopened_credential {
                             Ok(Some(_)) => None,
                             Ok(None) => {
                                 self.end_unreadable_binding(

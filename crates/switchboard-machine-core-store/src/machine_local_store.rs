@@ -63,10 +63,19 @@ impl MachineLocalStore {
         )?;
         let mut connection = connect_machine_database(&options, on_first_busy).await?;
         prepare_existing_database(&mut connection, path).await?;
+        let had_legacy_machine_identity = sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'machine_identity' LIMIT 1",
+        )
+        .fetch_optional(&mut connection)
+        .await?
+        .is_some();
         switchboard_credentials_store::rescue_legacy_machine_identity_from_path(path).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
         MIGRATOR.run_direct(None, &mut *transaction, false).await?;
         transaction.commit().await?;
+        if had_legacy_machine_identity {
+            scrub_dropped_credential_pages(&mut connection).await?;
+        }
         Ok(Self {
             connection,
             commits: CommitSignal::new(),
@@ -131,6 +140,19 @@ fn is_sqlite_busy(error: &sqlx::Error) -> bool {
     error
         .as_database_error()
         .is_some_and(|error| error.code().as_deref() == Some("5"))
+}
+
+async fn scrub_dropped_credential_pages(
+    connection: &mut SqliteConnection,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("VACUUM").execute(&mut *connection).await?;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]

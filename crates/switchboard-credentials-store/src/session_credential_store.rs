@@ -6,6 +6,7 @@ use workspace_ids::{CentralSessionId, SessionId};
 
 use crate::{
     CredentialsStore, SessionCredentialStoreError, SessionCredentialWrite, StoredSessionCredential,
+    private_file_guard::{confirm_read_identity, verify_existing_database_for_read},
 };
 
 impl CredentialsStore {
@@ -49,17 +50,17 @@ impl CredentialsStore {
         if now_ms < 0 {
             return Err(SessionCredentialStoreError::InvalidRecord);
         }
-        let central_id = write.central_session_id.as_str();
-        let machine_id = write.machine_id.as_str();
-        let org_id = write.organization_id.as_str();
-        let enrollment_id = write.enrollment_id.as_str();
-        let workspace_id = write.workspace_id.as_str();
-        let program = write.agent_program.as_str();
-        let service_id = write.endpoint_service_id.as_str();
-        let endpoint_id = write.endpoint_id.as_str();
-        let agent_session_id = write.agent_session_id.as_str();
+        let central_id = write.central_session_id().as_str();
+        let machine_id = write.machine_id().as_str();
+        let org_id = write.organization_id();
+        let enrollment_id = write.enrollment_id();
+        let workspace_id = write.workspace_id().as_str();
+        let program = write.agent_program().as_str();
+        let service_id = write.endpoint_service_id();
+        let endpoint_id = write.endpoint_id();
+        let agent_session_id = write.agent_session_id().as_str();
         let secret = write.sealed_secret();
-        let attachment_generation = write.attachment_generation;
+        let attachment_generation = write.attachment_generation();
 
         let mut transaction = self.transaction(TransactionStart::Immediate).await?;
         let inserted = sqlx::query!(
@@ -108,60 +109,131 @@ impl CredentialsStore {
         Ok(())
     }
 
-    /// Idempotent insert strictly for one-time rescue of legacy rows from `provider-operations.sqlite`.
-    pub(crate) async fn insert_session_credential_if_absent(
+    /// Replaces an unconfirmed crash-recovery credential for the exact same session attachment.
+    ///
+    /// Used when `provider-operations.sqlite` is still in `Launched` after a crash between
+    /// committing `credentials.sqlite` and committing the local registration row, so Central's
+    /// crash-recovery retry rotates the secret for the same `central_session_id` and attachment.
+    pub async fn replace_unconfirmed_recovery_credential(
         &mut self,
         write: &SessionCredentialWrite,
         now_ms: i64,
-    ) -> Result<bool, SessionCredentialStoreError> {
-        if now_ms < 0 {
+    ) -> Result<StoredSessionCredential, SessionCredentialStoreError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if std::mem::take(&mut self.credential_save_fault) {
+            return Err(SessionCredentialStoreError::Database(
+                sqlx::Error::Protocol(
+                    "fixture refused the session credential save before writing".to_owned(),
+                ),
+            ));
+        }
+        if now_ms < 0 || write.attachment_generation() < 1 {
             return Err(SessionCredentialStoreError::InvalidRecord);
         }
-        let central_id = write.central_session_id.as_str();
-        let machine_id = write.machine_id.as_str();
-        let org_id = write.organization_id.as_str();
-        let enrollment_id = write.enrollment_id.as_str();
-        let workspace_id = write.workspace_id.as_str();
-        let program = write.agent_program.as_str();
-        let service_id = write.endpoint_service_id.as_str();
-        let endpoint_id = write.endpoint_id.as_str();
-        let agent_session_id = write.agent_session_id.as_str();
+        let central_id = write.central_session_id().as_str();
+        let machine_id = write.machine_id().as_str();
+        let org_id = write.organization_id();
+        let enrollment_id = write.enrollment_id();
+        let workspace_id = write.workspace_id().as_str();
+        let program = write.agent_program().as_str();
+        let service_id = write.endpoint_service_id();
+        let endpoint_id = write.endpoint_id();
+        let agent_session_id = write.agent_session_id().as_str();
         let secret = write.sealed_secret();
-        let attachment_generation = write.attachment_generation;
+        let incoming_generation = write.attachment_generation();
 
         let mut transaction = self.transaction(TransactionStart::Immediate).await?;
-        let inserted = sqlx::query!(
-            "INSERT OR IGNORE INTO session_credentials (
-                central_session_id, machine_id, organization_id, enrollment_id,
-                workspace_id, agent_program, endpoint_service_id, endpoint_id,
-                agent_session_id, secret_sealed, attachment_generation, secret_generation,
-                created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-            central_id,
-            machine_id,
-            org_id,
-            enrollment_id,
-            workspace_id,
-            program,
-            service_id,
-            endpoint_id,
+        let collision: Option<i64> = sqlx::query_scalar!(
+            "SELECT 1 AS found FROM session_credentials
+             WHERE agent_session_id = ? AND central_session_id != ?
+             LIMIT 1",
             agent_session_id,
-            secret,
-            attachment_generation,
-            now_ms,
-            now_ms,
+            central_id,
         )
-        .execute(&mut *transaction)
+        .fetch_optional(&mut *transaction)
         .await?;
+        if collision.is_some() {
+            transaction.rollback().await?;
+            return Err(SessionCredentialStoreError::Collision);
+        }
+
+        let existing =
+            read_credential_by_central_id(&mut transaction, write.central_session_id()).await?;
+        match existing {
+            None => {
+                sqlx::query!(
+                    "INSERT INTO session_credentials (
+                        central_session_id, machine_id, organization_id, enrollment_id,
+                        workspace_id, agent_program, endpoint_service_id, endpoint_id,
+                        agent_session_id, secret_sealed, attachment_generation, secret_generation,
+                        created_at, updated_at
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                    central_id,
+                    machine_id,
+                    org_id,
+                    enrollment_id,
+                    workspace_id,
+                    program,
+                    service_id,
+                    endpoint_id,
+                    agent_session_id,
+                    secret,
+                    incoming_generation,
+                    now_ms,
+                    now_ms,
+                )
+                .execute(&mut *transaction)
+                .await?;
+            }
+            Some(stored) => {
+                if !write.matches_attachment_identity(&stored) {
+                    transaction.rollback().await?;
+                    return Err(SessionCredentialStoreError::Collision);
+                }
+                if incoming_generation < stored.attachment_generation {
+                    transaction.rollback().await?;
+                    return Err(SessionCredentialStoreError::StaleAttachmentGeneration {
+                        current: stored.attachment_generation,
+                        incoming: incoming_generation,
+                    });
+                }
+                sqlx::query!(
+                    "UPDATE session_credentials SET
+                        secret_sealed = ?,
+                        attachment_generation = ?,
+                        secret_generation = secret_generation + 1,
+                        updated_at = MAX(updated_at, ?)
+                     WHERE central_session_id = ?",
+                    secret,
+                    incoming_generation,
+                    now_ms,
+                    central_id,
+                )
+                .execute(&mut *transaction)
+                .await?;
+            }
+        }
+
+        let stored = read_credential_by_central_id(&mut transaction, write.central_session_id())
+            .await?
+            .ok_or(SessionCredentialStoreError::NotFound)?;
         transaction.commit().await?;
-        Ok(inserted.rows_affected() == 1)
+        #[cfg(any(test, feature = "test-support"))]
+        if std::mem::take(&mut self.credential_receipt_fault) {
+            return Err(SessionCredentialStoreError::Database(
+                sqlx::Error::Protocol(
+                    "fixture discarded the session credential commit receipt".to_owned(),
+                ),
+            ));
+        }
+        Ok(stored)
     }
 
     /// Atomically upserts a Central-authorized session attachment keyed by `central_session_id`.
     ///
     /// - On a fresh target Mac/VM/Keychain (no existing row for `central_session_id`), inserts the
     ///   new binding with Central's committed `attachment_generation` and `secret_generation = 1`.
-    /// - On an existing row, requires `write.attachment_generation > existing.attachment_generation`
+    /// - On an existing row, requires `write.attachment_generation() > existing.attachment_generation`
     ///   so delayed/out-of-order replies from an earlier attachment cannot overwrite a newer one,
     ///   and increments `secret_generation` on update.
     pub async fn upsert_authorized_session_credential(
@@ -169,20 +241,20 @@ impl CredentialsStore {
         write: &SessionCredentialWrite,
         now_ms: i64,
     ) -> Result<StoredSessionCredential, SessionCredentialStoreError> {
-        if now_ms < 0 || write.attachment_generation < 1 {
+        if now_ms < 0 || write.attachment_generation() < 1 {
             return Err(SessionCredentialStoreError::InvalidRecord);
         }
-        let central_id = write.central_session_id.as_str();
-        let machine_id = write.machine_id.as_str();
-        let org_id = write.organization_id.as_str();
-        let enrollment_id = write.enrollment_id.as_str();
-        let workspace_id = write.workspace_id.as_str();
-        let program = write.agent_program.as_str();
-        let service_id = write.endpoint_service_id.as_str();
-        let endpoint_id = write.endpoint_id.as_str();
-        let agent_session_id = write.agent_session_id.as_str();
+        let central_id = write.central_session_id().as_str();
+        let machine_id = write.machine_id().as_str();
+        let org_id = write.organization_id();
+        let enrollment_id = write.enrollment_id();
+        let workspace_id = write.workspace_id().as_str();
+        let program = write.agent_program().as_str();
+        let service_id = write.endpoint_service_id();
+        let endpoint_id = write.endpoint_id();
+        let agent_session_id = write.agent_session_id().as_str();
         let secret = write.sealed_secret();
-        let incoming_generation = write.attachment_generation;
+        let incoming_generation = write.attachment_generation();
 
         let mut transaction = self.transaction(TransactionStart::Immediate).await?;
         let collision: Option<i64> = sqlx::query_scalar!(
@@ -273,7 +345,7 @@ impl CredentialsStore {
             }
         }
 
-        let stored = read_credential_by_central_id(&mut transaction, &write.central_session_id)
+        let stored = read_credential_by_central_id(&mut transaction, write.central_session_id())
             .await?
             .ok_or(SessionCredentialStoreError::NotFound)?;
         transaction.commit().await?;
@@ -343,10 +415,28 @@ impl CredentialsStore {
                 ));
             }
         }
+        let Some(expected_identity) = verify_existing_database_for_read(&self.database_path)
+            .map_err(|_| {
+                SessionCredentialStoreError::Database(sqlx::Error::Protocol(
+                    "credentials database path failed private-file validation on reopen".to_owned(),
+                ))
+            })?
+        else {
+            return Ok(None);
+        };
         let options = SqliteConnectOptions::new()
             .filename(&self.database_path)
             .read_only(true);
         let mut reopened = SqliteConnection::connect_with(&options).await?;
+        if confirm_read_identity(&self.database_path, expected_identity).is_err() {
+            let _ = reopened.close().await;
+            return Err(SessionCredentialStoreError::Database(
+                sqlx::Error::Protocol(
+                    "credentials database path changed while reopening read-only connection"
+                        .to_owned(),
+                ),
+            ));
+        }
         let result = read_credential_by_central_id(&mut reopened, central_session_id).await;
         reopened.close().await?;
         result

@@ -186,11 +186,17 @@ impl ProviderSessionRegistration {
         let now_ms = self.now_ms();
         {
             let mut credentials = self.credentials.lock().await;
-            if credentials
-                .save_session_credential(&credential_write, now_ms)
-                .await
-                .is_err()
-            {
+            let saved = if initial {
+                credentials
+                    .save_session_credential(&credential_write, now_ms)
+                    .await
+            } else {
+                credentials
+                    .replace_unconfirmed_recovery_credential(&credential_write, now_ms)
+                    .await
+                    .map(|_| ())
+            };
+            if saved.is_err() {
                 match credentials
                     .reopen_session_credential_by_central_id(&central_id)
                     .await

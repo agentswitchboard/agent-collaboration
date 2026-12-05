@@ -64,18 +64,61 @@ impl HostConversationFixture {
         custody: KeychainDataKeyCustody,
         launch: crate::ExternalProviderLaunch,
     ) -> Self {
-        let provider = crate::ExternalProviderRuntime::initialize(
+        Self::start_with_provider(
+            root,
+            system,
+            clock,
+            custody,
             launch,
             Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
                 acp_provider_adapters::ClaudeSkillSource::Annotated,
             )),
-            clock.clone(),
+            "claude-local",
+            ProviderKind::ClaudeCode,
         )
         .await
-        .unwrap();
+    }
+
+    pub(super) async fn start_antigravity_with_launch(
+        root: &Path,
+        system: &MessageSystem,
+        clock: Arc<ManualClock>,
+        custody: KeychainDataKeyCustody,
+        launch: crate::ExternalProviderLaunch,
+    ) -> Self {
+        Self::start_with_provider(
+            root,
+            system,
+            clock,
+            custody,
+            launch,
+            Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+            "antigravity-local",
+            ProviderKind::Antigravity,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Test fixture parameterizes provider kind, endpoint id, and launch behavior."
+    )]
+    async fn start_with_provider(
+        root: &Path,
+        system: &MessageSystem,
+        clock: Arc<ManualClock>,
+        custody: KeychainDataKeyCustody,
+        launch: crate::ExternalProviderLaunch,
+        behavior: Arc<dyn acp_client_runtime::ProviderBehavior>,
+        endpoint_id: &str,
+        provider_kind: ProviderKind,
+    ) -> Self {
+        let provider = crate::ExternalProviderRuntime::initialize(launch, behavior, clock.clone())
+            .await
+            .unwrap();
         let mut binding = super::super::tests::binding();
-        binding.endpoint.endpoint_id = EndpointId::try_from("claude-local".to_owned()).unwrap();
-        binding.runtime.provider = ProviderKind::ClaudeCode;
+        binding.endpoint.endpoint_id = EndpointId::try_from(endpoint_id.to_owned()).unwrap();
+        binding.runtime.provider = provider_kind;
         let store = Arc::new(Mutex::new(
             ProviderOperationStore::open(&root.join("provider.sqlite"))
                 .await

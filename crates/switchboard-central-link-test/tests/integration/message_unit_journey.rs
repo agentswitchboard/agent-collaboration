@@ -331,6 +331,12 @@ async fn close_before_first_read_does_not_open_the_store() {
 
     assert_eq!(status.borrow().status, Status::Stopped);
     assert!(!root.join(MACHINE_LOCAL_DATABASE).try_exists().unwrap());
+    assert!(
+        !root
+            .join(switchboard_credentials_store::CREDENTIALS_DATABASE)
+            .try_exists()
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -363,4 +369,10 @@ async fn close_with_retry_due_after_open_failure_does_not_open_the_store() {
 
     assert_eq!(status.borrow().status, Status::Stopped);
     assert!(!root.join(MACHINE_LOCAL_DATABASE).try_exists().unwrap());
+    assert!(
+        !root
+            .join(switchboard_credentials_store::CREDENTIALS_DATABASE)
+            .try_exists()
+            .unwrap()
+    );
 }

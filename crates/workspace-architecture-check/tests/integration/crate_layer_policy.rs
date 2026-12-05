@@ -129,7 +129,11 @@ const LAYER_POLICY: [(&str, &[&str]); 59] = [
     ),
     (
         "switchboard-credentials-store",
-        &["sqlite-storage-maintenance", "workspace-ids"],
+        &[
+            "router-clock",
+            "sqlite-storage-maintenance",
+            "workspace-ids",
+        ],
     ),
     (
         "switchboard-machine-enrollment-store",

@@ -152,12 +152,6 @@ impl OwnerOpenedSession {
         requested: &RequestedProviderSettings,
         clock: &dyn RuntimeClock,
     ) -> Result<ConfiguredCreate, InvalidRequestedSetting> {
-        let keep_fast_off =
-            planned_fast_value(&requested.fast, &self.catalog).is_some_and(|value| {
-                provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
-                    &value,
-                )
-            });
         let InitialSettingsOutcome {
             applied,
             failure,
@@ -173,6 +167,12 @@ impl OwnerOpenedSession {
             clock,
         )
         .await;
+        let keep_fast_off =
+            planned_fast_value(&requested.fast, &self.catalog).is_some_and(|value| {
+                provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
+                    &value,
+                )
+            });
         let failed_setting = failure.as_ref().map(|failure| {
             let (kind, attempted, observation) = match failure {
                 SettingSetupFailure::Invalid { kind, value, .. } => (

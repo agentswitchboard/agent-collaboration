@@ -198,7 +198,10 @@ impl ComposedHost {
                 native_schema: None,
                 peer_registry_directory: None,
                 remote_control_server_name: None,
-                owner_human_id: None,
+                owner_human_id: Some(
+                    message_board::HumanId::try_from("race-owner".to_owned())
+                        .expect("owner human id"),
+                ),
             },
             vec![ExternalProviderStartup::Launch(binding)],
         ))

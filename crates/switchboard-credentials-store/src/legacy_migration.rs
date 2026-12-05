@@ -1,17 +1,45 @@
-//! One-time lossless rescue of legacy secrets from `machine_local.sqlite` and
+//! One-time fail-closed rescue of legacy secrets from `machine_local.sqlite` and
 //! `provider-operations.sqlite` into `credentials.sqlite`.
+//!
+//! Operates directly on `&mut SqliteConnection` so the module graph remains a
+//! strict DAG with zero cycles.
 
-use std::{fs, io, path::Path};
+use std::{io, path::Path};
 
 use serde::Deserialize;
-use sqlite_storage_maintenance::TransactionStart;
 use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
 use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
 
 use crate::{
-    CREDENTIALS_DATABASE, CredentialsStore, CredentialsStoreError, SessionCredentialWrite,
-    StoredCredentialHarness,
+    SessionCredentialWrite, StoredCredentialHarness, StoredEnrollmentRow, StoredSessionCredential,
+    private_file_guard::{
+        PrivateFileError, confirm_read_identity, verify_existing_database_for_read,
+    },
 };
+
+#[derive(Debug)]
+pub(crate) enum LegacyRescueError {
+    InvalidPath,
+    Io(io::Error),
+    Database(sqlx::Error),
+    Corrupt(String),
+    Conflict(String),
+}
+
+impl From<PrivateFileError> for LegacyRescueError {
+    fn from(error: PrivateFileError) -> Self {
+        match error {
+            PrivateFileError::InvalidPath => Self::InvalidPath,
+            PrivateFileError::Io(source) => Self::Io(source),
+        }
+    }
+}
+
+impl From<sqlx::Error> for LegacyRescueError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
 
 #[derive(Deserialize)]
 struct LegacyAttachment {
@@ -21,81 +49,67 @@ struct LegacyAttachment {
     workspace_id: WorkspaceId,
 }
 
-/// Rescues a legacy `machine_identity` row from `legacy_machine_local_db` into
-/// sibling `credentials.sqlite` (creating `credentials.sqlite` with mode `0600`
-/// only when a legacy row actually exists).
-pub async fn rescue_legacy_machine_identity_from_path(
-    legacy_machine_local_db: &Path,
-) -> Result<bool, CredentialsStoreError> {
-    let Some(directory) = legacy_machine_local_db.parent() else {
-        return Ok(false);
-    };
-    let Some(row) = read_legacy_machine_identity(legacy_machine_local_db).await? else {
-        return Ok(false);
-    };
-    let mut store = CredentialsStore::open(&directory.join(CREDENTIALS_DATABASE)).await?;
-    let imported = insert_legacy_machine_identity(&mut store, row).await;
-    let closed = store.close().await;
-    let imported = imported?;
-    closed?;
-    Ok(imported)
+#[derive(Clone, Eq, PartialEq)]
+pub(crate) struct LegacyMachineIdentityRow {
+    pub(crate) machine_id: String,
+    pub(crate) enrollment_generation: i64,
+    pub(crate) enrollment_json: Option<String>,
+    pub(crate) enrollment_sealed: Option<Vec<u8>>,
+    pub(crate) created_at: i64,
+    pub(crate) updated_at: i64,
 }
 
-pub(crate) async fn rescue_legacy_machine_identity_into_store(
-    store: &mut CredentialsStore,
-    legacy_machine_local_db: &Path,
-) -> Result<bool, CredentialsStoreError> {
-    let existing: Option<i64> =
-        sqlx::query_scalar!("SELECT 1 AS found FROM machine_identity LIMIT 1")
-            .fetch_optional(&mut store.connection)
-            .await?;
-    if existing.is_some() {
-        return Ok(false);
-    }
-    let Some(row) = read_legacy_machine_identity(legacy_machine_local_db).await? else {
-        return Ok(false);
-    };
-    insert_legacy_machine_identity(store, row).await
-}
-
-struct LegacyMachineIdentityRow {
-    machine_id: String,
-    enrollment_generation: i64,
-    enrollment_json: Option<String>,
-    enrollment_sealed: Option<Vec<u8>>,
-    created_at: i64,
-    updated_at: i64,
-}
-
-async fn read_legacy_machine_identity(
+pub(crate) async fn read_legacy_machine_identity(
     legacy_db: &Path,
-) -> Result<Option<LegacyMachineIdentityRow>, CredentialsStoreError> {
-    let Some(options) = read_only_if_regular(legacy_db)? else {
+) -> Result<Option<LegacyMachineIdentityRow>, LegacyRescueError> {
+    let Some((options, expected_identity)) = open_legacy_read_only(legacy_db)? else {
         return Ok(None);
     };
     let mut connection = SqliteConnection::connect_with(&options).await?;
+    if let Err(error) = confirm_read_identity(legacy_db, expected_identity) {
+        let _ = connection.close().await;
+        return Err(error.into());
+    }
+    let result = read_legacy_machine_identity_snapshot(&mut connection).await;
+    let closed = connection.close().await;
+    let row = result?;
+    closed?;
+    Ok(row)
+}
+
+async fn read_legacy_machine_identity_snapshot(
+    connection: &mut SqliteConnection,
+) -> Result<Option<LegacyMachineIdentityRow>, LegacyRescueError> {
+    let mut snapshot = connection.begin().await?;
     let has_table: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'machine_identity' LIMIT 1",
     )
-    .fetch_optional(&mut connection)
+    .fetch_optional(&mut *snapshot)
     .await?;
     if has_table.is_none() {
-        connection.close().await?;
+        snapshot.rollback().await?;
         return Ok(None);
     }
     let has_enrollment_cols: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pragma_table_info('machine_identity')
          WHERE name IN ('enrollment_generation', 'enrollment_json', 'enrollment_sealed')",
     )
-    .fetch_one(&mut connection)
+    .fetch_one(&mut *snapshot)
     .await?;
-    let row = if has_enrollment_cols == 3 {
+    if has_enrollment_cols != 0 && has_enrollment_cols != 3 {
+        snapshot.rollback().await?;
+        return Err(LegacyRescueError::Corrupt(format!(
+            "legacy machine_identity has partial enrollment schema ({has_enrollment_cols} of 3 columns)"
+        )));
+    }
+    let rows = if has_enrollment_cols == 3 {
         sqlx::query(
             "SELECT machine_id, enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at
-             FROM machine_identity LIMIT 1",
+             FROM machine_identity LIMIT 2",
         )
-        .fetch_optional(&mut connection)
+        .fetch_all(&mut *snapshot)
         .await?
+        .into_iter()
         .map(|row| -> Result<LegacyMachineIdentityRow, sqlx::Error> {
             Ok(LegacyMachineIdentityRow {
                 machine_id: row.try_get("machine_id")?,
@@ -106,11 +120,12 @@ async fn read_legacy_machine_identity(
                 updated_at: row.try_get("updated_at")?,
             })
         })
-        .transpose()?
+        .collect::<Result<Vec<_>, _>>()?
     } else {
-        sqlx::query("SELECT machine_id, created_at, updated_at FROM machine_identity LIMIT 1")
-            .fetch_optional(&mut connection)
+        sqlx::query("SELECT machine_id, created_at, updated_at FROM machine_identity LIMIT 2")
+            .fetch_all(&mut *snapshot)
             .await?
+            .into_iter()
             .map(|row| -> Result<LegacyMachineIdentityRow, sqlx::Error> {
                 Ok(LegacyMachineIdentityRow {
                     machine_id: row.try_get("machine_id")?,
@@ -121,24 +136,81 @@ async fn read_legacy_machine_identity(
                     updated_at: row.try_get("updated_at")?,
                 })
             })
-            .transpose()?
+            .collect::<Result<Vec<_>, _>>()?
     };
-    connection.close().await?;
-    Ok(row)
+    snapshot.rollback().await?;
+    if rows.len() > 1 {
+        return Err(LegacyRescueError::Corrupt(
+            "legacy machine_identity contains multiple rows".to_owned(),
+        ));
+    }
+    let Some(row) = rows.into_iter().next() else {
+        return Ok(None);
+    };
+    validate_legacy_machine_row(&row)?;
+    Ok(Some(row))
 }
 
-async fn insert_legacy_machine_identity(
-    store: &mut CredentialsStore,
-    row: LegacyMachineIdentityRow,
-) -> Result<bool, CredentialsStoreError> {
-    let mut transaction = store.transaction(TransactionStart::Immediate).await?;
-    let existing: Option<i64> =
-        sqlx::query_scalar!("SELECT 1 AS found FROM machine_identity LIMIT 1")
-            .fetch_optional(&mut *transaction)
-            .await?;
-    if existing.is_some() {
-        transaction.rollback().await?;
+fn validate_legacy_machine_row(row: &LegacyMachineIdentityRow) -> Result<(), LegacyRescueError> {
+    row.machine_id
+        .parse::<MachineId>()
+        .map_err(|_| LegacyRescueError::Corrupt("invalid legacy machine_id".to_owned()))?;
+    if row.created_at < 0 || row.updated_at < 0 {
+        return Err(LegacyRescueError::Corrupt(
+            "negative legacy machine_identity timestamp".to_owned(),
+        ));
+    }
+    StoredEnrollmentRow::from_columns(
+        row.enrollment_generation,
+        row.enrollment_json.as_deref().map(str::as_bytes),
+        row.enrollment_sealed.clone(),
+    )
+    .map_err(|error| LegacyRescueError::Corrupt(format!("corrupt legacy enrollment: {error}")))?;
+    Ok(())
+}
+
+pub(crate) async fn rescue_legacy_machine_identity_into_connection(
+    destination: &mut SqliteConnection,
+    legacy_machine_local_db: &Path,
+) -> Result<bool, LegacyRescueError> {
+    let Some(row) = read_legacy_machine_identity(legacy_machine_local_db).await? else {
         return Ok(false);
+    };
+    insert_or_verify_legacy_machine_identity(destination, row).await
+}
+
+pub(crate) async fn insert_or_verify_legacy_machine_identity(
+    destination: &mut SqliteConnection,
+    row: LegacyMachineIdentityRow,
+) -> Result<bool, LegacyRescueError> {
+    let mut transaction = destination.begin_with("BEGIN IMMEDIATE").await?;
+    let existing = sqlx::query!(
+        "SELECT machine_id, enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at
+         FROM machine_identity LIMIT 2"
+    )
+    .fetch_all(&mut *transaction)
+    .await?;
+    if existing.len() > 1 {
+        transaction.rollback().await?;
+        return Err(LegacyRescueError::Conflict(
+            "destination credentials.sqlite contains multiple machine_identity rows".to_owned(),
+        ));
+    }
+    if let Some(current) = existing.into_iter().next() {
+        let matches = current.machine_id == row.machine_id
+            && current.enrollment_generation == row.enrollment_generation
+            && current.enrollment_json == row.enrollment_json
+            && current.enrollment_sealed == row.enrollment_sealed
+            && current.created_at == row.created_at
+            && current.updated_at == row.updated_at;
+        transaction.rollback().await?;
+        if matches {
+            return Ok(false);
+        }
+        return Err(LegacyRescueError::Conflict(
+            "destination credentials.sqlite already holds a different machine_identity row"
+                .to_owned(),
+        ));
     }
     sqlx::query!(
         "INSERT INTO machine_identity (
@@ -147,7 +219,7 @@ async fn insert_legacy_machine_identity(
         row.machine_id,
         row.enrollment_generation,
         row.enrollment_json,
-        row.enrollment_sealed,
+        row.enrollment_sealed.clone(),
         row.created_at,
         row.updated_at,
     )
@@ -157,69 +229,102 @@ async fn insert_legacy_machine_identity(
     Ok(true)
 }
 
-/// Rescues any legacy `central_secret_sealed` rows from `provider-operations.sqlite`
-/// into sibling `credentials.sqlite` (`session_credentials`) before the column is dropped.
-pub async fn rescue_legacy_provider_secrets_from_path(
+pub(crate) async fn read_legacy_provider_secrets(
     legacy_provider_db: &Path,
-) -> Result<usize, CredentialsStoreError> {
-    let Some(directory) = legacy_provider_db.parent() else {
-        return Ok(0);
-    };
-    let Some(options) = read_only_if_regular(legacy_provider_db)? else {
-        return Ok(0);
+) -> Result<Vec<(SessionCredentialWrite, i64)>, LegacyRescueError> {
+    let Some((options, expected_identity)) = open_legacy_read_only(legacy_provider_db)? else {
+        return Ok(Vec::new());
     };
     let mut connection = SqliteConnection::connect_with(&options).await?;
+    if let Err(error) = confirm_read_identity(legacy_provider_db, expected_identity) {
+        let _ = connection.close().await;
+        return Err(error.into());
+    }
+    let result = read_legacy_provider_secrets_snapshot(&mut connection).await;
+    let closed = connection.close().await;
+    let rows = result?;
+    closed?;
+    Ok(rows)
+}
+
+async fn read_legacy_provider_secrets_snapshot(
+    connection: &mut SqliteConnection,
+) -> Result<Vec<(SessionCredentialWrite, i64)>, LegacyRescueError> {
+    let mut snapshot = connection.begin().await?;
     let has_column: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pragma_table_info('provider_session_records')
          WHERE name = 'central_secret_sealed'",
     )
-    .fetch_one(&mut connection)
+    .fetch_one(&mut *snapshot)
     .await?;
     if has_column == 0 {
-        connection.close().await?;
-        return Ok(0);
+        snapshot.rollback().await?;
+        return Ok(Vec::new());
     }
     let rows = sqlx::query(
         "SELECT target_service_id, target_endpoint_id, target_session_id,
-                registration_attachment_json, central_session_id, central_secret_sealed, updated_at_ms
+                registration_phase, registration_attachment_json, central_session_id,
+                central_secret_sealed, updated_at_ms
          FROM provider_session_records
-         WHERE registration_phase = 'registered'
-           AND central_session_id IS NOT NULL
-           AND central_secret_sealed IS NOT NULL",
+         WHERE central_secret_sealed IS NOT NULL",
     )
-    .fetch_all(&mut connection)
+    .fetch_all(&mut *snapshot)
     .await?;
-    connection.close().await?;
-    if rows.is_empty() {
-        return Ok(0);
-    }
-    let mut store = CredentialsStore::open(&directory.join(CREDENTIALS_DATABASE)).await?;
-    let mut migrated = 0usize;
+    snapshot.rollback().await?;
+
+    let mut validated = Vec::with_capacity(rows.len());
     for row in rows {
         let service_id: String = row.try_get("target_service_id")?;
         let endpoint_id: String = row.try_get("target_endpoint_id")?;
         let target_session_id: String = row.try_get("target_session_id")?;
+        let phase: Option<String> = row.try_get("registration_phase")?;
         let attachment_json: Option<String> = row.try_get("registration_attachment_json")?;
-        let central_session_id: String = row.try_get("central_session_id")?;
+        let central_session_id: Option<String> = row.try_get("central_session_id")?;
         let secret_sealed: Vec<u8> = row.try_get("central_secret_sealed")?;
         let updated_at_ms: i64 = row.try_get("updated_at_ms")?;
 
-        let Some(attachment_json) = attachment_json else {
-            continue;
-        };
-        let Ok(attachment) = serde_json::from_str::<LegacyAttachment>(&attachment_json) else {
-            continue;
-        };
-        let Some(harness) = harness_from_endpoint_id(&endpoint_id) else {
-            continue;
-        };
-        let Ok(central_id) = CentralSessionId::try_from(central_session_id) else {
-            continue;
-        };
-        let Ok(agent_session_id) = SessionId::try_from(target_session_id) else {
-            continue;
-        };
-        let Ok(write) = SessionCredentialWrite::new(
+        if phase.as_deref() != Some("registered") {
+            return Err(LegacyRescueError::Corrupt(format!(
+                "legacy secret row for {target_session_id} has non-registered phase {phase:?}"
+            )));
+        }
+        let attachment_json = attachment_json.ok_or_else(|| {
+            LegacyRescueError::Corrupt(format!(
+                "legacy secret row for {target_session_id} is missing registration_attachment_json"
+            ))
+        })?;
+        let attachment: LegacyAttachment =
+            serde_json::from_str(&attachment_json).map_err(|_| {
+                LegacyRescueError::Corrupt(format!(
+                    "legacy secret row for {target_session_id} has corrupt registration_attachment_json"
+                ))
+            })?;
+        let harness = harness_from_endpoint_id(&endpoint_id).ok_or_else(|| {
+            LegacyRescueError::Corrupt(format!(
+                "legacy secret row for {target_session_id} has unknown endpoint {endpoint_id}"
+            ))
+        })?;
+        let central_id_raw = central_session_id.ok_or_else(|| {
+            LegacyRescueError::Corrupt(format!(
+                "legacy secret row for {target_session_id} is missing central_session_id"
+            ))
+        })?;
+        let central_id = CentralSessionId::try_from(central_id_raw).map_err(|_| {
+            LegacyRescueError::Corrupt(format!(
+                "legacy secret row for {target_session_id} has invalid central_session_id"
+            ))
+        })?;
+        let agent_session_id = SessionId::try_from(target_session_id.clone()).map_err(|_| {
+            LegacyRescueError::Corrupt(format!(
+                "legacy secret row has invalid agent_session_id {target_session_id}"
+            ))
+        })?;
+        if updated_at_ms < 0 {
+            return Err(LegacyRescueError::Corrupt(format!(
+                "legacy secret row for {target_session_id} has negative updated_at_ms"
+            )));
+        }
+        let write = SessionCredentialWrite::new(
             central_id,
             attachment.machine_id,
             attachment.organization_id,
@@ -230,19 +335,116 @@ pub async fn rescue_legacy_provider_secrets_from_path(
             endpoint_id,
             agent_session_id,
             secret_sealed,
-        ) else {
-            continue;
-        };
-        if store
-            .insert_session_credential_if_absent(&write, updated_at_ms.max(0))
-            .await
-            .is_ok_and(|inserted| inserted)
-        {
-            migrated += 1;
-        }
+        )
+        .map_err(|_| {
+            LegacyRescueError::Corrupt(format!(
+                "legacy secret row for {target_session_id} failed domain validation"
+            ))
+        })?;
+        validated.push((write, updated_at_ms));
     }
-    store.close().await?;
-    Ok(migrated)
+    Ok(validated)
+}
+
+pub(crate) async fn insert_or_verify_legacy_provider_secrets(
+    destination: &mut SqliteConnection,
+    rows: &[(SessionCredentialWrite, i64)],
+) -> Result<usize, LegacyRescueError> {
+    let mut transaction = destination.begin_with("BEGIN IMMEDIATE").await?;
+    let mut inserted_count = 0usize;
+    for (write, now_ms) in rows {
+        let central_id = write.central_session_id().as_str();
+        let agent_session_id = write.agent_session_id().as_str();
+        let collision: Option<i64> = sqlx::query_scalar!(
+            "SELECT 1 AS found FROM session_credentials
+             WHERE agent_session_id = ? AND central_session_id != ?
+             LIMIT 1",
+            agent_session_id,
+            central_id,
+        )
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if collision.is_some() {
+            transaction.rollback().await?;
+            return Err(LegacyRescueError::Conflict(format!(
+                "destination session_credentials already maps agent_session_id {agent_session_id} to another central_session_id"
+            )));
+        }
+        let existing = sqlx::query!(
+            "SELECT central_session_id, machine_id, organization_id, enrollment_id,
+                    workspace_id, agent_program, endpoint_service_id, endpoint_id,
+                    agent_session_id, secret_sealed, attachment_generation, secret_generation,
+                    created_at, updated_at
+             FROM session_credentials
+             WHERE central_session_id = ?",
+            central_id,
+        )
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if let Some(current) = existing {
+            let stored = StoredSessionCredential::from_columns(
+                current.central_session_id,
+                current.machine_id,
+                current.organization_id,
+                current.enrollment_id,
+                current.workspace_id,
+                current.agent_program,
+                current.endpoint_service_id,
+                current.endpoint_id,
+                current.agent_session_id,
+                current.secret_sealed,
+                current.attachment_generation,
+                current.secret_generation,
+                current.created_at,
+                current.updated_at,
+            )
+            .map_err(|_| {
+                LegacyRescueError::Conflict(format!("destination row for {central_id} is corrupt"))
+            })?;
+            if !write.matches_stored_record(&stored) {
+                transaction.rollback().await?;
+                return Err(LegacyRescueError::Conflict(format!(
+                    "destination credentials.sqlite holds a different credential for {central_id}"
+                )));
+            }
+            continue;
+        }
+        let machine_id = write.machine_id().as_str();
+        let org_id = write.organization_id();
+        let enrollment_id = write.enrollment_id();
+        let workspace_id = write.workspace_id().as_str();
+        let program = write.agent_program().as_str();
+        let service_id = write.endpoint_service_id();
+        let endpoint_id = write.endpoint_id();
+        let secret = write.sealed_secret();
+        let attachment_generation = write.attachment_generation();
+        sqlx::query!(
+            "INSERT INTO session_credentials (
+                central_session_id, machine_id, organization_id, enrollment_id,
+                workspace_id, agent_program, endpoint_service_id, endpoint_id,
+                agent_session_id, secret_sealed, attachment_generation, secret_generation,
+                created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            central_id,
+            machine_id,
+            org_id,
+            enrollment_id,
+            workspace_id,
+            program,
+            service_id,
+            endpoint_id,
+            agent_session_id,
+            secret,
+            attachment_generation,
+            now_ms,
+            now_ms,
+        )
+        .execute(&mut *transaction)
+        .await?;
+        inserted_count += 1;
+    }
+    transaction.commit().await?;
+    Ok(inserted_count)
 }
 
 fn harness_from_endpoint_id(endpoint_id: &str) -> Option<StoredCredentialHarness> {
@@ -255,18 +457,23 @@ fn harness_from_endpoint_id(endpoint_id: &str) -> Option<StoredCredentialHarness
     }
 }
 
-fn read_only_if_regular(
+fn open_legacy_read_only(
     database: &Path,
-) -> Result<Option<SqliteConnectOptions>, CredentialsStoreError> {
-    match fs::symlink_metadata(database) {
-        Ok(metadata) if metadata.is_file() => Ok(Some(
-            SqliteConnectOptions::new()
-                .filename(database)
-                .create_if_missing(false)
-                .read_only(true),
-        )),
-        Ok(_) => Err(CredentialsStoreError::InvalidDatabasePath),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(CredentialsStoreError::Filesystem(error)),
-    }
+) -> Result<
+    Option<(
+        SqliteConnectOptions,
+        crate::private_file_guard::FileIdentity,
+    )>,
+    LegacyRescueError,
+> {
+    let Some(identity) = verify_existing_database_for_read(database)? else {
+        return Ok(None);
+    };
+    Ok(Some((
+        SqliteConnectOptions::new()
+            .filename(database)
+            .create_if_missing(false)
+            .read_only(true),
+        identity,
+    )))
 }

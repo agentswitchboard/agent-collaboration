@@ -197,10 +197,21 @@ impl ProviderOperationStore {
         )?;
         let mut connection = SqliteConnection::connect_with(&options).await?;
         prepare_existing_database(&mut connection, path).await?;
+        let had_legacy_secret_column = sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM pragma_table_info('provider_session_records')
+             WHERE name = 'central_secret_sealed'
+             LIMIT 1",
+        )
+        .fetch_optional(&mut connection)
+        .await?
+        .is_some();
         switchboard_credentials_store::rescue_legacy_provider_secrets_from_path(path).await?;
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
         MIGRATOR.run_direct(None, &mut *transaction, false).await?;
         transaction.commit().await?;
+        if had_legacy_secret_column {
+            scrub_dropped_credential_pages(&mut connection).await?;
+        }
         validate_schema(&mut connection).await?;
         Ok(Self {
             connection,
@@ -797,6 +808,19 @@ pub(crate) fn encode_enum<T: Serialize>(value: T) -> Result<String, ProviderOper
         .as_str()
         .map(ToOwned::to_owned)
         .ok_or(ProviderOperationStoreError::InvalidRecord)
+}
+
+async fn scrub_dropped_credential_pages(
+    connection: &mut SqliteConnection,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("VACUUM").execute(&mut *connection).await?;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
 }
 
 fn decode_enum<T: DeserializeOwned>(value: String) -> Result<T, ProviderOperationStoreError> {

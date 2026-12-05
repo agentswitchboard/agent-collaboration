@@ -166,6 +166,14 @@ impl ProviderSessionRegistration {
             };
 
             // Key custody may yield while the session ends, rotates, or the link is replaced.
+            // Re-check the credential before the final binding+link check so no await follows
+            // verifying that the registration and registered link are still active.
+            let Some(current_credential) = self.read_wake_credential(&registered).await? else {
+                return Ok(None);
+            };
+            if current_credential != credential {
+                return Ok(None);
+            }
             let Some((current, current_link)) = self.read_wake_binding(address).await? else {
                 return Ok(None);
             };
@@ -174,12 +182,6 @@ impl ProviderSessionRegistration {
             }
             if current_link != link {
                 return Err(WakeToolRefusal::NoCentralLink);
-            }
-            let Some(current_credential) = self.read_wake_credential(&current).await? else {
-                return Ok(None);
-            };
-            if current_credential != credential {
-                return Ok(None);
             }
 
             Ok(Some(LocalSessionCentralProof {

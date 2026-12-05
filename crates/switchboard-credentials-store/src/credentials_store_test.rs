@@ -1,3 +1,4 @@
+use router_clock::ManualClock;
 use std::os::unix::fs::PermissionsExt;
 
 use crate::{
@@ -325,4 +326,106 @@ async fn machine_identity_and_enrollment_row_round_trip_in_credentials_sqlite() 
         status,
         crate::MachineEnrollmentMetadataRow::Found { machine_id, .. } if machine_id == id_first
     ));
+}
+
+#[test]
+fn stored_enrollment_row_debug_redacts_sealed_secret() {
+    let secret = b"TOP-SECRET-ENROLLMENT-CIPHERTEXT".to_vec();
+    let row = StoredEnrollmentRow::Active {
+        generation: 3,
+        organization_id: uuid7_string(),
+        deployment: "https://switchboard.example".to_owned(),
+        enrollment_id: uuid7_string(),
+        sealed: secret,
+    };
+    let rendered = format!("{row:?}");
+    assert!(
+        !rendered.contains("TOP-SECRET-ENROLLMENT-CIPHERTEXT"),
+        "StoredEnrollmentRow Debug must redact sealed bytes"
+    );
+    assert!(
+        rendered.contains("<redacted 32 bytes>"),
+        "StoredEnrollmentRow Debug should show redacted byte count: {rendered}"
+    );
+}
+
+#[tokio::test]
+async fn open_with_injected_clock_and_crash_recovery_credential_rotation() {
+    let dir = private_dir();
+    let clock =
+        ManualClock::new(chrono::DateTime::from_timestamp_millis(NOW_MS).expect("valid timestamp"));
+    let mut store = CredentialsStore::open_in_directory_with_clock(dir.path(), &clock)
+        .await
+        .expect("open credentials store with ManualClock");
+
+    let central = central_session_id();
+    let machine = machine_id();
+    let org = uuid7_string();
+    let enrollment = uuid7_string();
+    let workspace = workspace_id();
+    let service = uuid7_string();
+
+    let v1 = SessionCredentialWrite::new(
+        central.clone(),
+        machine.clone(),
+        org.clone(),
+        enrollment.clone(),
+        workspace.clone(),
+        StoredCredentialHarness::Claude,
+        service.clone(),
+        "claude-local".to_owned(),
+        agent_session_id("claude-recovery-1"),
+        b"sealed-secret-v1".to_vec(),
+    )
+    .expect("v1 write");
+
+    // First recovery write inserts with secret_generation = 1.
+    let saved_v1 = store
+        .replace_unconfirmed_recovery_credential(&v1, NOW_MS)
+        .await
+        .expect("initial recovery insert");
+    assert_eq!(saved_v1.secret_generation, 1);
+    assert_eq!(saved_v1.sealed_secret(), b"sealed-secret-v1");
+
+    // Crash-window retry for exact same attachment replaces secret and bumps secret_generation.
+    let v2 = SessionCredentialWrite::new(
+        central.clone(),
+        machine.clone(),
+        org.clone(),
+        enrollment.clone(),
+        workspace.clone(),
+        StoredCredentialHarness::Claude,
+        service.clone(),
+        "claude-local".to_owned(),
+        agent_session_id("claude-recovery-1"),
+        b"sealed-secret-v2".to_vec(),
+    )
+    .expect("v2 write");
+    let saved_v2 = store
+        .replace_unconfirmed_recovery_credential(&v2, NOW_MS + 100)
+        .await
+        .expect("crash-recovery rotation");
+    assert_eq!(saved_v2.secret_generation, 2);
+    assert_eq!(saved_v2.sealed_secret(), b"sealed-secret-v2");
+
+    // Different attachment identity for the same central_session_id must be rejected.
+    let mismatched = SessionCredentialWrite::new(
+        central,
+        machine,
+        org,
+        enrollment,
+        workspace,
+        StoredCredentialHarness::Claude,
+        service,
+        "claude-local".to_owned(),
+        agent_session_id("claude-other-session"),
+        b"sealed-secret-v3".to_vec(),
+    )
+    .expect("mismatched write");
+    let err = store
+        .replace_unconfirmed_recovery_credential(&mismatched, NOW_MS + 200)
+        .await
+        .expect_err("mismatched attachment must collide");
+    assert!(matches!(err, SessionCredentialStoreError::Collision));
+    store.close().await.expect("close");
 }

@@ -14,6 +14,7 @@ test-support = []
 
 [dependencies]
 chrono.workspace = true
+router-clock.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlite-storage-maintenance = { path = "../sqlite-storage-maintenance", version = "0.1.118" }
@@ -23,8 +24,12 @@ tokio.workspace = true
 uuid.workspace = true
 workspace-ids.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [dev-dependencies]
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+router-clock = { workspace = true, features = ["test-support"] }
 tempfile = "3.27.0"
 
 [[test]]

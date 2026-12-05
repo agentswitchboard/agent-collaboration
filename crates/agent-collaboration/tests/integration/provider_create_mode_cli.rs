@@ -30,7 +30,7 @@ async fn start_host(root: &Path, fixture: &str, arguments: Vec<String>) -> Colla
             native_schema: None,
             peer_registry_directory: None,
             remote_control_server_name: None,
-            owner_human_id: None,
+            owner_human_id: Some("cli-owner".to_owned().try_into().expect("owner human id")),
         },
         vec![ExternalProviderStartup::Launch(
             ExternalProviderLaunchBinding::cursor(

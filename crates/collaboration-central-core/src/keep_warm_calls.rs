@@ -53,6 +53,12 @@ where
                 Ok(policy) => policy,
                 Err(refusal) => return Ok(cadence_refusal(refusal)),
             };
+            if harness == HarnessKind::Antigravity && matches!(policy, KeepWarmPolicy::Enabled(_)) {
+                return Ok(refused(
+                    KeepWarmRefusalCode::InvalidCadence,
+                    "prompt-cache keep-warm cannot be enabled for antigravity",
+                ));
+            }
             let domain = domain_scope(scope);
             if let Some(refusal) = verify_scope_membership(tx, &domain).await? {
                 return Ok(refusal);
