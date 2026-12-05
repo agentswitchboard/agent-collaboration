@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   classifyLockfileChange,
   classifyWorkspaceManifestChange,
+  memberInheritsWorkspaceVersion,
 } from "./workspace-version-change.ts";
 
 const registry = 'source = "registry+https://github.com/rust-lang/crates.io-index"';
@@ -40,6 +41,7 @@ const members = new Set(["codex-router-cli"]);
 test("root manifest: only a changed workspace package version is version-only", (): void => {
   assert.deepEqual(classifyWorkspaceManifestChange(manifest("0.1.181"), manifest("0.1.182")), {
     kind: "version_only",
+    baseVersion: "0.1.181",
     headVersion: "0.1.182",
   });
   assert.deepEqual(classifyWorkspaceManifestChange(manifest("0.1.181"), manifest("0.1.181")), {
@@ -56,12 +58,22 @@ test("root manifest: only a changed workspace package version is version-only", 
   assert.deepEqual(classifyWorkspaceManifestChange(manifest("0.1.181"), "not = = toml"), {
     kind: "other",
   });
+  assert.equal(
+    memberInheritsWorkspaceVersion('[package]\nname = "a"\nversion.workspace = true\n'),
+    true,
+  );
+  assert.equal(memberInheritsWorkspaceVersion('[package]\nname = "a"\nversion = "0.2.0"\n'), false);
+  assert.equal(
+    memberInheritsWorkspaceVersion('[package]\nname = "a"\nversion.workspace = false\n'),
+    false,
+  );
 });
 
 test("lockfile: only local workspace member versions may differ", (): void => {
   assert.deepEqual(classifyLockfileChange(lock(), lock({ cliVersion: "0.1.182" }), members), {
     kind: "local_versions_only",
     changedMemberVersions: new Map([["codex-router-cli", "0.1.182"]]),
+    changedMemberBaseVersions: new Map([["codex-router-cli", "0.1.181"]]),
   });
   assert.deepEqual(classifyLockfileChange(lock(), lock(), members), { kind: "unchanged" });
 });

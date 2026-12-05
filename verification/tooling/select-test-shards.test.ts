@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   countMatchingTestsByPackage,
   type NextestList,
+  parseRequestedPackages,
   selectTestShards,
 } from "./select-test-shards.ts";
 
@@ -132,4 +133,41 @@ test("an unexpected empty suite, a stale compile-only entry or an empty cutover 
     }).kind,
     "refused",
   );
+  assert.equal(
+    selectTestShards({
+      mode: "scoped",
+      maxShards: 2,
+      matchingTestsByPackage: new Map(),
+      requestedPackages: ["unlisted-empty-binary-crate"],
+      cutoverTestCount: undefined,
+      compileOnly,
+    }).kind,
+    "refused",
+  );
+  assert.equal(
+    selectTestShards({
+      mode: "scoped",
+      maxShards: 2,
+      matchingTestsByPackage: new Map([["codex-router-cli", 4]]),
+      requestedPackages: ["codex-router-cli", "unlisted-empty-binary-crate"],
+      cutoverTestCount: undefined,
+      compileOnly,
+    }).kind,
+    "refused",
+  );
+  assert.deepEqual(
+    selectTestShards({
+      mode: "scoped",
+      maxShards: 2,
+      matchingTestsByPackage: new Map(),
+      requestedPackages: ["codex-router-ux-prototype"],
+      cutoverTestCount: undefined,
+      compileOnly,
+    }),
+    { kind: "no_runnable_tests" },
+  );
+});
+
+test("parseRequestedPackages extracts -p crate names", () => {
+  assert.deepEqual(parseRequestedPackages(["-p", "alpha", "-p", "beta", "-p"]), ["alpha", "beta"]);
 });

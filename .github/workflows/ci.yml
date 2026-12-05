@@ -987,6 +987,7 @@ jobs:
             case "$HAS_RUNNABLE_TESTS" in
               true) require_test_shards=true ;;
               false)
+                [[ "$MODE" != "full" ]] || fail "A full plan must have runnable workspace tests"
                 [[ "$TEST_SHARDS_RESULT" == "skipped" ]] || fail "test-shards ran with no runnable tests: '$TEST_SHARDS_RESULT'"
                 ;;
               *) fail "Build workspace tests returned has_runnable_tests='$HAS_RUNNABLE_TESTS'" ;;

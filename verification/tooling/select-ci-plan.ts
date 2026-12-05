@@ -186,6 +186,7 @@ function explainManifestChanges(
   graph: WorkspaceGraph,
   workspaceManifest: WorkspaceManifestChange,
   lockfile: LockfileChange,
+  index: VerificationInputIndex,
 ): { readonly releaseTargets: boolean } | { readonly fullReason: string } {
   let releaseTargets = false;
   if (changedPaths.includes("Cargo.toml")) {
@@ -196,10 +197,14 @@ function explainManifestChanges(
     if (lockfile.kind === "other") return { fullReason: "Cargo.lock changed beyond versions" };
     if (lockfile.kind === "local_versions_only") {
       for (const [name, headVersion] of lockfile.changedMemberVersions) {
+        const member = graph.memberDirs.find((entry) => entry.name === name);
+        const lockBaseVersion = lockfile.changedMemberBaseVersions?.get(name);
         const bumpedWithWorkspace =
           workspaceManifest.kind === "version_only" &&
-          headVersion === workspaceManifest.headVersion;
-        const member = graph.memberDirs.find((entry) => entry.name === name);
+          headVersion === workspaceManifest.headVersion &&
+          (lockBaseVersion === undefined || lockBaseVersion === workspaceManifest.baseVersion) &&
+          member !== undefined &&
+          index.inheritsWorkspaceVersion(member.dir);
         const ownManifestEdited =
           member !== undefined && changedPaths.includes(`${member.dir}/Cargo.toml`);
         if (!bumpedWithWorkspace && !ownManifestEdited) {
@@ -326,6 +331,7 @@ export function deriveCiPlanFromInputs(input: {
     graph,
     input.workspaceManifest,
     input.lockfile,
+    input.verificationInputs,
   );
   if ("fullReason" in manifests) return buildStaticPlan("full");
   const productionEdge = (kind: "dev" | "build" | null | undefined): boolean => kind !== "dev";
@@ -539,9 +545,11 @@ export function main(arguments_: readonly string[] = process.argv.slice(2)): num
     ).trimEnd();
 
     let changedPaths: string[] = [];
+    let baseRevision: string | undefined;
     if (environment.CI_EVENT_NAME === "pull_request") {
       const base = z.string().min(1).parse(environment.CI_DIFF_BASE);
       const head = z.string().min(1).parse(environment.CI_DIFF_HEAD);
+      baseRevision = base;
       changedPaths = runTool(
         "git",
         ["diff", "--name-only", "--no-renames", "-z", `${base}...${head}`, "--"],
@@ -550,7 +558,12 @@ export function main(arguments_: readonly string[] = process.argv.slice(2)): num
         .split("\0")
         .filter(Boolean);
     }
-    const verificationInputs = buildVerificationInputIndex(loadRepositorySnapshot(repositoryRoot));
+    const verificationInputs = buildVerificationInputIndex(
+      loadRepositorySnapshot(
+        repositoryRoot,
+        baseRevision === undefined ? undefined : { baseRevision, changedPaths },
+      ),
+    );
 
     if (subcommand === "--precheck") {
       const precheck = evaluatePrecheck(

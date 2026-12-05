@@ -68,16 +68,39 @@ export type TestShardSelection =
     }
   | { readonly kind: "refused"; readonly reason: string };
 
+export function parseRequestedPackages(packageArguments: readonly string[]): readonly string[] {
+  const packages: string[] = [];
+  for (let index = 0; index < packageArguments.length; index += 1) {
+    if (packageArguments[index] === "-p" && index + 1 < packageArguments.length) {
+      const name = packageArguments[index + 1];
+      if (name !== undefined && name.length > 0) packages.push(name);
+    }
+  }
+  return packages;
+}
+
 export function selectTestShards(input: {
   readonly mode: "scoped" | "full";
   readonly maxShards: number;
   readonly matchingTestsByPackage: ReadonlyMap<string, number>;
+  /** Explicit scoped `-p <pkg>` targets, checked even when nextest lists zero suites for them. */
+  readonly requestedPackages?: readonly string[];
   /** Matching ignored cutover tests, when the keychain feature selects them. */
   readonly cutoverTestCount: number | undefined;
   readonly compileOnly: ReadonlySet<string>;
 }): TestShardSelection {
   if (!Number.isInteger(input.maxShards) || input.maxShards < 1) {
     return { kind: "refused", reason: `invalid shard limit ${input.maxShards}` };
+  }
+  if (input.requestedPackages !== undefined) {
+    for (const name of input.requestedPackages) {
+      if (!input.matchingTestsByPackage.has(name) && !input.compileOnly.has(name)) {
+        return {
+          kind: "refused",
+          reason: `${name} has no runnable test binaries and is not compile-only`,
+        };
+      }
+    }
   }
   for (const [name, count] of input.matchingTestsByPackage) {
     if (count === 0 && !input.compileOnly.has(name)) {
@@ -149,8 +172,14 @@ export function main(): number {
       })
       .parse(process.env);
     const needsKeychain = environment.NEEDS_KEYCHAIN_FEATURE === "true";
+    const rawPackageArguments = environment.TEST_PACKAGES_ARGS.split(/\s+/).filter(Boolean);
+    const requestedPackages =
+      environment.CI_MODE === "scoped" ? parseRequestedPackages(rawPackageArguments) : undefined;
+    if (requestedPackages !== undefined && requestedPackages.length === 0) {
+      throw new Error("scoped test shard selection requires at least one -p package");
+    }
     const packageArguments = [
-      ...environment.TEST_PACKAGES_ARGS.split(/\s+/).filter(Boolean),
+      ...rawPackageArguments,
       ...(needsKeychain ? ["--features", "codex-router-cli/keychain-test-support"] : []),
     ];
     const workspaceList = runNextestList(packageArguments, [
@@ -172,6 +201,7 @@ export function main(): number {
       mode: environment.CI_MODE,
       maxShards: environment.MAX_TEST_SHARDS,
       matchingTestsByPackage,
+      ...(requestedPackages === undefined ? {} : { requestedPackages }),
       cutoverTestCount,
       compileOnly: compileOnlyPackages,
     });

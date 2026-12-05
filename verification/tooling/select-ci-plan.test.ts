@@ -59,6 +59,7 @@ const packages: readonly FixturePackage[] = [
   },
   { name: "node-test-fixture", dir: "crates/node-test-fixture" },
   { name: "workspace-architecture-check", dir: "crates/workspace-architecture-check" },
+  { name: "sqlx-durable-object-core", dir: "crates/sqlx-durable-object-core" },
 ];
 
 const metadata: WorkspaceMetadata = {
@@ -82,9 +83,18 @@ const metadata: WorkspaceMetadata = {
   ],
 };
 
+const explicitVersionPackages = new Set(["sqlx-durable-object-core"]);
+
 // Repository contents the verification index scans: who launches which fixture.
 const repositoryFiles: Readonly<Record<string, string>> = {
-  ...Object.fromEntries(packages.map((pkg) => [`${pkg.dir}/Cargo.toml`, "[package]\n"])),
+  ...Object.fromEntries(
+    packages.map((pkg) => [
+      `${pkg.dir}/Cargo.toml`,
+      explicitVersionPackages.has(pkg.name)
+        ? '[package]\nversion = "0.2.0"\n'
+        : "[package]\nversion.workspace = true\n",
+    ]),
+  ),
   ".github/workflows/ci.yml": [
     "run: node verification/tooling/check-tui-input-ownership.ts",
     "run: node verification/tooling/prepare-sqlx.ts --check",
@@ -198,10 +208,31 @@ test("a fixture edit or deletion runs the Rust crates that launch it, by path or
   assert.deepEqual(deletedPlan.cyclePackages, ["codex-router-quota-reset-test-harness"]);
 });
 
-test("a module imported by a fixture reaches that fixture's Rust consumers", (): void => {
+test("a module imported by a fixture reaches that fixture's Rust consumers, even if deleted", (): void => {
   const importedPlan = plan(["verification/exact-json.ts"]);
   assert.equal(importedPlan.mode, "scoped");
   assert.deepEqual(importedPlan.testPackages, ["acp-client-runtime", "acp-provider-adapters"]);
+
+  const withoutImported = buildVerificationInputIndex({
+    trackedPaths: Object.keys(repositoryFiles).filter(
+      (path) => path !== "verification/exact-json.ts",
+    ),
+    readText: (path) => repositoryFiles[path],
+  });
+  const deletedImportedPlan = deriveCiPlanFromInputs({
+    eventName: "pull_request",
+    changedPaths: ["verification/exact-json.ts"],
+    metadata,
+    repositoryRoot,
+    workspaceManifest: { kind: "unchanged" },
+    lockfile: { kind: "unchanged" },
+    verificationInputs: withoutImported,
+  });
+  assert.equal(deletedImportedPlan.mode, "scoped");
+  assert.deepEqual(deletedImportedPlan.testPackages, [
+    "acp-client-runtime",
+    "acp-provider-adapters",
+  ]);
 });
 
 test("a fixture that no Rust code can be shown to launch fails closed to a full run", (): void => {
@@ -211,7 +242,7 @@ test("a fixture that no Rust code can be shown to launch fails closed to a full 
   assert.equal(orphanPlan.runWorker, true);
 });
 
-test("CI guard scripts and the modules they import run the Rust jobs that execute them", (): void => {
+test("CI guard scripts and the modules they import run the Rust jobs that execute them, even when deleted", (): void => {
   for (const guard of [
     "verification/tooling/check-tui-input-ownership.ts",
     "verification/tooling/rust-source-mask.ts",
@@ -223,6 +254,25 @@ test("CI guard scripts and the modules they import run the Rust jobs that execut
     assert.equal(guardPlan.runRust, true, guard);
     assert.equal(guardPlan.runTests, false, guard);
     assert.equal(guardPlan.runWorker, false, guard);
+
+    const withoutGuard = buildVerificationInputIndex({
+      trackedPaths: Object.keys(repositoryFiles).filter((path) => path !== guard),
+      readText: (path) => repositoryFiles[path],
+    });
+    assert.equal(evaluatePrecheck("pull_request", [guard], withoutGuard).needsCargo, true, guard);
+    assert.equal(
+      deriveCiPlanFromInputs({
+        eventName: "pull_request",
+        changedPaths: [guard],
+        metadata,
+        repositoryRoot,
+        workspaceManifest: { kind: "unchanged" },
+        lockfile: { kind: "unchanged" },
+        verificationInputs: withoutGuard,
+      }).runRust,
+      true,
+      guard,
+    );
   }
 });
 
@@ -306,12 +356,22 @@ test("native Central host production inputs run both hosts' proofs; its test-onl
 });
 
 test("a workspace version bump checks the release targets alongside any other obligation", (): void => {
-  const bump = { workspaceManifest: { kind: "version_only", headVersion: "0.1.182" } } as const;
+  const bump = {
+    workspaceManifest: {
+      kind: "version_only",
+      baseVersion: "0.1.181",
+      headVersion: "0.1.182",
+    },
+  } as const;
   const lockBump: LockfileChange = {
     kind: "local_versions_only",
     changedMemberVersions: new Map([
       ["codex-router-cli", "0.1.182"],
       ["agent-collaboration", "0.1.182"],
+    ]),
+    changedMemberBaseVersions: new Map([
+      ["codex-router-cli", "0.1.181"],
+      ["agent-collaboration", "0.1.181"],
     ]),
   };
 
@@ -361,10 +421,28 @@ test("lockfile changes must each be explained by a manifest change, or the run i
   // A version that differs from the bumped workspace version is unexplained.
   assert.equal(
     plan(["Cargo.toml", "Cargo.lock"], {
-      workspaceManifest: { kind: "version_only", headVersion: "0.1.182" },
+      workspaceManifest: { kind: "version_only", baseVersion: "0.1.181", headVersion: "0.1.182" },
       lockfile: {
         kind: "local_versions_only",
         changedMemberVersions: new Map([["codex-router-cli", "0.1.999"]]),
+      },
+    }).mode,
+    "full",
+  );
+  // A workspace version bump never masks an explicit-version member lock change.
+  assert.equal(
+    plan(["Cargo.toml", "Cargo.lock"], {
+      workspaceManifest: { kind: "version_only", baseVersion: "0.1.181", headVersion: "0.1.182" },
+      lockfile: {
+        kind: "local_versions_only",
+        changedMemberVersions: new Map([
+          ["codex-router-cli", "0.1.182"],
+          ["sqlx-durable-object-core", "0.1.182"],
+        ]),
+        changedMemberBaseVersions: new Map([
+          ["codex-router-cli", "0.1.181"],
+          ["sqlx-durable-object-core", "0.2.0"],
+        ]),
       },
     }).mode,
     "full",

@@ -3,7 +3,7 @@ import { parse as parseToml } from "smol-toml";
 /** How the root Cargo.toml changed between the base and head revisions. */
 export type WorkspaceManifestChange =
   | { readonly kind: "unchanged" }
-  | { readonly kind: "version_only"; readonly headVersion: string }
+  | { readonly kind: "version_only"; readonly baseVersion: string; readonly headVersion: string }
   | { readonly kind: "other" };
 
 /** How Cargo.lock changed between the base and head revisions. */
@@ -13,6 +13,8 @@ export type LockfileChange =
       readonly kind: "local_versions_only";
       /** Workspace member name -> its head version, for members whose version changed. */
       readonly changedMemberVersions: ReadonlyMap<string, string>;
+      /** Workspace member name -> its base version before the change, when present. */
+      readonly changedMemberBaseVersions?: ReadonlyMap<string, string>;
     }
   | { readonly kind: "other" };
 
@@ -53,6 +55,13 @@ function workspacePackageVersion(manifest: TomlTable): string | undefined {
   return typeof version === "string" ? version : undefined;
 }
 
+export function memberInheritsWorkspaceVersion(manifestText: string): boolean {
+  const manifest = parseTable(manifestText);
+  if (manifest === undefined || !isTable(manifest.package)) return false;
+  const version = manifest.package.version;
+  return isTable(version) && version.workspace === true;
+}
+
 /**
  * A manifest change is version-only when the documents are equal after
  * removing `[workspace.package].version`, and that version actually changed.
@@ -77,7 +86,7 @@ export function classifyWorkspaceManifestChange(
     return copy;
   };
   return deepEqual(withoutVersion(base), withoutVersion(head))
-    ? { kind: "version_only", headVersion }
+    ? { kind: "version_only", baseVersion, headVersion }
     : { kind: "other" };
 }
 
@@ -121,10 +130,13 @@ export function classifyLockfileChange(
 
   const baseVersions = localVersions(base);
   const changedMemberVersions = new Map<string, string>();
+  const changedMemberBaseVersions = new Map<string, string>();
   for (const [name, headVersion] of localVersions(head)) {
-    if (baseVersions.get(name) === headVersion) continue;
+    const baseVersion = baseVersions.get(name);
+    if (baseVersion === headVersion) continue;
     if (typeof headVersion !== "string") return { kind: "other" };
     changedMemberVersions.set(name, headVersion);
+    if (typeof baseVersion === "string") changedMemberBaseVersions.set(name, baseVersion);
   }
-  return { kind: "local_versions_only", changedMemberVersions };
+  return { kind: "local_versions_only", changedMemberVersions, changedMemberBaseVersions };
 }

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
+import { memberInheritsWorkspaceVersion } from "./workspace-version-change.ts";
 
 /**
  * Who outside the verification package depends on a file inside it.
@@ -26,6 +27,8 @@ export interface VerificationInputIndex {
    * metadata is available.
    */
   owningPackageDirectory(path: string): string | undefined;
+  /** Whether `<packageDir>/Cargo.toml` sets `[package].version.workspace = true`. */
+  inheritsWorkspaceVersion(packageDirectory: string): boolean;
 }
 
 /** Tracked file contents at the revision under test. */
@@ -64,9 +67,12 @@ function resolveImport(
   tracked: ReadonlySet<string>,
 ): string | undefined {
   const base = posix.normalize(posix.join(posix.dirname(importer), specifier));
-  return [base, `${base}.ts`, `${base}.mts`, `${base}/index.ts`].find((candidate) =>
+  const matched = [base, `${base}.ts`, `${base}.mts`, `${base}/index.ts`].find((candidate) =>
     tracked.has(candidate),
   );
+  if (matched !== undefined) return matched;
+  // An unchanged importer may still reference a verification file deleted in this PR.
+  return importableExtensions.test(base) && base.startsWith(verificationRoot) ? base : undefined;
 }
 
 function forwardClosure(
@@ -82,6 +88,23 @@ function forwardClosure(
     for (const next of imports.get(current) ?? []) queue.push(next);
   }
   return closure;
+}
+
+function collectPackageVersionMetadata(snapshot: RepositorySnapshot): {
+  readonly packageDirectories: readonly string[];
+  readonly workspaceVersionDirectories: ReadonlySet<string>;
+} {
+  const packageDirectories = snapshot.trackedPaths
+    .filter((path) => path.endsWith("/Cargo.toml"))
+    .map((path) => posix.dirname(path))
+    .sort((left, right) => right.length - left.length);
+  const workspaceVersionDirectories = new Set(
+    packageDirectories.filter((directory) => {
+      const manifestText = snapshot.readText(`${directory}/Cargo.toml`);
+      return manifestText !== undefined && memberInheritsWorkspaceVersion(manifestText);
+    }),
+  );
+  return { packageDirectories, workspaceVersionDirectories };
 }
 
 export function buildVerificationInputIndex(snapshot: RepositorySnapshot): VerificationInputIndex {
@@ -168,17 +191,15 @@ export function buildVerificationInputIndex(snapshot: RepositorySnapshot): Verif
   const ciText = snapshot.readText(ciWorkflowPath) ?? "";
   const guardRoots = [...ciText.matchAll(verificationMention)]
     .map((match) => trimMention(match[0]))
-    .filter((mention) => tracked.has(mention) && importableExtensions.test(mention));
+    .filter((mention) => importableExtensions.test(mention));
   const guardInputs = forwardClosure(guardRoots, imports);
   const workerTargetInputs = forwardClosure(
     snapshot.trackedPaths.filter((path) => path.startsWith(workerTargetDirectory)),
     imports,
   );
 
-  const packageDirectories = snapshot.trackedPaths
-    .filter((path) => path.endsWith("/Cargo.toml"))
-    .map((path) => posix.dirname(path))
-    .sort((left, right) => right.length - left.length);
+  const { packageDirectories, workspaceVersionDirectories } =
+    collectPackageVersionMetadata(snapshot);
 
   return {
     consumersOf,
@@ -187,10 +208,28 @@ export function buildVerificationInputIndex(snapshot: RepositorySnapshot): Verif
       path.startsWith(workerTargetDirectory) || workerTargetInputs.has(path),
     owningPackageDirectory: (path) =>
       packageDirectories.find((directory) => path.startsWith(`${directory}/`)),
+    inheritsWorkspaceVersion: (packageDirectory) =>
+      workspaceVersionDirectories.has(packageDirectory),
   };
 }
 
-export function loadRepositorySnapshot(repositoryRoot: string): RepositorySnapshot {
+function readBaseGitBlob(
+  repositoryRoot: string,
+  revision: string,
+  filePath: string,
+): string | undefined {
+  const result = spawnSync("git", ["show", `${revision}:${filePath}`], {
+    cwd: repositoryRoot,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return result.status === 0 ? result.stdout : undefined;
+}
+
+export function loadRepositorySnapshot(
+  repositoryRoot: string,
+  deletedFallback?: { readonly baseRevision: string; readonly changedPaths: readonly string[] },
+): RepositorySnapshot {
   const listing = spawnSync("git", ["ls-files", "-z"], {
     cwd: repositoryRoot,
     encoding: "utf8",
@@ -198,14 +237,27 @@ export function loadRepositorySnapshot(repositoryRoot: string): RepositorySnapsh
   });
   if (listing.error !== undefined) throw listing.error;
   if (listing.status !== 0) throw new Error(`git ls-files failed: ${listing.stderr.trim()}`);
+  const headPaths = listing.stdout.split("\0").filter(Boolean);
+  const headPathSet = new Set(headPaths);
+  const deletedBaseTexts = new Map<string, string>();
+  const extraPaths: string[] = [];
+  if (deletedFallback !== undefined) {
+    for (const path of deletedFallback.changedPaths) {
+      if (headPathSet.has(path)) continue;
+      const baseText = readBaseGitBlob(repositoryRoot, deletedFallback.baseRevision, path);
+      if (baseText !== undefined) {
+        extraPaths.push(path);
+        deletedBaseTexts.set(path, baseText);
+      }
+    }
+  }
   return {
-    trackedPaths: listing.stdout.split("\0").filter(Boolean),
+    trackedPaths: extraPaths.length > 0 ? [...headPaths, ...extraPaths] : headPaths,
     readText(path) {
       try {
         return readFileSync(posix.join(repositoryRoot, path), "utf8");
       } catch {
-        // A tracked path deleted from the working tree has no text to scan.
-        return undefined;
+        return deletedBaseTexts.get(path);
       }
     },
   };
