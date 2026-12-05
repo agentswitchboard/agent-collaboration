@@ -82,6 +82,7 @@ test("root manifest: only a changed workspace package version is version-only", 
     ["window = 09:00:00", "window = 10:00:00"],
     ["window = 09:00:00.123456", "window = 09:00:00.123457"],
     ['__proto__ = "alpha"', '__proto__ = "beta"'],
+    ["weight = 1", "weight = 1.0"],
   ]) {
     assert.deepEqual(
       classifyWorkspaceManifestChange(
@@ -101,6 +102,22 @@ test("root manifest: only a changed workspace package version is version-only", 
     ),
     { kind: "other" },
   );
+  assert.deepEqual(
+    classifyWorkspaceManifestChange(
+      `${manifest("0.1.181")}[workspace.metadata]\nweight = 1\n`,
+      `${manifest("0.1.181")}[workspace.metadata]\nweight = 1.0\n`,
+    ),
+    { kind: "other" },
+  );
+  for (const unchangedNumeric of ["weight = 1", "weight = 1.0"]) {
+    assert.deepEqual(
+      classifyWorkspaceManifestChange(
+        `${manifest("0.1.181")}[workspace.metadata]\n${unchangedNumeric}\n`,
+        `${manifest("0.1.182")}[workspace.metadata]\n${unchangedNumeric}\n`,
+      ),
+      { kind: "version_only", baseVersion: "0.1.181", headVersion: "0.1.182" },
+    );
+  }
   assert.deepEqual(
     classifyWorkspaceManifestChange(
       `${manifest("0.1.181")}[workspace.metadata]\n__proto__ = "alpha"\n`,
@@ -129,6 +146,10 @@ test("lockfile: every non-member or document-level delta is other", (): void => 
       tail: '\n[[patch.unused]]\nname = "serde"\nversion = "1.0.2"\n',
     }),
     "metadata table": lock({ ...bumped, tail: '\n[metadata]\nchecksum = "abc"\n' }),
+    "numeric type change in extension table": lock({
+      ...bumped,
+      tail: "\n[extension]\nweight = 1.0\n",
+    }),
     "added package": lock({
       ...bumped,
       tail: `\n[[package]]\nname = "itoa"\nversion = "1.0.0"\n${registry}\n`,
@@ -138,6 +159,22 @@ test("lockfile: every non-member or document-level delta is other", (): void => 
   for (const [label, headLock] of Object.entries(deltas)) {
     assert.deepEqual(classifyLockfileChange(lock(), headLock, members), { kind: "other" }, label);
   }
+  assert.deepEqual(
+    classifyLockfileChange(
+      lock({ tail: "\n[extension]\nweight = 1\n" }),
+      lock({ tail: "\n[extension]\nweight = 1.0\n" }),
+      members,
+    ),
+    { kind: "other" },
+  );
+  assert.deepEqual(
+    classifyLockfileChange(
+      lock({ tail: "\n[extension]\nweight = 1\n" }),
+      lock({ tail: "\n[extension]\nweight = 1\n" }),
+      members,
+    ),
+    { kind: "unchanged" },
+  );
   // A registry package that shares a member's name is not a local member.
   const registryNamesake = lock().replace(
     'name = "codex-router-cli"\nversion = "0.1.181"',

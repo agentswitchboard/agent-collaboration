@@ -63,6 +63,9 @@ function cloneContainer(value: unknown): unknown {
 }
 
 function deepEqual(left: unknown, right: unknown): boolean {
+  // Cargo treats NaN floats as unequal under PartialEq, and parseToml preserves
+  // TOML integer vs float distinction via BigInt vs Number (`1n !== 1`).
+  if (typeof left === "number" && Number.isNaN(left)) return false;
   if (Object.is(left, right)) return true;
   if (left instanceof TomlDate && right instanceof TomlDate) {
     return (
@@ -90,7 +93,7 @@ function deepEqual(left: unknown, right: unknown): boolean {
 
 function parseTable(text: string): TomlTable | undefined {
   try {
-    const parsed: unknown = parseToml(text);
+    const parsed: unknown = parseToml(text, { integersAsBigInt: true });
     return isTable(parsed) ? parsed : undefined;
   } catch {
     return undefined;
