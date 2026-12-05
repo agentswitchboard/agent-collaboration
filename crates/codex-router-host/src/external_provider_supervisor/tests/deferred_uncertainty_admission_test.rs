@@ -89,6 +89,8 @@ impl ControlFixture {
                     ..Default::default()
                 }),
                 work_roots: Vec::new(),
+
+                target_machine_id: None,
             })
             .await
             .expect("admit create");

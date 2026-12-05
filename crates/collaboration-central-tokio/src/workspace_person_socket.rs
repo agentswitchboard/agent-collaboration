@@ -12,7 +12,9 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
-use central_link_protocol::PersonLinkCloseCode;
+use central_link_protocol::{
+    CentralCall, DataFrame, FrameDirection, LinkFrame, PersonLinkCloseCode, decode_text,
+};
 use collaboration_central_core::{
     PersonClientType, PersonLinkAdmission, PersonLinkReply, PersonSocketAttachment,
     PersonSocketRegistration,
@@ -22,6 +24,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 pub(super) async fn upgrade_web(
@@ -159,44 +162,114 @@ async fn serve(
                 .await;
         }
     };
+    let mut deferred_tasks: JoinSet<Result<PersonLinkReply, central_storage::StoreFailure>> =
+        JoinSet::new();
     loop {
         let incoming = tokio::select! {
             biased;
-            () = state.stop.cancelled() => return,
-            () = reconnect_requested.cancelled() => return reconnect(&mut socket, &writes).await,
+            () = state.stop.cancelled() => {
+                deferred_tasks.shutdown().await;
+                return;
+            }
+            () = reconnect_requested.cancelled() => {
+                deferred_tasks.shutdown().await;
+                return reconnect(&mut socket, &writes).await;
+            }
+            Some(joined) = deferred_tasks.join_next(), if !deferred_tasks.is_empty() => {
+                let outcome = match joined {
+                    Ok(outcome) => outcome,
+                    Err(_) => {
+                        deferred_tasks.shutdown().await;
+                        return writes
+                            .close(&mut socket, close_code::ERROR, "central unavailable")
+                            .await;
+                    }
+                };
+                if !send_person_reply(
+                    &mut socket,
+                    &writes,
+                    &state,
+                    &reconnect_requested,
+                    outcome,
+                )
+                .await
+                {
+                    deferred_tasks.shutdown().await;
+                    return;
+                }
+                continue;
+            }
             incoming = socket.recv() => incoming,
         };
         let text = match receive_text(&mut socket, &writes, incoming).await {
             IncomingText::Text(text) => text,
             IncomingText::Control => continue,
-            IncomingText::Ended => return,
+            IncomingText::Ended => {
+                deferred_tasks.shutdown().await;
+                return;
+            }
         };
         let current = registered.current(state.host.current_time().unix_millis());
         let Some(attachment) = current else {
+            deferred_tasks.shutdown().await;
             return reconnect(&mut socket, &writes).await;
         };
-        match runtime.handle_person_link_text(&attachment, &text).await {
-            Ok(PersonLinkReply::Frames(frames)) => {
-                for frame in frames {
-                    if !writes.send(&mut socket, &frame).await {
-                        if reconnect_requested.is_cancelled() && !state.stop.is_cancelled() {
-                            reconnect(&mut socket, &writes).await;
-                        }
-                        return;
+        if is_deferred_person_call(&text) {
+            let rt = runtime.clone();
+            deferred_tasks
+                .spawn(async move { rt.handle_person_link_text(&attachment, &text).await });
+            continue;
+        }
+        let outcome = runtime.handle_person_link_text(&attachment, &text).await;
+        if !send_person_reply(&mut socket, &writes, &state, &reconnect_requested, outcome).await {
+            deferred_tasks.shutdown().await;
+            return;
+        }
+    }
+}
+
+fn is_deferred_person_call(text: &str) -> bool {
+    matches!(
+        decode_text(text, FrameDirection::ToCentral),
+        Ok(LinkFrame::Data(DataFrame::CallCentral { request, .. }))
+            if matches!(request.as_ref(), CentralCall::CreateSession(_))
+    )
+}
+
+async fn send_person_reply(
+    socket: &mut WebSocket,
+    writes: &LinkWrites<'_>,
+    state: &LinkState,
+    reconnect_requested: &CancellationToken,
+    outcome: Result<PersonLinkReply, central_storage::StoreFailure>,
+) -> bool {
+    match outcome {
+        Ok(PersonLinkReply::Frames(frames)) => {
+            for frame in frames {
+                if !writes.send(socket, &frame).await {
+                    if reconnect_requested.is_cancelled() && !state.stop.is_cancelled() {
+                        reconnect(socket, writes).await;
                     }
+                    return false;
                 }
             }
-            Ok(PersonLinkReply::Reconnect) => return reconnect(&mut socket, &writes).await,
-            Ok(PersonLinkReply::ProtocolViolation) => {
-                return writes
-                    .close(&mut socket, close_code::POLICY, "unsupported person frame")
-                    .await;
-            }
-            Err(_) => {
-                return writes
-                    .close(&mut socket, close_code::ERROR, "central unavailable")
-                    .await;
-            }
+            true
+        }
+        Ok(PersonLinkReply::Reconnect) => {
+            reconnect(socket, writes).await;
+            false
+        }
+        Ok(PersonLinkReply::ProtocolViolation) => {
+            writes
+                .close(socket, close_code::POLICY, "unsupported person frame")
+                .await;
+            false
+        }
+        Err(_) => {
+            writes
+                .close(socket, close_code::ERROR, "central unavailable")
+                .await;
+            false
         }
     }
 }

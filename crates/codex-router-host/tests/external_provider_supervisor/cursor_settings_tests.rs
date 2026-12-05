@@ -60,6 +60,8 @@ async fn cursor_effort_setting_reports_adjusted_catalog_without_public_api_expan
                 created_by: creator.clone().into(),
                 approver: creator.clone().into(),
                 requested_policy: policy(),
+
+                target_machine_id: None,
             })
             .await,
     )?;
@@ -213,6 +215,8 @@ impl ReactiveCursor {
                     created_by: self.creator.clone().into(),
                     approver: self.creator.clone().into(),
                     requested_policy: policy(),
+
+                    target_machine_id: None,
                 })
                 .await,
         )?;

@@ -12,6 +12,8 @@ pub(super) struct ConversationCreateToolRequest {
     #[serde(flatten)]
     pub(super) create: ConversationCreateInput,
     #[serde(default)]
+    pub(super) target_machine_id: Option<String>,
+    #[serde(default)]
     pub(super) workspace_id: Option<WorkspaceId>,
     #[serde(default)]
     pub(super) timeout_seconds: Option<PositiveSeconds>,

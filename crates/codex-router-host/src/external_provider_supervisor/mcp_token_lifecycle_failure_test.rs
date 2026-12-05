@@ -266,3 +266,171 @@ async fn create_failure_with_retained_session_and_restore_failure_immediately_re
     );
     sup_load.shutdown().await.expect("shutdown load sup");
 }
+
+#[tokio::test]
+async fn restore_activation_failure_after_wire_load_immediately_revokes_hop1_token() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let token_dir = root.path().join("mcp-tokens");
+    let clock = crate::external_provider_runtime::acp_scripted_fixture::manual_clock();
+    let mut identity = binding_identity(
+        "019c0000-0000-7000-8000-000000000401",
+        "019c0000-0000-7000-8000-000000000402",
+    );
+    identity.capabilities = ProviderCapabilities::try_from(vec![
+        ProviderCapability {
+            name: ProviderCapabilityName::Create,
+            status: ProviderCapabilityStatus::Supported,
+            evidence: ProviderCapabilityEvidence::Advertised,
+        },
+        ProviderCapability {
+            name: ProviderCapabilityName::Load,
+            status: ProviderCapabilityStatus::Supported,
+            evidence: ProviderCapabilityEvidence::Advertised,
+        },
+    ])
+    .expect("capabilities");
+    let stdio_server = McpHttpServer::new("router-session", "http://127.0.0.1:41971/mcp/session")
+        .with_stdio_bridge(acp_client_runtime::McpStdioBridge {
+            executable: "/usr/local/bin/codex-router".into(),
+            arguments: vec!["mcp-stdio-bridge".to_owned()],
+        });
+
+    let store = Arc::new(Mutex::new(
+        ProviderOperationStore::open(&root.path().join("ops-activation.sqlite"))
+            .await
+            .expect("store"),
+    ));
+    let hub_seed = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
+        store.clone(),
+        clock.clone(),
+    ));
+    let seed_capture = root.path().join("seed-activation.jsonl");
+    let runtime_seed = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
+        peer_launch_with_behavior(&seed_capture, false, "fail-restore-activation"),
+        ProviderModelPicker::Standard,
+        vec![stdio_server.clone()],
+        hub_seed.clone(),
+        serde_json::to_value(&identity.endpoint)
+            .and_then(serde_json::from_value)
+            .expect("hub endpoint"),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        clock.clone(),
+    )
+    .await
+    .expect("initialize seed runtime");
+    let tokens_seed = Arc::new(
+        SessionMcpTokenRegistry::with_stdio_token_dir(token_dir.clone()).expect("token registry"),
+    );
+    let sup_seed = ExternalProviderSupervisor::new_with_mcp_tokens(
+        vec![runtime_seed.into_binding(identity.clone())],
+        store.clone(),
+        Some(hub_seed),
+        None,
+        clock.clone(),
+        tokens_seed,
+    )
+    .expect("seed supervisor");
+    let op_seed =
+        OperationId::try_from("019c0000-0000-7000-8000-000000000411".to_owned()).expect("op");
+    let mut seed_req = create_request(identity.endpoint.clone(), op_seed.as_str(), root.path());
+    seed_req.settings = Some(ProviderRequestedSettings {
+        mode: Some("acceptEdits".to_owned()),
+        ..Default::default()
+    });
+    sup_seed.create(seed_req).await.expect("admit seed create");
+    let seeded = sup_seed
+        .wait(ConversationOperationWaitRequest {
+            operation_id: op_seed,
+            timeout_seconds: 10.try_into().expect("timeout"),
+        })
+        .await
+        .expect("seed create must succeed");
+    let target = seeded.operation.target.expect("seeded session target");
+    sup_seed.shutdown().await.expect("shutdown seed sup");
+
+    // Restart supervisor: wire `session/load` SUCCEEDS, then Router's post-load activation
+    // fails because `acceptEdits` is no longer advertised -> Hop 1 token & 0600 file MUST be revoked!
+    let hub_load = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
+        store.clone(),
+        clock.clone(),
+    ));
+    let load_capture = root.path().join("load-activation.jsonl");
+    let runtime_load = ExternalProviderRuntime::initialize_with_mcp_http_and_hub(
+        peer_launch_with_behavior(&load_capture, false, "fail-restore-activation"),
+        ProviderModelPicker::Standard,
+        vec![stdio_server],
+        hub_load.clone(),
+        serde_json::to_value(&identity.endpoint)
+            .and_then(serde_json::from_value)
+            .expect("hub endpoint"),
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+        clock.clone(),
+    )
+    .await
+    .expect("initialize load runtime");
+    runtime_load.preparation_fixture.fault_restore();
+    let tokens_load =
+        Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir).expect("token registry"));
+    let sup_load = ExternalProviderSupervisor::new_with_mcp_tokens(
+        vec![runtime_load.into_binding(identity.clone())],
+        store,
+        Some(hub_load),
+        None,
+        clock,
+        tokens_load.clone(),
+    )
+    .expect("load supervisor");
+    let op_load =
+        OperationId::try_from("019c0000-0000-7000-8000-000000000412".to_owned()).expect("op");
+    let caller = caller_identity();
+    sup_load
+        .load(ConversationLoadRequest {
+            operation_id: op_load.clone(),
+            target,
+            generation: None,
+            working_directory: ProviderWorkingDirectory::try_from(
+                root.path().display().to_string(),
+            )
+            .expect("cwd"),
+            requested_by: caller.clone(),
+            approver: caller,
+            requested_policy: ProviderRequestedPolicy {
+                access: RouterAccess::WriteRestricted,
+            },
+        })
+        .await
+        .expect("admit load");
+    let load_err = sup_load
+        .wait(ConversationOperationWaitRequest {
+            operation_id: op_load,
+            timeout_seconds: 10.try_into().expect("timeout"),
+        })
+        .await
+        .expect_err("post-wire activation failure must fail load operation");
+    assert!(
+        load_capture.exists(),
+        "wire session/load should succeed before activation fails: {load_err:?}"
+    );
+    let load_entry: serde_json::Value = serde_json::from_str(
+        std::fs::read_to_string(&load_capture)
+            .expect("read load capture")
+            .lines()
+            .next()
+            .expect("load line"),
+    )
+    .expect("json");
+    let load_token = load_entry["token"]
+        .as_str()
+        .expect("captured restore token");
+    let load_file = std::path::PathBuf::from(load_entry["tokenFile"].as_str().expect("file"));
+    assert_eq!(
+        tokens_load.authenticate(load_token),
+        McpTokenAuthOutcome::Rejected,
+        "post-wire restore activation failure must immediately revoke Hop 1 token"
+    );
+    assert!(
+        !load_file.exists(),
+        "post-wire restore activation failure must immediately unlink 0600 stdio token file"
+    );
+    sup_load.shutdown().await.expect("shutdown load sup");
+}

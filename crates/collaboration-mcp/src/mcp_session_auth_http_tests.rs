@@ -193,6 +193,31 @@ async fn bound_session_rejects_spoofed_caller_session_id_on_coordination_and_wor
         json!("callerMismatch")
     );
 
+    // L1: Authenticated Hop 1 bearer caller sending keep_warm_set over Model TCP (even with
+    // mismatched callerSessionId) must receive ownerSocketRequired, NOT callerMismatch.
+    let keep_warm_tcp = json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "keep_warm_set",
+            "arguments": {
+                "callerSessionId": "session-victim",
+                "scope": { "kind": "org" },
+                "harness": "cursor",
+                "policy": { "kind": "enabled", "everyMinutes": 4, "forHours": 2 }
+            }
+        }
+    });
+    let (status, body) = post_mcp(&coord_url, Some(&auth), keep_warm_tcp).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["result"]["isError"], json!(true));
+    assert_eq!(
+        body["result"]["structuredContent"],
+        json!({"kind": "refused", "value": {"kind": "ownerSocketRequired"}}),
+        "authenticated Model TCP keep_warm_set must refuse with ownerSocketRequired first: {body}"
+    );
+
     api.stop().await;
 }
 

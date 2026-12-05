@@ -76,6 +76,7 @@ impl MacNode {
         clock: Arc<ManualClock>,
         name: &str,
         grant_req_id: &str,
+        service_uuid: &str,
         epoch_uuid: &str,
     ) -> Self {
         let enrolled = EnrolledFixtureMac::enroll(
@@ -107,7 +108,12 @@ impl MacNode {
         );
         let root = tempfile::tempdir().unwrap();
         let capture_path = root.path().join("acp-capture.jsonl");
-        let binding = claude_binding(machine_id.as_str(), epoch_uuid);
+        assert_ne!(
+            service_uuid,
+            machine_id.as_str(),
+            "Host ServiceId must be distinct from Central MachineId"
+        );
+        let binding = claude_binding(service_uuid, epoch_uuid);
         let endpoint = binding.endpoint.clone();
         let store = Arc::new(Mutex::new(
             ProviderOperationStore::open(&root.path().join("provider.sqlite"))
@@ -254,6 +260,8 @@ impl MacNode {
                 fast: None,
             }),
             work_roots: Vec::new(),
+
+            target_machine_id: None,
         };
         let admitted = self
             .supervisor
@@ -356,6 +364,7 @@ impl TwoMacRemoteCreateStack {
             clock.clone(),
             "remote-create-mac-a",
             "019f0000-0000-7000-8000-00000000ca01",
+            "019c0000-0000-7000-8000-00000000a101",
             "019c0000-0000-7000-8000-00000000e001",
         )
         .await;
@@ -364,6 +373,7 @@ impl TwoMacRemoteCreateStack {
             clock.clone(),
             "remote-create-mac-b",
             "019f0000-0000-7000-8000-00000000cb01",
+            "019c0000-0000-7000-8000-00000000b202",
             "019c0000-0000-7000-8000-00000000e002",
         )
         .await;

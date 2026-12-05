@@ -50,7 +50,7 @@ rl.on('line', (line) => {
       result: {
         protocolVersion: 1,
         agentCapabilities: {
-          loadSession: behavior === 'fail-load',
+          loadSession: behavior === 'fail-load' || behavior === 'fail-restore-activation',
           mcpCapabilities: { http: httpMcp },
           sessionCapabilities: { close: {} },
         },
@@ -69,8 +69,21 @@ rl.on('line', (line) => {
           sessionId: `peer-session-${seq}`,
           modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan' }] },
         }
-      : { sessionId: `peer-session-${seq}` };
+      : behavior === 'fail-restore-activation'
+        ? {
+            sessionId: `peer-session-${seq}`,
+            modes: {
+              currentModeId: 'plan',
+              availableModes: [
+                { id: 'plan', name: 'Plan' },
+                { id: 'acceptEdits', name: 'Accept edits' },
+              ],
+            },
+          }
+        : { sessionId: `peer-session-${seq}` };
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
+  } else if (msg.method === 'session/set_mode') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
   } else if (msg.method === 'session/load') {
     const mcpServers = msg.params.mcpServers ?? [];
     fs.appendFileSync(capturePath, JSON.stringify({
@@ -78,11 +91,21 @@ rl.on('line', (line) => {
       mcpServers,
       ...readStdioToken(mcpServers),
     }) + '\n');
-    process.stdout.write(JSON.stringify({
-      jsonrpc: '2.0',
-      id: msg.id,
-      error: { code: -32000, message: 'simulated restore failure' },
-    }) + '\n');
+    if (behavior === 'fail-restore-activation') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan' }] },
+        },
+      }) + '\n');
+    } else {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32000, message: 'simulated restore failure' },
+      }) + '\n');
+    }
   } else if (msg.method === 'session/close') {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
   }
@@ -165,6 +188,7 @@ fn create_request(
             ..Default::default()
         }),
         work_roots: Vec::new(),
+        target_machine_id: None,
     }
 }
 

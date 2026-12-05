@@ -43,12 +43,19 @@ fn is_owner_socket_keep_warm_tool(tool_name: &str) -> bool {
 ///   `keep_warm_*` tools proceed to their unconditional `ownerSocketRequired` gate).
 pub(super) fn enforce_bound_caller_session_id(
     endpoint: McpEndpoint,
+    owner_socket: bool,
     tool_name: &str,
     caller: &McpAuthenticatedCaller,
     authenticator: Option<&dyn SessionMcpTokenAuthenticator>,
     arguments: &mut Option<Map<String, Value>>,
 ) -> Result<(), Box<CallToolResult>> {
     if !matches!(endpoint, McpEndpoint::Coordination | McpEndpoint::Workspace) {
+        return Ok(());
+    }
+    // Keep-warm tools are owner-socket-only: on Model TCP (`!owner_socket`), ALL callers
+    // (authenticated or bearerless) must hit the unconditional `ownerSocketRequired` refusal
+    // before any caller-ID validation.
+    if !owner_socket && is_owner_socket_keep_warm_tool(tool_name) {
         return Ok(());
     }
     let McpAuthenticatedCaller::Session(bound) = caller else {
@@ -102,10 +109,12 @@ fn caller_mismatch_error() -> CallToolResult {
 /// - When a verified Hop 1 bearer token is present (`Session(bound)`), `actor`
 ///   must name that exact bound `SessionRef` (spoofing another session or a human
 ///   Owner fails closed with `callerMismatch`).
-/// - On the model-facing listener (`!owner_socket`), an `Unproven` (bearerless)
-///   caller claiming a `SessionRef` that has an active bound Hop 1 token fails
-///   closed with `authenticationRequired` so bearerless calls cannot downgrade or
-///   impersonate a Hop-1-protected session.
+/// - On the model-facing listener (`!owner_socket`) when Hop 1 authentication is
+///   configured (`authenticator.is_some()`), ANY bearerless (`Unproven`) caller
+///   claiming a `Session` actor fails closed with `authenticationRequired` (never
+///   relying on whether the claimed session currently holds a local token, closing
+///   impersonation of remote-created or synthetic actors). `Human` actors on Model
+///   TCP proceed to D76's unconditional `ModelTcp` `WrongActor` refusal.
 pub(super) fn enforce_settings_caller(
     owner_socket: bool,
     caller: &McpAuthenticatedCaller,
@@ -122,11 +131,7 @@ pub(super) fn enforce_settings_caller(
             }
         }
         McpAuthenticatedCaller::Unproven => {
-            if !owner_socket
-                && let Some(session) = claimed_session
-                && let Some(authenticator) = authenticator
-                && authenticator.session_requires_bearer_token(&session.session_id)
-            {
+            if !owner_socket && authenticator.is_some() && claimed_session.is_some() {
                 return Err(Box::new(bearer_required_for_bound_session_error()));
             }
             Ok(())

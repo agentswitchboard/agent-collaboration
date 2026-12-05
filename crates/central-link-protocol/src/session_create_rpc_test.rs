@@ -2,7 +2,7 @@ use super::{
     CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateRemoteSessionRequest,
     CreateSessionRpc, CreateSessionTarget, ExecuteCreateSession, ExecuteCreateSessionReply,
     ExecuteCreateSessionRpc, MAX_REMOTE_CREATE_WORK_ROOTS, RemoteCreateCreator,
-    RemoteSessionAccess, is_forbidden_remote_mode,
+    RemoteProviderEndpoint, RemoteSessionAccess, is_forbidden_remote_mode,
 };
 use crate::{
     CentralCall, CentralCallReply, CentralLinkRpc, MacCall, MacCallAddress, MacCallKind,
@@ -82,6 +82,10 @@ fn create_session_rpc_wire_roundtrip_and_redaction() {
                 session_id: SessionId::try_from("sess-remote-1".to_owned()).unwrap(),
             },
             central_session_id: sample_central_session(),
+            provider_endpoint: RemoteProviderEndpoint {
+                service_id: "01960000-0000-7000-8000-0000000000b2".to_owned(),
+                endpoint_id: "claude-local".to_owned(),
+            },
         },
     });
     let reply_json = serde_json::to_string(&reply).unwrap();

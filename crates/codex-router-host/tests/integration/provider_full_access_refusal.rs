@@ -66,6 +66,8 @@ async fn a_start_in_bypass_permissions_is_refused_and_nothing_starts() {
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
+
+            target_machine_id: None,
         },
     )
     .await;
@@ -184,6 +186,8 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
+
+            target_machine_id: None,
         },
     )
     .await
@@ -402,6 +406,8 @@ async fn running_session_settings_enforce_d76_owner_parent_delegate_authority() 
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
+
+            target_machine_id: None,
         },
     )
     .await

@@ -79,6 +79,8 @@ async fn supervisor_create_grants_the_agent_a_fresh_session_folder() {
                 requested_policy: ProviderRequestedPolicy {
                     access: RouterAccess::WorkspaceWrite,
                 },
+
+                target_machine_id: None,
             })
             .await
             .unwrap();

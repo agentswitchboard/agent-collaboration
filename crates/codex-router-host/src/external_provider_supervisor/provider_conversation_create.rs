@@ -9,7 +9,7 @@ use collaboration_protocol::{
     ConversationOperationSettlement, ConversationOperationSubmission, ProviderOperationEffect,
     ProviderOperationKind, SessionId, SessionRef, WorkspaceId,
 };
-use collaboration_service::PendingMcpTokenGuard;
+use collaboration_service::PendingCreateTokenCustody;
 use provider_session_machines::{
     InvalidSettingSessionDisposition,
     harness_lifecycle::{FastRequest, McpSessionAuth, OpenSetup, RequestedProviderSettings},
@@ -36,86 +36,35 @@ impl ExternalProviderSupervisor {
         creator: AuthenticatedSessionCreator,
         workspace: Option<WorkspaceId>,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        if request.created_by.session() != Some(creator.session()) {
-            return Box::pin(async move {
-                Err(failure(
-                    ConversationOperationFailureKind::AuthenticationRequired,
-                    ConversationOperationFailureStage::Validation,
-                    ProviderOperationEffect::None,
-                    "createdBy does not match the authenticated Hop 1 MCP session",
-                    request.operation_id,
-                    None,
-                ))
-            });
-        }
-        if let Ok((binding, _)) =
-            self.runtime_binding(&request.endpoint, &request.operation_id, None)
-            && let Some(mode) = request
-                .settings
-                .as_ref()
-                .and_then(|settings| settings.mode.as_deref())
-            && super::provider_full_access_guard::is_full_access_mode(
-                binding.runtime.provider,
-                mode,
-            )
-        {
-            return Box::pin(async move {
-                Err(failure(
-                    ConversationOperationFailureKind::AuthenticationRequired,
-                    ConversationOperationFailureStage::Validation,
-                    ProviderOperationEffect::None,
-                    super::provider_full_access_guard::FULL_ACCESS_REFUSAL,
-                    request.operation_id,
-                    None,
-                ))
-            });
-        }
-        if let Some(central) = self.inner.central_start_admission.get() {
-            use switchboard_message_system::{CentralWorkNextMove, CentralWorkRefusalStatus};
-
-            if let Err(refusal) = central.registered_link() {
-                let message = if refusal.valid_move() == CentralWorkNextMove::EnrollThisMac {
-                    "enroll this Mac before starting a session"
-                } else if refusal.status == CentralWorkRefusalStatus::EnrollmentEnded {
-                    "this Mac's enrollment ended; enroll again before starting a session"
-                } else {
-                    "Central's enrolled link is not ready; try again when it is connected"
-                };
-                return Box::pin(async move {
-                    Err(failure(
-                        ConversationOperationFailureKind::Unavailable,
-                        ConversationOperationFailureStage::Validation,
-                        ProviderOperationEffect::None,
-                        message,
-                        request.operation_id,
-                        None,
-                    ))
-                });
-            }
-            let operation_id = request.operation_id.clone();
-            let admitted = match central.admit_session_start(
+        let is_full_access = self
+            .runtime_binding(&request.endpoint, &request.operation_id, None)
+            .ok()
+            .and_then(|(binding, _)| {
+                request
+                    .settings
+                    .as_ref()
+                    .and_then(|settings| settings.mode.as_deref())
+                    .map(|mode| {
+                        super::provider_full_access_guard::is_full_access_mode(
+                            binding.runtime.provider,
+                            mode,
+                        )
+                    })
+            })
+            .unwrap_or(false);
+        let admitted =
+            switchboard_session_registration::create_admission_policy::admit_authenticated_session_create(
+                self.inner.central_start_admission.get(),
                 request,
-                creator.session().clone(),
+                creator.session(),
                 workspace,
-                true,
-            ) {
-                Ok(admitted) => admitted,
-                Err(error) => {
-                    return Box::pin(async move {
-                        Err(failure(
-                            ConversationOperationFailureKind::AuthenticationRequired,
-                            ConversationOperationFailureStage::Validation,
-                            ProviderOperationEffect::None,
-                            error.message(),
-                            operation_id,
-                            None,
-                        ))
-                    });
-                }
-            };
-            return self.create_admitted(admitted);
+                is_full_access,
+                super::provider_full_access_guard::FULL_ACCESS_REFUSAL,
+            );
+        match admitted {
+            Ok(admitted) => self.create_admitted(admitted),
+            Err(refused) => Box::pin(async move { Err(refused) }),
         }
-        self.create_provider(request, None)
     }
 
     /// Internal admission yields the exact immutable create request. The
@@ -235,21 +184,13 @@ impl ExternalProviderSupervisor {
                 )
                 .await?;
             match prepared {
-                PreparedOperation::Existing(_)
-                    if registration
-                        .as_ref()
-                        .is_some_and(PreparedRegistration::is_central_grant) =>
-                {
-                    Err(failure(
-                        ConversationOperationFailureKind::InvalidRequest,
-                        ConversationOperationFailureStage::Validation,
-                        ProviderOperationEffect::None,
-                        "remote create operationId was already used; a CentralGrant create requires a fresh operationId",
+                PreparedOperation::Existing(operation) => {
+                    switchboard_session_registration::create_admission_policy::refuse_existing_operation_if_central_grant(
                         request.operation_id,
-                        None,
-                    ))
+                        registration.as_ref(),
+                    )?;
+                    Ok(existing_submission(operation))
                 }
-                PreparedOperation::Existing(operation) => Ok(existing_submission(operation)),
                 PreparedOperation::Admitted { snapshot, live } => {
                     let managed = registration.is_some();
                     let operation_id = request.operation_id.clone();
@@ -294,26 +235,21 @@ impl ExternalProviderSupervisor {
                                 ));
                             }
                         };
-                        let (mcp_session_auth, mcp_token_guard) = match &completion_inner.mcp_tokens {
-                            Some(registry) => match registry.mint_pending(
+                        let (mcp_session_auth, mcp_token_custody) =
+                            match PendingCreateTokenCustody::mint_for_create(
+                                completion_inner.mcp_tokens.as_ref(),
                                 endpoint.clone(),
                                 operation_id.clone(),
-                                registry.stdio_token_dir(),
                             ) {
-                                Ok(pending) => {
-                                    let (handle, bearer_token, stdio_token_file) =
-                                        pending.into_parts();
-                                    (
-                                        Some(McpSessionAuth::new(
-                                            bearer_token.as_str(),
-                                            stdio_token_file,
-                                        )),
-                                        Some(PendingMcpTokenGuard::new(
-                                            Arc::clone(registry),
-                                            handle,
-                                        )),
-                                    )
-                                }
+                                Ok((credential, custody)) => (
+                                    credential.map(|cred| {
+                                        McpSessionAuth::new(
+                                            cred.bearer_token.as_str(),
+                                            cred.stdio_token_file,
+                                        )
+                                    }),
+                                    custody,
+                                ),
                                 Err(error) => {
                                     return ProviderOperationCompletion::Failure(failure(
                                         ConversationOperationFailureKind::Unavailable,
@@ -326,9 +262,7 @@ impl ExternalProviderSupervisor {
                                         None,
                                     ));
                                 }
-                            },
-                            None => (None, None),
-                        };
+                            };
                         let cwd = PathBuf::from(String::from(working_directory.clone()));
                         let work_roots = crate::provider_session_setup::session_work_roots(&configured_roots, &cwd, scratch_folder.as_deref(), &named_roots, auto);
                         let resume = crate::provider_operation_settlement::created_session_resume_inputs(requested_settings.mode.clone(), named_work_roots, scratch_folder.as_deref());
@@ -557,19 +491,12 @@ impl ExternalProviderSupervisor {
                             } => Some(record.target.clone()),
                             _ => None,
                         };
+                        let lease = mcp_token_custody.settle(active_created_session.clone());
                         if let Some(session) = &active_created_session {
-                            if let Some(guard) = mcp_token_guard {
-                                let bound = guard.bind(session.clone());
-                                tracing::debug!(bound, "bound per-session Hop 1 MCP token");
-                            }
+                            tracing::debug!(bound = lease.is_some(), "settled Hop 1 MCP token");
                             let outcome =
                                 completion_inner.session_token_at_creation.request(session).await;
                             tracing::debug!(?outcome, "session token at creation");
-                        } else {
-                            // Activation failed or creation failed: explicitly drop the pending
-                            // guard so its memory entry and any 0600 stdio token file are revoked
-                            // immediately (a later load/resume mints a fresh bound token).
-                            drop(mcp_token_guard);
                         }
                         if managed {
                             return match completion {

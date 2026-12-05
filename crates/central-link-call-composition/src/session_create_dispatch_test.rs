@@ -12,7 +12,8 @@ use central_link_protocol::{
     approval_rpc::ApprovalHolderTarget,
     session_create_rpc::{
         CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateRemoteSessionRequest,
-        CreateSessionTarget, ExecuteCreateSession, ExecuteCreateSessionReply, RemoteSessionAccess,
+        CreateSessionTarget, ExecuteCreateSession, ExecuteCreateSessionReply,
+        RemoteProviderEndpoint, RemoteSessionAccess,
     },
     session_lifecycle_rpc::RegisterFleetSessionRpc,
 };
@@ -174,6 +175,13 @@ impl RemoteCreateMacTransport for ScriptedRemoteCreateTransport {
     }
 }
 
+fn fixture_provider_endpoint() -> RemoteProviderEndpoint {
+    RemoteProviderEndpoint {
+        service_id: "019a0000-0000-7000-8000-00000000b101".to_owned(),
+        endpoint_id: "claude-local".to_owned(),
+    }
+}
+
 fn owner_create_request(op_id: &str, target_machine_id: MachineId) -> CreateRemoteSessionRequest {
     CreateRemoteSessionRequest {
         operation_id: op_id.to_owned(),
@@ -269,6 +277,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
                     session_id: "prior-session".parse().unwrap(),
                 },
                 central_session_id: prior_id,
+                provider_endpoint: fixture_provider_endpoint(),
             })
         })
     }));
@@ -307,6 +316,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
             Ok(ExecuteCreateSessionReply::Created {
                 session: address,
                 central_session_id: bogus_id,
+                provider_endpoint: fixture_provider_endpoint(),
             })
         })
     }));
@@ -345,6 +355,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
                     session_id: "spoofed-agent-id".parse::<SessionId>().unwrap(),
                 },
                 central_session_id: real_central_id,
+                provider_endpoint: fixture_provider_endpoint(),
             })
         })
     }));
@@ -380,6 +391,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
             Ok(ExecuteCreateSessionReply::Created {
                 session: address,
                 central_session_id: real_central_id,
+                provider_endpoint: fixture_provider_endpoint(),
             })
         })
     }));

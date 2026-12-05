@@ -50,6 +50,7 @@ rl.on('line', (line) => {
         availableModes: [
           { id: 'plan', name: 'Plan' },
           { id: 'acceptEdits', name: 'Accept edits' },
+          { id: 'bypassPermissions', name: 'Bypass permissions' },
         ],
       }},
     }) + '\n');

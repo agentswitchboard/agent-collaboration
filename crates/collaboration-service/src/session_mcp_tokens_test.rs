@@ -164,6 +164,61 @@ async fn session_token_at_creation_reports_issued_without_rotating_bound_token()
     assert_eq!(outcome, SessionTokenIssuance::Issued);
     assert_eq!(
         registry.authenticate(&token),
-        McpTokenAuthOutcome::Authenticated(session)
+        McpTokenAuthOutcome::Authenticated(session.clone())
     );
+
+    // After revocation, SessionTokenAtCreation::request fails closed (never mints a fallback token).
+    registry.revoke_session(&session);
+    assert_eq!(
+        registry.request(&session).await,
+        SessionTokenIssuance::NotIssued(
+            collaboration_contracts::SessionTokenNotIssued::Unavailable
+        )
+    );
+    assert!(!registry.has_bound_token(&session));
+}
+
+#[test]
+fn stale_generation_lease_revocation_never_clobbers_successor_generation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let token_dir = dir.path().join("mcp-tokens");
+    let registry =
+        Arc::new(SessionMcpTokenRegistry::with_stdio_token_dir(token_dir).expect("registry"));
+    let session = test_session("session-gen-safety");
+
+    let gen1 = registry
+        .mint_bound(session.clone(), registry.stdio_token_dir())
+        .expect("mint gen 1");
+    let gen1_lease = gen1.lease();
+    let gen1_token = gen1.bearer_token().to_owned();
+    let gen1_file = gen1.stdio_token_file().expect("gen 1 file").to_path_buf();
+
+    let gen2 = registry
+        .mint_bound(session.clone(), registry.stdio_token_dir())
+        .expect("mint gen 2");
+    let gen2_lease = gen2.lease();
+    let gen2_token = gen2.bearer_token().to_owned();
+    let gen2_file = gen2.stdio_token_file().expect("gen 2 file").to_path_buf();
+
+    assert_eq!(
+        registry.authenticate(&gen1_token),
+        McpTokenAuthOutcome::Rejected
+    );
+    assert!(!gen1_file.exists());
+
+    // Late revocation of gen 1's lease must be a no-op and keep gen 2 live.
+    assert!(!registry.revoke_lease(&session, &gen1_lease));
+    assert_eq!(
+        registry.authenticate(&gen2_token),
+        McpTokenAuthOutcome::Authenticated(session.clone())
+    );
+    assert!(gen2_file.exists());
+
+    // Revoking gen 2's exact lease revokes gen 2 and unlinks its 0600 file.
+    assert!(registry.revoke_lease(&session, &gen2_lease));
+    assert_eq!(
+        registry.authenticate(&gen2_token),
+        McpTokenAuthOutcome::Rejected
+    );
+    assert!(!gen2_file.exists());
 }

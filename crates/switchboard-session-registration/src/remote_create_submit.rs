@@ -146,11 +146,19 @@ impl ProviderSessionRegistration {
                 endpoint,
             ));
         }
-        let target_machine_id = MachineId::try_from(String::from(endpoint.service_id.clone()))
-            .map_err(|_| {
+        let Some(raw_target_machine_id) = request.target_machine_id.as_deref() else {
+            return Err(remote_failure(
+                ConversationOperationFailureKind::InvalidRequest,
+                "cross-Mac session creation requires an explicit targetMachineId",
+                op_id,
+                endpoint,
+            ));
+        };
+        let target_machine_id =
+            MachineId::try_from(raw_target_machine_id.to_owned()).map_err(|_| {
                 remote_failure(
                     ConversationOperationFailureKind::InvalidRequest,
-                    "remote endpoint serviceId must be a valid machine ID",
+                    "targetMachineId must be a valid enrolled machine ID",
                     op_id.clone(),
                     endpoint.clone(),
                 )
@@ -216,12 +224,25 @@ impl ProviderSessionRegistration {
             )
             .await;
         match outcome {
-            CentralWorkOutcome::Answered(CreateRemoteSessionReply::Created { target, .. }) => {
-                let service_id = UuidIdentity::try_from(target.machine_id.as_str().to_owned())
-                    .map_err(|_| {
+            CentralWorkOutcome::Answered(CreateRemoteSessionReply::Created {
+                target,
+                provider_endpoint,
+                ..
+            }) => {
+                let service_id =
+                    UuidIdentity::try_from(provider_endpoint.service_id).map_err(|_| {
                         remote_failure(
                             ConversationOperationFailureKind::ProtocolViolation,
-                            "Central returned an invalid target machine ID",
+                            "target Mac returned an invalid providerEndpoint.serviceId",
+                            op_id.clone(),
+                            endpoint.clone(),
+                        )
+                    })?;
+                let endpoint_id =
+                    EndpointId::try_from(provider_endpoint.endpoint_id).map_err(|_| {
+                        remote_failure(
+                            ConversationOperationFailureKind::ProtocolViolation,
+                            "target Mac returned an invalid providerEndpoint.endpointId",
                             op_id.clone(),
                             endpoint.clone(),
                         )
@@ -237,7 +258,7 @@ impl ProviderSessionRegistration {
                     })?;
                 let created_endpoint = EndpointRef {
                     service_id,
-                    endpoint_id: EndpointId::try_from(endpoint_str).unwrap_or(endpoint.endpoint_id),
+                    endpoint_id,
                 };
                 Ok(ConversationCreateOutcome::Created {
                     operation_id: op_id,

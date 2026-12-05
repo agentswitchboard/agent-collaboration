@@ -10,7 +10,6 @@ use collaboration_protocol::{
     OperationId, PositiveSeconds, ProviderBindingId, ProviderKind, ProviderRequestedPolicy,
     ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess, SessionRef,
 };
-use collaboration_service::SessionMcpTokenRegistry;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::{
@@ -26,7 +25,6 @@ struct IssuanceCall {
 }
 
 struct ObservedIssuer {
-    registry: Arc<SessionMcpTokenRegistry>,
     result: Option<SessionTokenNotIssued>,
     calls: mpsc::UnboundedSender<IssuanceCall>,
 }
@@ -37,10 +35,10 @@ impl SessionTokenAtCreation for ObservedIssuer {
         session: &'session SessionRef,
     ) -> SessionTokenIssuanceFuture<'session> {
         Box::pin(async move {
-            let outcome = match self.result {
-                Some(reason) => SessionTokenIssuance::NotIssued(reason),
-                None => self.registry.request(session).await,
-            };
+            let outcome = self.result.map_or(
+                SessionTokenIssuance::Issued,
+                SessionTokenIssuance::NotIssued,
+            );
             let (release, held) = oneshot::channel();
             self.calls
                 .send(IssuanceCall {
@@ -105,7 +103,6 @@ impl CreatedSessionFixture {
             None,
             clock,
             Arc::new(ObservedIssuer {
-                registry: Arc::new(SessionMcpTokenRegistry::new()),
                 result: not_issued,
                 calls: called,
             }),
@@ -127,6 +124,8 @@ impl CreatedSessionFixture {
                 ..ProviderRequestedSettings::default()
             }),
             work_roots: Vec::new(),
+
+            target_machine_id: None,
         };
         Self {
             backend,

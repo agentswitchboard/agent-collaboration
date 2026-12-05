@@ -35,6 +35,8 @@ async fn supervisor_shutdown_joins_runtime_and_settles_held_work() -> TestResult
                 created_by: (requester.clone()).into(),
                 approver: (requester.clone()).into(),
                 requested_policy: policy(),
+
+                target_machine_id: None,
             })
             .await,
     )?;

@@ -233,6 +233,8 @@ async fn crash_child_records_durable_boundary() -> TestResult {
                 created_by: (actor.clone()).into(),
                 approver: (actor.clone()).into(),
                 requested_policy: policy(),
+
+                target_machine_id: None,
             })
             .await
             .map_err(|error| format!("create admission failed: {error:?}"))?;
@@ -448,6 +450,8 @@ async fn verify_dispatched_crash(mode: &str, expected_target: Option<SessionRef>
                 created_by: (actor.clone()).into(),
                 approver: (actor.clone()).into(),
                 requested_policy: policy(),
+
+                target_machine_id: None,
             })
             .await
     } else {
@@ -509,6 +513,8 @@ async fn verify_dispatched_crash(mode: &str, expected_target: Option<SessionRef>
                 created_by: (actor.clone()).into(),
                 approver: (actor).into(),
                 requested_policy: policy(),
+
+                target_machine_id: None,
             })
             .await
     } else {

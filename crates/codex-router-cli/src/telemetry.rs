@@ -20,6 +20,9 @@ use opentelemetry_sdk::trace::SdkTracerProvider;
 use sha2::Digest;
 use sha2::Sha256;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::Layer;
+#[cfg(test)]
+use tracing_subscriber::filter::FilterExt;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -131,11 +134,13 @@ pub(crate) fn init_from_env(mode: TelemetryMode) -> TelemetryGuard {
     let logger_provider = logger_provider_result.as_ref().ok().cloned();
     let otel_layer = tracer_provider.as_ref().map(|provider| {
         let tracer = provider.tracer(SERVICE_NAME);
-        tracing_opentelemetry::layer().with_tracer(tracer)
+        tracing_opentelemetry::layer()
+            .with_tracer(tracer)
+            .with_filter(acp_secret_suppression_filter())
     });
-    let log_layer = logger_provider
-        .as_ref()
-        .map(OpenTelemetryTracingBridge::new);
+    let log_layer = logger_provider.as_ref().map(|provider| {
+        OpenTelemetryTracingBridge::new(provider).with_filter(acp_secret_suppression_filter())
+    });
     let _ = tracing_subscriber::registry()
         .with(filter)
         .with(otel_layer)
@@ -166,6 +171,24 @@ pub(crate) fn init_from_env(mode: TelemetryMode) -> TelemetryGuard {
         logger_provider,
         completed: Arc::new(AtomicBool::new(false)),
     }
+}
+
+/// Programmatic, non-overridable layer filter suppressing ACP wire-frame diagnostics
+/// even when `RUST_LOG` sets a target-specific directive such as
+/// `agent_client_protocol::jsonrpc::transport_actor=trace`.
+fn acp_secret_suppression_filter<S>() -> impl tracing_subscriber::layer::Filter<S> + Clone {
+    tracing_subscriber::filter::filter_fn(|metadata| {
+        let target = metadata.target();
+        if target == "agent_client_protocol::jsonrpc::incoming_actor"
+            || target.starts_with("agent_client_protocol::jsonrpc::incoming_actor::")
+        {
+            return *metadata.level() <= tracing::Level::ERROR;
+        }
+        if target == "agent_client_protocol" || target.starts_with("agent_client_protocol::") {
+            return *metadata.level() <= tracing::Level::WARN;
+        }
+        true
+    })
 }
 
 fn effective_log_filter(configured: Option<&str>) -> EnvFilter {
@@ -470,10 +493,17 @@ mod tests {
 
     #[test]
     fn provider_acp_wire_diagnostics_are_suppressed_at_normal_and_trace_verbosity() {
-        for configured in [None, Some("trace")] {
+        for configured in [
+            None,
+            Some("trace"),
+            Some(
+                "agent_client_protocol::jsonrpc::transport_actor=trace,agent_client_protocol::jsonrpc::incoming_actor=trace",
+            ),
+        ] {
             let output = capture_provider_diagnostics(configured);
             assert!(!output.contains("synthetic-account-sentinel@example.invalid"));
             assert!(!output.contains("synthetic-token-sentinel-7f4e"));
+            assert!(!output.contains("sb_mcp_test_sentinel_do_not_leak"));
             assert!(output.contains("safe ACP diagnostic remains visible"));
             assert!(output.contains("Host lifecycle diagnostic remains visible"));
         }
@@ -511,13 +541,15 @@ mod tests {
 
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let writer = BufferWriter(Arc::clone(&bytes));
-        let subscriber = tracing_subscriber::fmt()
-            .with_env_filter(effective_log_filter(configured))
-            .with_writer(writer)
-            .without_time()
-            .finish();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(writer)
+                .without_time()
+                .with_filter(effective_log_filter(configured).and(acp_secret_suppression_filter())),
+        );
         tracing::subscriber::with_default(subscriber, || {
             let malformed_frame = r#"{"method":"_auth/status_update","account":"synthetic-account-sentinel@example.invalid","token":"synthetic-token-sentinel-7f4e""#;
+            let outgoing_bearer_frame = r#"{"method":"session/new","params":{"mcpServers":[{"headers":[{"name":"Authorization","value":"Bearer sb_mcp_test_sentinel_do_not_leak"}]}]}}"#;
             let malformed_error = serde_json::json!({
                 "code": -32700,
                 "message": "parse error",
@@ -527,6 +559,11 @@ mod tests {
                 target: "agent_client_protocol::jsonrpc::transport_actor",
                 message = %malformed_frame,
                 "Received JSON-RPC message"
+            );
+            tracing::trace!(
+                target: "agent_client_protocol::jsonrpc::transport_actor",
+                payload = %outgoing_bearer_frame,
+                "outgoing"
             );
             tracing::warn!(
                 target: "agent_client_protocol::jsonrpc::incoming_actor",

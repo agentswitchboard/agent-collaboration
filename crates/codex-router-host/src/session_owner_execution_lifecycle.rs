@@ -30,7 +30,8 @@ impl SessionOwnerExecution {
         mut self,
         mcp_tokens: Option<Arc<collaboration_service::SessionMcpTokenRegistry>>,
     ) -> Self {
-        self.mcp_tokens = mcp_tokens;
+        self.mcp_token_custody =
+            collaboration_service::GenerationTokenCustody::new(mcp_tokens, self.target.clone());
         self
     }
 
@@ -67,35 +68,37 @@ impl SessionOwnerExecution {
                 },
             )));
         };
-        let mcp_tokens = self.mcp_tokens.clone();
-        let target = self.target.clone();
-        let completion = completions
-            .reserve(owner)?
-            .map_if(move |fact| restore_reply(run, via, fact, mcp_tokens.as_deref(), &target));
         let cwd = self
             .storage
             .explicit_working_directory(run.attempt)
             .unwrap_or_else(|| PathBuf::from(String::from(saved.working_directory.clone())));
         let mut setup =
             crate::provider_session_setup::restore_setup(&self.work_roots, cwd, &saved.resume);
-        if let Some(registry) = &self.mcp_tokens {
-            match registry.mint_bound(self.target.clone(), registry.stdio_token_dir()) {
-                Ok(bound) => {
-                    let (_, bearer_token, stdio_token_file) = bound.into_parts();
-                    setup.mcp_session_auth =
-                        Some(McpSessionAuth::new(bearer_token.as_str(), stdio_token_file));
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "failed to mint per-session Hop 1 MCP token for restore");
-                    return Ok(Some(restore_failed(
-                        run,
-                        RestoreFailure::LocalPrerequisite {
-                            stage: PreparationStage::HostSetup,
-                        },
-                    )));
-                }
+        let lease_revoker = match self
+            .mcp_token_custody
+            .mint_for_restore(run.generation.number())
+        {
+            Ok(Some((credential, revoker))) => {
+                setup.mcp_session_auth = Some(McpSessionAuth::new(
+                    credential.bearer_token.as_str(),
+                    credential.stdio_token_file,
+                ));
+                Some(revoker)
             }
-        }
+            Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(%error, "failed to mint per-session Hop 1 MCP token for restore");
+                return Ok(Some(restore_failed(
+                    run,
+                    RestoreFailure::LocalPrerequisite {
+                        stage: PreparationStage::HostSetup,
+                    },
+                )));
+            }
+        };
+        let completion = completions
+            .reserve(owner)?
+            .map_if(move |fact| restore_reply(run, via, fact, lease_revoker));
         let requested_mode = saved.resume.requested_mode;
         let router_auto_requested = requested_mode.as_deref() == Some(AUTO_PERMISSION_MODE);
         let cancel = CancellationToken::new();
@@ -119,9 +122,8 @@ impl SessionOwnerExecution {
             )
             .is_err()
         {
-            if let Some(registry) = &self.mcp_tokens {
-                registry.revoke_session(&self.target);
-            }
+            self.mcp_token_custody
+                .revoke_generation(run.generation.number());
             return Ok(Some(restore_failed(run, RestoreFailure::NotEnqueued)));
         }
         self.routes.insert(
@@ -324,9 +326,6 @@ impl Drop for SessionOwnerExecution {
         for route in self.routes.values() {
             route.cancel.cancel();
         }
-        if let Some(registry) = &self.mcp_tokens {
-            registry.revoke_session(&self.target);
-        }
     }
 }
 
@@ -343,8 +342,7 @@ fn restore_reply(
     expected: RunAttempt<LoadAttempt>,
     via: RestoreVia,
     fact: OpeningFact,
-    mcp_tokens: Option<&collaboration_service::SessionMcpTokenRegistry>,
-    target: &collaboration_protocol::SessionRef,
+    lease_revoker: Option<collaboration_service::GenerationLeaseRevoker>,
 ) -> Option<OwnerEvent> {
     match fact {
         OpeningFact::Restored { run, opening } if expected == run => {
@@ -357,8 +355,8 @@ fn restore_reply(
                 ) => (readback, Some(replay)),
                 (RestoreVia::Resume, RestoredOpening::Resumed { readback, .. }) => (readback, None),
                 _ => {
-                    if let Some(registry) = mcp_tokens {
-                        registry.revoke_session(target);
+                    if let Some(revoker) = lease_revoker {
+                        revoker.revoke();
                     }
                     return None;
                 }
@@ -379,8 +377,8 @@ fn restore_reply(
             }))
         }
         OpeningFact::RestoreFailed { run, failure } if expected == run => {
-            if let Some(registry) = mcp_tokens {
-                registry.revoke_session(target);
+            if let Some(revoker) = lease_revoker {
+                revoker.revoke();
             }
             Some(restore_failed(
                 run,

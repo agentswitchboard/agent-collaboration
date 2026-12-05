@@ -295,6 +295,7 @@ impl CentralObject {
         let state_for_revocation = self.state.clone();
         let calls_for_revocation = self.pending_mac_calls.clone();
         let state_for_person_revision = self.state.clone();
+        let calls_for_person_revision = self.pending_mac_calls.clone();
         let deadline_state = self.state.clone();
         let central = Arc::new(
             central
@@ -314,7 +315,11 @@ impl CentralObject {
                         .insert(machine.machine_id);
                 }))
                 .with_person_revision_observer(Arc::new(move |revision| {
-                    workspace_person_socket::close_affected(&state_for_person_revision, &revision);
+                    workspace_person_socket::close_affected(
+                        &state_for_person_revision,
+                        &calls_for_person_revision,
+                        &revision,
+                    );
                 }))
                 .with_enrollment_invalidation_observer(Arc::new(move |invalidation| {
                     workspace_machine_link::close_enrollment_sockets(

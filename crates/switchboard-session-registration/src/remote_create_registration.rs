@@ -6,14 +6,14 @@ use central_link_protocol::{
     SessionRequestProof,
     session_create_rpc::{
         CreateRemoteSessionRefusal, CreateSessionTarget, ExecuteCreateSession,
-        ExecuteCreateSessionReply, RemoteCreateCreator, RemoteSessionAccess,
-        is_forbidden_remote_mode,
+        ExecuteCreateSessionReply, RemoteCreateCreator, RemoteProviderEndpoint,
+        RemoteSessionAccess, is_forbidden_remote_mode,
     },
 };
 use collaboration_protocol::{
     ConversationCreateRequest, EndpointRef, OperationId, ProviderIdentity, ProviderKind,
     ProviderRequestedPolicy, ProviderRequestedSettings, ProviderWorkingDirectory, RouterAccess,
-    SessionId, SessionRef,
+    SessionRef,
 };
 use fleet_identity_protocol::{EndSessionTarget, HarnessKind, RouterEndCause, SessionCreateGrant};
 use switchboard_message_system::{
@@ -155,6 +155,10 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
                         };
                     }
                 };
+            let provider_endpoint = RemoteProviderEndpoint {
+                service_id: String::from(session_ref.endpoint.service_id),
+                endpoint_id: String::from(session_ref.endpoint.endpoint_id),
+            };
             let wire_session_id =
                 match workspace_ids::SessionId::try_from(String::from(session_ref.session_id)) {
                     Ok(id) => id,
@@ -172,6 +176,7 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
                     session_id: wire_session_id,
                 },
                 central_session_id,
+                provider_endpoint,
             }
         })
     }
@@ -201,19 +206,17 @@ fn build_local_create_request(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // Record remote Central creators as non-session attributions rather than synthetic
+    // local Mac sessions so they can never be claimed by a local session caller under D76.
     let actor_label = match &request.creator {
         RemoteCreateCreator::Owner {} => "central-owner".to_owned(),
         RemoteCreateCreator::ParentSession {
             parent_central_session_id,
         } => format!("central-parent:{}", parent_central_session_id.as_str()),
     };
-    let actor_session_id = SessionId::try_from(actor_label).map_err(|_| {
+    let actor = ProviderIdentity::try_human(actor_label).map_err(|_| {
         CreateRemoteSessionRefusal::execution_failed("invalid remote creator label")
     })?;
-    let actor = ProviderIdentity::Session(SessionRef {
-        endpoint: endpoint.clone(),
-        session_id: actor_session_id,
-    });
     let access = match request.access {
         RemoteSessionAccess::WriteRestricted => RouterAccess::WriteRestricted,
         RemoteSessionAccess::WorkspaceWrite => RouterAccess::WorkspaceWrite,
@@ -234,6 +237,7 @@ fn build_local_create_request(
             fast,
         }),
         work_roots,
+        target_machine_id: None,
     })
 }
 

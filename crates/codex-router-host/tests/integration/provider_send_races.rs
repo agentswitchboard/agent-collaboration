@@ -251,6 +251,8 @@ impl ComposedHost {
                 requested_policy: ProviderRequestedPolicy {
                     access: RouterAccess::WriteRestricted,
                 },
+
+                target_machine_id: None,
             },
         )
         .await

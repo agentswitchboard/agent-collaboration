@@ -14,12 +14,35 @@ type ExampleResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[tokio::main]
 async fn main() -> ExampleResult<()> {
-    // Debug apparatus: worker and loop events (target worker_loop and the rest) go to
-    // stderr, filtered by RUST_LOG.
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    // Debug apparatus: worker and loop events go to stderr, filtered by RUST_LOG,
+    // while unconditionally suppressing raw ACP JSON-RPC wire frames that may carry
+    // Hop 1 bearer headers.
+    {
+        use tracing_subscriber::{
+            Layer, filter::FilterExt, layer::SubscriberExt, util::SubscriberInitExt,
+        };
+        let acp_suppression = tracing_subscriber::filter::filter_fn(|metadata| {
+            let target = metadata.target();
+            if target == "agent_client_protocol::jsonrpc::incoming_actor"
+                || target.starts_with("agent_client_protocol::jsonrpc::incoming_actor::")
+            {
+                return *metadata.level() <= tracing::Level::ERROR;
+            }
+            if target == "agent_client_protocol" || target.starts_with("agent_client_protocol::") {
+                return *metadata.level() <= tracing::Level::WARN;
+            }
+            true
+        });
+        tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_filter(
+                        tracing_subscriber::EnvFilter::from_default_env().and(acp_suppression),
+                    ),
+            )
+            .init();
+    }
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if let Some(("--antigravity", rest)) = arguments
         .split_first()

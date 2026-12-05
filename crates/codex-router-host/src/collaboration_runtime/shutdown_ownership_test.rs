@@ -120,6 +120,7 @@ async fn pause_retired_queue_settlement() -> PausedQueueSettlement {
             clock.clone(),
             None,
             None,
+            true,
         ),
     )
     .await
@@ -159,6 +160,8 @@ async fn pause_retired_queue_settlement() -> PausedQueueSettlement {
                 ..Default::default()
             }),
             work_roots: Vec::new(),
+
+            target_machine_id: None,
         })
         .await
         .expect("create admitted");

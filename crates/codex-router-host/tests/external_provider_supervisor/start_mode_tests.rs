@@ -73,6 +73,8 @@ impl ModeFixture {
             created_by: self.creator.clone().into(),
             approver: self.creator.clone().into(),
             requested_policy: policy(),
+
+            target_machine_id: None,
         })
     }
 

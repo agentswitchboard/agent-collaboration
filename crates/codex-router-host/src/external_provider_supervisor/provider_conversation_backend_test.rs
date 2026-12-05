@@ -185,6 +185,8 @@ impl HostConversationFixture {
                     ..Default::default()
                 }),
                 work_roots: Vec::new(),
+
+                target_machine_id: None,
             })
             .await;
         let Err(ConversationFailure::Operation(refusal)) = outcome else {
@@ -531,6 +533,8 @@ async fn start_and_show_report_requested_and_actual_mode_with_the_reason() {
                 requested_policy: ProviderRequestedPolicy {
                     access: RouterAccess::WorkspaceWrite,
                 },
+
+                target_machine_id: None,
             })
             .await
             .unwrap();

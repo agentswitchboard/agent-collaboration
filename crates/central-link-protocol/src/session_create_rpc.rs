@@ -196,6 +196,40 @@ impl CreateRemoteSessionRefusal {
     }
 }
 
+/// Authoritative target Host provider endpoint returned after remote creation.
+///
+/// Keeps the target Host's `serviceId` distinct from Central's enrolled `machineId`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemoteProviderEndpoint {
+    pub service_id: String,
+    pub endpoint_id: String,
+}
+
+impl<'de> Deserialize<'de> for RemoteProviderEndpoint {
+    fn deserialize<Input: Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Wire {
+            service_id: String,
+            endpoint_id: String,
+        }
+        let wire: Wire = crate::link_typed_calls::named_map(input)?;
+        validate_bounded_str(&wire.service_id, "serviceId", MAX_REMOTE_CREATE_SETTING_LEN)
+            .map_err(Input::Error::custom)?;
+        validate_bounded_str(
+            &wire.endpoint_id,
+            "endpointId",
+            MAX_REMOTE_CREATE_SETTING_LEN,
+        )
+        .map_err(Input::Error::custom)?;
+        Ok(Self {
+            service_id: wire.service_id,
+            endpoint_id: wire.endpoint_id,
+        })
+    }
+}
+
 /// Central's reply to [`CreateSessionRpc`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -208,6 +242,7 @@ pub enum CreateRemoteSessionReply {
     Created {
         target: SessionRef,
         central_session_id: CentralSessionId,
+        provider_endpoint: RemoteProviderEndpoint,
     },
     Refused {
         reason: CreateRemoteSessionRefusal,
@@ -348,6 +383,7 @@ pub enum ExecuteCreateSessionReply {
     Created {
         session: SessionRef,
         central_session_id: CentralSessionId,
+        provider_endpoint: RemoteProviderEndpoint,
     },
     Refused {
         reason: CreateRemoteSessionRefusal,

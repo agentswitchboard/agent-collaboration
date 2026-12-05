@@ -420,6 +420,7 @@ impl ServerHandler for CollaborationMcpServer {
         let authenticated = caller_auth::authenticated_caller(&context);
         if let Err(refused) = caller_auth::enforce_bound_caller_session_id(
             self.surface.endpoint,
+            self.owner_socket,
             request.name.as_ref(),
             &authenticated,
             self.mcp_token_authenticator.as_deref(),

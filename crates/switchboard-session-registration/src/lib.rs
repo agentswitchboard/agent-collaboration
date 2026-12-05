@@ -38,6 +38,7 @@ pub struct InvalidDefaultSessionWorkspace;
 mod approval_session_record;
 #[path = "provider_registration_calls.rs"]
 mod calls;
+pub mod create_admission_policy;
 #[path = "provider_live_save_resolution.rs"]
 mod live_save_resolution;
 mod local_approval_records;

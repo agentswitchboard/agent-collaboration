@@ -76,9 +76,20 @@ impl fmt::Debug for PendingSessionMcpToken {
     }
 }
 
+/// Opaque lease identifying one exact bound Hop 1 bearer credential for a session generation.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub struct SessionMcpTokenLease([u8; 32]);
+
+impl fmt::Debug for SessionMcpTokenLease {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("SessionMcpTokenLease([REDACTED])")
+    }
+}
+
 /// Bound Hop 1 bearer token active for one exact `SessionRef`.
 pub struct BoundSessionMcpToken {
     session: SessionRef,
+    lease: SessionMcpTokenLease,
     bearer_token: Zeroizing<String>,
     stdio_token_file: Option<PathBuf>,
 }
@@ -87,6 +98,11 @@ impl BoundSessionMcpToken {
     #[must_use]
     pub fn session(&self) -> &SessionRef {
         &self.session
+    }
+
+    #[must_use]
+    pub fn lease(&self) -> SessionMcpTokenLease {
+        self.lease
     }
 
     #[must_use]
@@ -102,6 +118,11 @@ impl BoundSessionMcpToken {
     #[must_use]
     pub fn into_parts(self) -> (SessionRef, Zeroizing<String>, Option<PathBuf>) {
         (self.session, self.bearer_token, self.stdio_token_file)
+    }
+
+    #[must_use]
+    pub fn into_lease_parts(self) -> (SessionMcpTokenLease, Zeroizing<String>, Option<PathBuf>) {
+        (self.lease, self.bearer_token, self.stdio_token_file)
     }
 }
 
@@ -137,6 +158,12 @@ impl PendingMcpTokenGuard {
             return false;
         };
         self.registry.bind_pending(&handle, session)
+    }
+
+    /// Binds the pending token to `session`, returning its exact lease on success.
+    pub fn bind_lease(mut self, session: SessionRef) -> Option<SessionMcpTokenLease> {
+        let handle = self.handle.take()?;
+        self.registry.bind_pending_lease(&handle, session)
     }
 }
 
@@ -277,16 +304,23 @@ impl SessionMcpTokenRegistry {
 
     /// Transitions a `PendingBind` token to `Bound { session }`, revoking any prior bound token.
     pub fn bind_pending(&self, handle: &PendingMcpTokenHandle, session: SessionRef) -> bool {
-        let removed_file = {
+        self.bind_pending_lease(handle, session).is_some()
+    }
+
+    /// Transitions a `PendingBind` token to `Bound { session }`, returning its exact lease.
+    pub fn bind_pending_lease(
+        &self,
+        handle: &PendingMcpTokenHandle,
+        session: SessionRef,
+    ) -> Option<SessionMcpTokenLease> {
+        let (lease, removed_file) = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(digest) = state.pending_by_handle.remove(handle) else {
-                return false;
-            };
+            let digest = state.pending_by_handle.remove(handle)?;
             let Some(TokenEntry::PendingBind {
                 stdio_token_file, ..
             }) = state.by_digest.remove(&digest)
             else {
-                return false;
+                return None;
             };
             let prior_file = state
                 .bound_by_session
@@ -300,10 +334,10 @@ impl SessionMcpTokenRegistry {
                     stdio_token_file,
                 },
             );
-            prior_file
+            (SessionMcpTokenLease(digest), prior_file)
         };
         unlink_if_present(removed_file);
-        true
+        Some(lease)
     }
 
     /// Mints a fresh `Bound` token for `session/load` or `session/resume`, revoking any prior token.
@@ -337,6 +371,7 @@ impl SessionMcpTokenRegistry {
         unlink_if_present(prior_file);
         Ok(BoundSessionMcpToken {
             session,
+            lease: SessionMcpTokenLease(digest),
             bearer_token,
             stdio_token_file,
         })
@@ -353,6 +388,26 @@ impl SessionMcpTokenRegistry {
                 .and_then(TokenEntry::into_stdio_token_file)
         };
         unlink_if_present(file);
+    }
+
+    /// Revokes `session`'s bound token ONLY if its currently active lease matches `lease`.
+    ///
+    /// A late cleanup from a retired generation can never revoke a successor generation's token.
+    pub fn revoke_lease(&self, session: &SessionRef, lease: &SessionMcpTokenLease) -> bool {
+        let (revoked, file) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.bound_by_session.get(session) != Some(&lease.0) {
+                return false;
+            }
+            state.bound_by_session.remove(session);
+            let file = state
+                .by_digest
+                .remove(&lease.0)
+                .and_then(TokenEntry::into_stdio_token_file);
+            (true, file)
+        };
+        unlink_if_present(file);
+        revoked
     }
 
     /// Revokes the active `Bound` token for `session` and removes its `0600` file if present.
@@ -433,13 +488,12 @@ impl SessionTokenAtCreation for SessionMcpTokenRegistry {
         &'session self,
         session: &'session SessionRef,
     ) -> SessionTokenIssuanceFuture<'session> {
+        // Never mint a surprise fallback credential if the pending token failed to bind
+        // or was already revoked during close/shutdown.
         let outcome = if self.has_bound_token(session) {
             SessionTokenIssuance::Issued
         } else {
-            match self.mint_bound(session.clone(), self.stdio_token_dir()) {
-                Ok(_) => SessionTokenIssuance::Issued,
-                Err(_) => SessionTokenIssuance::NotIssued(SessionTokenNotIssued::Unavailable),
-            }
+            SessionTokenIssuance::NotIssued(SessionTokenNotIssued::Unavailable)
         };
         Box::pin(std::future::ready(outcome))
     }

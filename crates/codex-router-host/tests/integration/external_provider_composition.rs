@@ -129,6 +129,8 @@ async fn collaboration_api_reaches_host_owned_provider_and_reuses_target() {
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
+
+            target_machine_id: None,
         },
     )
     .await
@@ -326,6 +328,8 @@ async fn provider_process_exit_retires_advertisement_and_rejects_new_admission()
             requested_policy: ProviderRequestedPolicy {
                 access: RouterAccess::WriteRestricted,
             },
+
+            target_machine_id: None,
         },
     )
     .await

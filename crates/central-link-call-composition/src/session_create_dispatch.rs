@@ -397,6 +397,7 @@ where
             Ok(ExecuteCreateSessionReply::Created {
                 session,
                 central_session_id,
+                provider_endpoint,
             }) => {
                 if session.machine_id != target_machine_id
                     || !grant_guard.verify_settled(
@@ -414,6 +415,7 @@ where
                 Ok(CreateRemoteSessionReply::Created {
                     target: session,
                     central_session_id,
+                    provider_endpoint,
                 })
             }
             Ok(ExecuteCreateSessionReply::Refused { reason }) => {

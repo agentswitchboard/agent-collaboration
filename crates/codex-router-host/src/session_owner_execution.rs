@@ -46,7 +46,7 @@ pub struct SessionOwnerExecution {
     tasks: TaskTracker,
     routes: BTreeMap<SessionGeneration, OwnerRun>,
     work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
-    mcp_tokens: Option<Arc<collaboration_service::SessionMcpTokenRegistry>>,
+    mcp_token_custody: collaboration_service::GenerationTokenCustody,
     #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
     work_observer: Option<Arc<dyn WorkObservationSink>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -81,6 +81,8 @@ impl SessionOwnerExecution {
         work_roots: crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
     ) -> Self {
         let tasks = storage.task_tracker();
+        let mcp_token_custody =
+            collaboration_service::GenerationTokenCustody::new(None, target.clone());
         Self {
             target,
             binding,
@@ -90,7 +92,7 @@ impl SessionOwnerExecution {
             calls,
             tasks,
             work_roots,
-            mcp_tokens: None,
+            mcp_token_custody,
             routes: BTreeMap::new(),
             #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
             work_observer: None,
@@ -336,6 +338,8 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                 );
                 if let Err(reason) = result {
                     tracing::debug!(?run, ?reason, "session harness refused activation");
+                    self.mcp_token_custody
+                        .revoke_generation(run.generation.number());
                 }
                 Ok(Some(OwnerEvent::Prepare(RestorePreparation::Activation {
                     run,
@@ -346,6 +350,8 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                 if self.binding.opening_is_held(OpenAttempt::Restore(run)) == Held::Held {
                     RestorePreparation::RouteReady(run)
                 } else {
+                    self.mcp_token_custody
+                        .revoke_generation(run.generation.number());
                     RestorePreparation::Failed {
                         run,
                         stage: PreparationStage::Route,
@@ -464,6 +470,7 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                 if let Some(route) = self.routes.remove(&run) {
                     route.cancel.cancel();
                 }
+                self.mcp_token_custody.revoke_generation(run.number());
                 self.binding.retire(run);
                 Ok(None)
             }

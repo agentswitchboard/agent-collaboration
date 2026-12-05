@@ -100,37 +100,13 @@ impl ProviderConversationBackend for ExternalProviderSupervisor {
         &self,
         request: ConversationCreateRequest,
     ) -> ProviderConversationFuture<'_, ConversationOperationSubmission> {
-        if let Some(central) = self.inner.central_start_admission.get() {
-            use switchboard_message_system::{CentralWorkNextMove, CentralWorkRefusalStatus};
-
-            let (kind, message) = match central.registered_link() {
-                Err(refusal) if refusal.valid_move() == CentralWorkNextMove::EnrollThisMac => (
-                    ConversationOperationFailureKind::Unavailable,
-                    "enroll this Mac before starting a session",
-                ),
-                Err(refusal) if refusal.status == CentralWorkRefusalStatus::EnrollmentEnded => (
-                    ConversationOperationFailureKind::Unavailable,
-                    "this Mac's enrollment ended; enroll again before starting a session",
-                ),
-                Err(_) => (
-                    ConversationOperationFailureKind::Unavailable,
-                    "Central's enrolled link is not ready; try again when it is connected",
-                ),
-                Ok(_) => (
-                    ConversationOperationFailureKind::AuthenticationRequired,
-                    "this start has no Central authorization for the exact caller and request",
-                ),
-            };
-            return Box::pin(async move {
-                Err(failure(
-                    kind,
-                    ConversationOperationFailureStage::Validation,
-                    ProviderOperationEffect::None,
-                    message,
-                    request.operation_id,
-                    None,
-                ))
-            });
+        if let Some(refused) =
+            switchboard_session_registration::create_admission_policy::check_unproven_create_refusal(
+                request.operation_id.clone(),
+                self.inner.central_start_admission.get(),
+            )
+        {
+            return Box::pin(async move { Err(refused) });
         }
         self.create_provider(request, None)
     }

@@ -631,6 +631,8 @@ async fn managed_antigravity_host_start_registers_with_central_and_stores_secret
             ..Default::default()
         }),
         work_roots: Vec::new(),
+
+        target_machine_id: None,
     };
     let admitted = host
         .supervisor

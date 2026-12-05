@@ -3,12 +3,14 @@
 
 #[path = "joined_remote_create_stack/fixture.rs"]
 mod fixture;
+#[path = "joined_remote_create_stack/hardening_cases.rs"]
+mod hardening_cases;
 
 use std::time::Duration;
 
 use central_link_protocol::{
     session_create_rpc::{CreateRemoteSessionRefusal, CreateRemoteSessionReply},
-    session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
+    session_lifecycle_rpc::RegisterFleetSessionRpc,
 };
 use central_storage::{SqlValue, Statement};
 use collaboration_contracts::{
@@ -21,9 +23,8 @@ use collaboration_protocol::{
     RouterAccess, SessionId, SessionRef,
 };
 use fleet_identity_protocol::{
-    EndFleetSession, EndSessionTarget, HarnessKind, RegisterFleetSession,
-    RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionCreateGrant, SessionCreator,
-    SessionKind,
+    HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, SessionCreateGrant,
+    SessionCreator, SessionKind,
 };
 use router_clock::RuntimeClock as _;
 use serde_json::json;
@@ -52,12 +53,25 @@ async fn owner_person_ws_creates_session_on_target_mac_b_and_enforces_refusals()
     let CreateRemoteSessionReply::Created {
         target,
         central_session_id,
+        provider_endpoint,
     } = reply
     else {
         panic!("expected Created from Owner Person WS, got {reply:?}");
     };
     assert_eq!(target.machine_id, stack.mac_b.machine_id);
     assert!(target.session_id.as_str().starts_with("remote-claude-"));
+    assert_eq!(
+        provider_endpoint.service_id,
+        String::from(stack.mac_b.endpoint.service_id.clone())
+    );
+    assert_eq!(
+        provider_endpoint.endpoint_id,
+        String::from(stack.mac_b.endpoint.endpoint_id.clone())
+    );
+    assert_ne!(
+        provider_endpoint.service_id,
+        stack.mac_b.machine_id.as_str()
+    );
 
     // Verify Mac B sealed the session secret in SQLite & bound a real Hop 1 MCP token.
     let local_ref = SessionRef {
@@ -208,9 +222,10 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         let mut args = json!({
             "operationId": op_id,
             "endpoint": {
-                "serviceId": stack.mac_b.machine_id.as_str(),
+                "serviceId": stack.mac_b.endpoint.service_id,
                 "endpointId": "claude-local",
             },
+            "targetMachineId": stack.mac_b.machine_id.as_str(),
             "workingDirectory": stack.mac_b.root.path().to_string_lossy(),
             "access": "workspace-write",
             "mode": mode,
@@ -261,9 +276,14 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         body.contains("remote-claude-"),
         "expected remote created target on Mac B: {body}"
     );
+    let mac_b_service_id = String::from(stack.mac_b.endpoint.service_id.clone());
     assert!(
-        body.contains(stack.mac_b.machine_id.as_str()),
-        "expected Mac B machine ID in created target: {body}"
+        body.contains(&mac_b_service_id),
+        "expected Mac B authoritative serviceId in created target: {body}"
+    );
+    assert!(
+        !body.contains(stack.mac_b.machine_id.as_str()),
+        "returned SessionRef must use Mac B's ServiceId, not MachineId: {body}"
     );
 
     // Verify Central DB recorded actor_delegates linking Delegate on Mac B -> Parent on Mac A.
@@ -358,6 +378,7 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
                     fast: None,
                 }),
                 work_roots: Vec::new(),
+                target_machine_id: Some(stack.mac_a.machine_id.to_string()),
             },
             delegate_creator,
             None,
@@ -399,6 +420,7 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
             fast: None,
         }),
         work_roots: Vec::new(),
+        target_machine_id: Some(stack.mac_b.machine_id.to_string()),
     };
     let denied_cross = stack
         .mac_a
@@ -466,129 +488,6 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         forged,
         CentralWorkOutcome::Answered(RegisterFleetSessionReply::WrongSecret {})
     ));
-
-    stack.close().await;
-}
-
-#[tokio::test]
-async fn parent_ended_before_target_register_fences_in_flight_remote_create_grant() {
-    let stack = TwoMacRemoteCreateStack::start().await;
-    let (parent_ref, parent_central_id, _parent_bearer) = stack
-        .mac_a
-        .start_operator_session(
-            "019a0000-0000-7000-8000-000000003001",
-            stack.workspace_a.clone(),
-            stack.mac_a.root.path(),
-        )
-        .await;
-
-    // Pause Mac B right before its RegisterFleetSession(CentralGrant) reaches Central.
-    let (arrived, release) = stack
-        .mac_b
-        .supervisor
-        .hold_before_initial_register_for_test()
-        .expect("hold hook");
-
-    let parent_creator = AuthenticatedSessionCreator::from_authenticated_caller(
-        &McpAuthenticatedCaller::Session(parent_ref.clone()),
-    )
-    .unwrap();
-    let mac_a_supervisor = stack.mac_a.supervisor.clone();
-    let mac_b_endpoint = stack.mac_b.endpoint.clone();
-    let mac_b_dir = stack.mac_b.root.path().to_string_lossy().into_owned();
-    let create_task = tokio::spawn(async move {
-        mac_a_supervisor
-            .create_remote_from_authenticated_session(
-                ConversationCreateRequest {
-                    operation_id: OperationId::try_from(
-                        "019a0000-0000-7000-8000-000000003002".to_owned(),
-                    )
-                    .unwrap(),
-                    endpoint: mac_b_endpoint,
-                    generation: None,
-                    working_directory: ProviderWorkingDirectory::try_from(mac_b_dir).unwrap(),
-                    created_by: ProviderIdentity::Session(parent_ref.clone()),
-                    approver: ProviderIdentity::Session(parent_ref),
-                    requested_policy: ProviderRequestedPolicy {
-                        access: RouterAccess::WorkspaceWrite,
-                    },
-                    settings: Some(ProviderRequestedSettings {
-                        mode: Some("acceptEdits".to_owned()),
-                        model: None,
-                        effort: None,
-                        fast: None,
-                    }),
-                    work_roots: Vec::new(),
-                },
-                parent_creator,
-                None,
-                Duration::from_secs(15),
-            )
-            .await
-    });
-
-    // Wait until Central minted the grant, dispatched CallMac(CreateSession) to Mac B,
-    // and Mac B spawned the ACP session and paused right before RegisterFleetSession.
-    arrived
-        .await
-        .expect("Mac B reached RegisterFleetSession hold");
-
-    // End the Parent session on Mac A while Mac B's grant is in flight!
-    let link_a = stack
-        .mac_a
-        .mac
-        .system
-        .central_calls()
-        .registered_link()
-        .unwrap();
-    let ended = stack
-        .mac_a
-        .mac
-        .system
-        .central_calls()
-        .call_on::<EndFleetSessionRpc>(
-            &link_a,
-            link_a.enrollment().organization_id.clone(),
-            EndFleetSession {
-                target: EndSessionTarget::CentralId {
-                    session_id: parent_central_id.clone(),
-                },
-                cause: RouterEndCause::EndedForGood {},
-            },
-            stack.clock.monotonic_now().after(Duration::from_secs(5)),
-        )
-        .await;
-    assert!(matches!(ended, CentralWorkOutcome::Answered(_)));
-
-    // Release Mac B's RegisterFleetSession -> Central MUST fence with SessionEnded!
-    let _ = release.send(());
-    let outcome = create_task.await.expect("create task joins");
-    assert!(
-        outcome.is_err(),
-        "in-flight remote create grant must be fenced after parent ended: {outcome:?}"
-    );
-
-    // Confirm ZERO delegate rows were committed on Central for the ended parent.
-    let runtime = stack
-        .central
-        .host
-        .central(&stack.central.organization_id)
-        .await
-        .unwrap();
-    let delegate_rows = runtime
-        .runtime()
-        .statement_host()
-        .read(Statement {
-            sql: "SELECT delegate_session_id FROM actor_delegates WHERE parent_session_id = ?",
-            args: vec![SqlValue::Text(parent_central_id.to_string())],
-        })
-        .await
-        .unwrap()
-        .rows;
-    assert!(
-        delegate_rows.is_empty(),
-        "fenced create must commit zero delegates"
-    );
 
     stack.close().await;
 }

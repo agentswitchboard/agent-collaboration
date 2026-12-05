@@ -1,6 +1,11 @@
 //! Workerd socket wiring and strictly decoded private person attachments.
 
-use super::{CentralObject, workspace_link_text::write_central_text};
+use super::{
+    CentralObject,
+    workspace_link_text::write_central_text,
+    workspace_pending_mac_calls::PendingMacCalls,
+    workspace_socket_attachment::{SOCKET_TAG_PREFIX, socket_open, socket_tag},
+};
 use central_link_protocol::{PersonLinkCloseCode, encode_central_egress};
 use collaboration_central_core::{
     PersonClientType, PersonConnectionState, PersonLinkAdmission, PersonLinkReply, PersonRevision,
@@ -8,7 +13,9 @@ use collaboration_central_core::{
     central_link_gate::{CentralLinkRoute, LINK_SUBPROTOCOL},
 };
 use fleet_identity_protocol::OrganizationId;
-use fleet_runtime_ports::Clock;
+use fleet_runtime_ports::{Clock, IdSource};
+use futures_util::future::{Either, select};
+use std::pin::pin;
 use worker::{
     Request, Response, Result, State, WebSocket, WebSocketIncomingMessage, WebSocketPair,
 };
@@ -50,10 +57,13 @@ impl CentralObject {
         };
         let pair = WebSocketPair::new()?;
         pair.server.serialize_attachment(&attachment)?;
+        let physical_tag = format!("{SOCKET_TAG_PREFIX}{}", self.link_ids.new_id());
         match runtime
             .register_person_socket(&attachment, || {
-                self.state
-                    .accept_websocket_with_tags(&pair.server, &[PERSON_SOCKET_TAG]);
+                self.state.accept_websocket_with_tags(
+                    &pair.server,
+                    &[PERSON_SOCKET_TAG, physical_tag.as_str()],
+                );
             })
             .await
         {
@@ -76,20 +86,36 @@ impl CentralObject {
         incoming: WebSocketIncomingMessage,
     ) -> Result<()> {
         let Some(attachment) = read_attachment(&socket) else {
-            return reconnect(&socket);
+            return self.close_person_reconnect(&socket);
         };
         self.check_physical_organization(attachment.organization())?;
         #[cfg(feature = "test-support")]
         super::signin_launcher_controls::sample_clock(self, attachment.organization()).await?;
         let mut connection = PersonConnectionState::Admitted(attachment);
         let Some(attachment) = connection.check_time(self.clock.now().unix_millis()) else {
-            return reconnect(&socket);
+            return self.close_person_reconnect(&socket);
         };
         let runtime = self.runtime(attachment.organization().clone()).await?;
         let Some(text) = self.machine_text(&socket, incoming)? else {
             return Ok(());
         };
-        match runtime.handle_person_link_text(attachment, &text).await {
+        let Some(tag) = socket_tag(&self.state, &socket) else {
+            return self.close_person_reconnect(&socket);
+        };
+        let stopped = self.pending_mac_calls.socket_ended(tag);
+        if !socket_open(&socket) {
+            return Ok(());
+        }
+        let outcome = match select(
+            stopped,
+            pin!(runtime.handle_person_link_text(attachment, &text)),
+        )
+        .await
+        {
+            Either::Left(_) => return Ok(()),
+            Either::Right((outcome, _)) => outcome,
+        };
+        match outcome {
             Ok(PersonLinkReply::Frames(frames)) => {
                 for frame in frames {
                     let text = encode_central_egress(&frame)
@@ -98,26 +124,51 @@ impl CentralObject {
                 }
                 Ok(())
             }
-            Ok(PersonLinkReply::Reconnect) => reconnect(&socket),
-            Ok(PersonLinkReply::ProtocolViolation) => {
-                socket.close(Some(1008), Some("unsupported person frame"))
-            }
-            Err(_) => socket.close(Some(1011), Some("central unavailable")),
+            Ok(PersonLinkReply::Reconnect) => self.close_person_reconnect(&socket),
+            Ok(PersonLinkReply::ProtocolViolation) => self.pending_mac_calls.close(
+                &self.state,
+                &socket,
+                1008,
+                Some("unsupported person frame"),
+            ),
+            Err(_) => self.pending_mac_calls.close(
+                &self.state,
+                &socket,
+                1011,
+                Some("central unavailable"),
+            ),
         }
+    }
+
+    fn close_person_reconnect(&self, socket: &WebSocket) -> Result<()> {
+        self.pending_mac_calls.close(
+            &self.state,
+            socket,
+            PersonLinkCloseCode::Reconnect.code(),
+            Some("reconnect"),
+        )
     }
 }
 
-pub(super) fn close_affected(state: &State, revision: &PersonRevision) {
+pub(super) fn close_affected(
+    state: &State,
+    pending_mac_calls: &PendingMacCalls,
+    revision: &PersonRevision,
+) {
     for socket in state.get_websockets_with_tag(PERSON_SOCKET_TAG) {
-        match read_attachment(&socket) {
+        let should_close = match read_attachment(&socket) {
             Some(attachment) => {
-                if PersonConnectionState::Admitted(attachment).observe_revision(revision) {
-                    let _ = reconnect(&socket);
-                }
+                PersonConnectionState::Admitted(attachment).observe_revision(revision)
             }
-            None => {
-                let _ = reconnect(&socket);
-            }
+            None => true,
+        };
+        if should_close {
+            let _ = pending_mac_calls.close(
+                state,
+                &socket,
+                PersonLinkCloseCode::Reconnect.code(),
+                Some("reconnect"),
+            );
         }
     }
 }
@@ -128,11 +179,4 @@ fn read_attachment(socket: &WebSocket) -> Option<PersonSocketAttachment> {
         .ok()
         .flatten()
         .filter(PersonSocketAttachment::is_well_formed)
-}
-
-fn reconnect(socket: &WebSocket) -> Result<()> {
-    socket.close(
-        Some(PersonLinkCloseCode::Reconnect.code()),
-        Some("reconnect"),
-    )
 }

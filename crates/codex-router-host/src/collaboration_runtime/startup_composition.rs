@@ -32,6 +32,7 @@ impl CollaborationRuntime {
             std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
             None,
             None,
+            false,
         ))
         .await
     }
@@ -62,6 +63,7 @@ impl CollaborationRuntime {
             worker_clock.clone(),
             host_inputs.message_roots,
             host_inputs.antigravity_conversations_directory,
+            true,
         ))
         .await?;
         crate::debug_readiness_timing::record_with_clock(
@@ -117,6 +119,7 @@ impl CollaborationRuntime {
             worker_clock,
             None,
             None,
+            false,
         ))
         .await
     }
@@ -134,6 +137,7 @@ impl CollaborationRuntime {
         worker_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
         message_roots: Option<HostMessageStartup>,
         antigravity_conversations_directory: Option<std::path::PathBuf>,
+        enforce_mcp_session_auth: bool,
     ) -> io::Result<Self> {
         let mut owner_human_id = inputs.owner_human_id.clone();
         let service_id = load_service_identity(&inputs.directory)?;
@@ -468,14 +472,17 @@ impl CollaborationRuntime {
             .with_schedules(schedule_tools)
             .with_keep_warm(keep_warm_tools);
         let shutdown = CancellationToken::new();
+        let mcp_token_authenticator = enforce_mcp_session_auth.then(|| {
+            std::sync::Arc::clone(&mcp_tokens)
+                as std::sync::Arc<dyn collaboration_contracts::SessionMcpTokenAuthenticator>
+        });
         let collaboration_api =
             collaboration_api.serve(&collaboration_mcp::CollaborationApiConfig {
                 application,
                 service_directory: inputs.directory.clone(),
                 native_definitions,
                 router_executable_check,
-                mcp_token_authenticator: Some(std::sync::Arc::clone(&mcp_tokens)
-                    as std::sync::Arc<dyn collaboration_contracts::SessionMcpTokenAuthenticator>),
+                mcp_token_authenticator,
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             });

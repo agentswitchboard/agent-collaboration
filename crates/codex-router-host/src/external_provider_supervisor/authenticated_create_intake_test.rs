@@ -37,6 +37,9 @@ use super::{
     },
     tests::fixture_session_key_custody,
 };
+#[path = "unproven_create_ingress_test.rs"]
+mod unproven_create_ingress_tests;
+
 use crate::{ExternalProviderRuntime, ExternalProviderSupervisor};
 
 #[tokio::test]
@@ -217,6 +220,8 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
             ..Default::default()
         }),
         work_roots: Vec::new(),
+
+        target_machine_id: None,
     };
     let workspace_id: collaboration_protocol::WorkspaceId =
         SESSION_WORKSPACE.parse().expect("workspace id");
