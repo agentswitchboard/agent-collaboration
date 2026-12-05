@@ -67,6 +67,29 @@ test("root manifest: only a changed workspace package version is version-only", 
     memberInheritsWorkspaceVersion('[package]\nname = "a"\nversion.workspace = false\n'),
     false,
   );
+  // TOML dates/times are compared by exact type and value, never collapsed as empty tables.
+  assert.deepEqual(
+    classifyWorkspaceManifestChange(
+      `${manifest("0.1.181")}[workspace.metadata]\nvalidation_cutoff = 2026-12-01\n`,
+      `${manifest("0.1.182")}[workspace.metadata]\nvalidation_cutoff = 2026-12-01\n`,
+    ),
+    { kind: "version_only", baseVersion: "0.1.181", headVersion: "0.1.182" },
+  );
+  for (const [baseMeta, headMeta] of [
+    ["validation_cutoff = 2026-12-01", "validation_cutoff = 2026-12-02"],
+    ["updated_at = 2026-12-01T10:00:00Z", "updated_at = 2026-12-01T11:00:00Z"],
+    ["updated_at = 2026-12-01T10:00:00", "updated_at = 2026-12-01T10:00:00Z"],
+    ["window = 09:00:00", "window = 10:00:00"],
+  ]) {
+    assert.deepEqual(
+      classifyWorkspaceManifestChange(
+        `${manifest("0.1.181")}[workspace.metadata]\n${baseMeta}\n`,
+        `${manifest("0.1.182")}[workspace.metadata]\n${headMeta}\n`,
+      ),
+      { kind: "other" },
+      `${baseMeta} -> ${headMeta}`,
+    );
+  }
 });
 
 test("lockfile: only local workspace member versions may differ", (): void => {

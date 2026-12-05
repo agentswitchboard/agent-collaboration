@@ -473,3 +473,88 @@ test("quota TUI support and Worker tooling run their stages without a full fallb
   assert.equal(workerScript.runQuota, false);
   assert.equal(workerScript.runTests, false);
 });
+
+test("CI workflow Worker-lane guards retain runWorker through transitive imports", (): void => {
+  const workflowFiles: Readonly<Record<string, string>> = {
+    ".github/workflows/ci.yml": [
+      "name: Validate changes",
+      "jobs:",
+      "  checks:",
+      "    steps:",
+      "      - run: node verification/tooling/prepare-sqlx.ts --check",
+      "  wasm-builder:",
+      "    steps:",
+      "      - run: node verification/tooling/check-central-worker-bundle.ts production",
+    ].join("\n"),
+    "verification/tooling/prepare-sqlx.ts": 'import { sqlxPaths } from "./sqlx-helper.ts";\n',
+    "verification/tooling/sqlx-helper.ts": "export const sqlxPaths = [];\n",
+    "verification/tooling/check-central-worker-bundle.ts": [
+      'import { conformanceMarkers } from "./worker-bundle-markers.ts";',
+      'import { retiredMarkers } from "./worker-retired-markers.ts";',
+      'import { testSupportMarkers } from "./worker-test-support-markers.ts";',
+    ].join("\n"),
+    "verification/tooling/worker-bundle-markers.ts": "export const conformanceMarkers = [];\n",
+    "verification/tooling/worker-retired-markers.ts": "export const retiredMarkers = [];\n",
+    "verification/tooling/worker-test-support-markers.ts":
+      "export const testSupportMarkers = [];\n",
+  };
+  const liveIndex = buildVerificationInputIndex({
+    trackedPaths: Object.keys(workflowFiles),
+    readText: (path) => workflowFiles[path],
+  });
+  const emptyMetadata: WorkspaceMetadata = { workspace_members: [], packages: [] };
+
+  for (const marker of [
+    "verification/tooling/worker-bundle-markers.ts",
+    "verification/tooling/worker-retired-markers.ts",
+    "verification/tooling/worker-test-support-markers.ts",
+  ]) {
+    const selected = deriveCiPlanFromInputs({
+      eventName: "pull_request",
+      changedPaths: [marker],
+      metadata: emptyMetadata,
+      repositoryRoot: "/repo",
+      workspaceManifest: { kind: "unchanged" },
+      lockfile: { kind: "unchanged" },
+      verificationInputs: liveIndex,
+    });
+    assert.equal(selected.mode, "scoped", marker);
+    assert.equal(selected.runRust, true, marker);
+    assert.equal(selected.runWorker, true, marker);
+    assert.deepEqual(selected.workerTriggers, ["worker_tooling"], marker);
+  }
+
+  // Generic non-Worker guard helpers stay Rust-scoped without starting Worker jobs.
+  const sqlxHelperPlan = deriveCiPlanFromInputs({
+    eventName: "pull_request",
+    changedPaths: ["verification/tooling/sqlx-helper.ts"],
+    metadata: emptyMetadata,
+    repositoryRoot: "/repo",
+    workspaceManifest: { kind: "unchanged" },
+    lockfile: { kind: "unchanged" },
+    verificationInputs: liveIndex,
+  });
+  assert.equal(sqlxHelperPlan.mode, "scoped");
+  assert.equal(sqlxHelperPlan.runRust, true);
+  assert.equal(sqlxHelperPlan.runWorker, false);
+
+  // Even if a Worker marker module is deleted in the PR, the importing guard keeps Worker enabled.
+  const withoutMarkerIndex = buildVerificationInputIndex({
+    trackedPaths: Object.keys(workflowFiles).filter(
+      (path) => path !== "verification/tooling/worker-bundle-markers.ts",
+    ),
+    readText: (path) => workflowFiles[path],
+  });
+  const deletedMarkerPlan = deriveCiPlanFromInputs({
+    eventName: "pull_request",
+    changedPaths: ["verification/tooling/worker-bundle-markers.ts"],
+    metadata: emptyMetadata,
+    repositoryRoot: "/repo",
+    workspaceManifest: { kind: "unchanged" },
+    lockfile: { kind: "unchanged" },
+    verificationInputs: withoutMarkerIndex,
+  });
+  assert.equal(deletedMarkerPlan.mode, "scoped");
+  assert.equal(deletedMarkerPlan.runWorker, true);
+  assert.deepEqual(deletedMarkerPlan.workerTriggers, ["worker_tooling"]);
+});

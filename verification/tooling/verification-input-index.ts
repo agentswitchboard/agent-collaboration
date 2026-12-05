@@ -19,6 +19,8 @@ export interface VerificationInputIndex {
   consumersOf(path: string): ReadonlySet<string>;
   /** A guard script a CI job runs (named in the CI workflow), or a module it imports. */
   isCiGuardInput(path: string): boolean;
+  /** A Worker-job guard script (`wasm-builder` / `worker-shards`), or a module it imports. */
+  isWorkerGuardInput(path: string): boolean;
   /** A Central Worker TypeScript target the Worker job runs, or a module it imports. */
   isWorkerTargetInput(path: string): boolean;
   /**
@@ -88,6 +90,37 @@ function forwardClosure(
     for (const next of imports.get(current) ?? []) queue.push(next);
   }
   return closure;
+}
+
+const workerCiJobs = new Set(["wasm-builder", "worker-shards"]);
+
+function collectCiGuardRoots(ciText: string): {
+  readonly allGuardRoots: readonly string[];
+  readonly workerGuardRoots: readonly string[];
+} {
+  const allGuardRoots: string[] = [];
+  const workerGuardRoots: string[] = [];
+  let inJobs = false;
+  let currentJob: string | undefined;
+
+  for (const line of ciText.split(/\r?\n/)) {
+    if (/^[A-Za-z0-9_-]+:/.test(line)) {
+      inJobs = /^jobs:\s*(?:#.*)?$/.test(line);
+      currentJob = undefined;
+    } else if (inJobs) {
+      const jobMatch = /^ {2}([A-Za-z0-9_-]+):\s*(?:#.*)?$/.exec(line);
+      if (jobMatch !== null) currentJob = jobMatch[1];
+    }
+    for (const match of line.matchAll(verificationMention)) {
+      const mention = trimMention(match[0]);
+      if (!importableExtensions.test(mention)) continue;
+      allGuardRoots.push(mention);
+      if (currentJob !== undefined && workerCiJobs.has(currentJob)) {
+        workerGuardRoots.push(mention);
+      }
+    }
+  }
+  return { allGuardRoots, workerGuardRoots };
 }
 
 function collectPackageVersionMetadata(snapshot: RepositorySnapshot): {
@@ -188,11 +221,11 @@ export function buildVerificationInputIndex(snapshot: RepositorySnapshot): Verif
     return consumers;
   }
 
-  const ciText = snapshot.readText(ciWorkflowPath) ?? "";
-  const guardRoots = [...ciText.matchAll(verificationMention)]
-    .map((match) => trimMention(match[0]))
-    .filter((mention) => importableExtensions.test(mention));
-  const guardInputs = forwardClosure(guardRoots, imports);
+  const { allGuardRoots, workerGuardRoots } = collectCiGuardRoots(
+    snapshot.readText(ciWorkflowPath) ?? "",
+  );
+  const guardInputs = forwardClosure(allGuardRoots, imports);
+  const workerGuardInputs = forwardClosure(workerGuardRoots, imports);
   const workerTargetInputs = forwardClosure(
     snapshot.trackedPaths.filter((path) => path.startsWith(workerTargetDirectory)),
     imports,
@@ -204,6 +237,7 @@ export function buildVerificationInputIndex(snapshot: RepositorySnapshot): Verif
   return {
     consumersOf,
     isCiGuardInput: (path) => guardInputs.has(path),
+    isWorkerGuardInput: (path) => workerGuardInputs.has(path),
     isWorkerTargetInput: (path) =>
       path.startsWith(workerTargetDirectory) || workerTargetInputs.has(path),
     owningPackageDirectory: (path) =>

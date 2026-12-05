@@ -101,7 +101,8 @@ export function classifyChangedPath(
   if (isGlobalFullPath(path)) return { kind: "full", reason: `global input ${path}` };
   if (path === "Cargo.toml" || path === "Cargo.lock") return { kind: "workspace_manifest" };
 
-  let worker = isWorkerToolingPath(path) || index.isWorkerTargetInput(path);
+  let worker =
+    isWorkerToolingPath(path) || index.isWorkerTargetInput(path) || index.isWorkerGuardInput(path);
   let quota = isQuotaSupportPath(path);
   const ciGuard = index.isCiGuardInput(path);
   const rustPaths: string[] = [];

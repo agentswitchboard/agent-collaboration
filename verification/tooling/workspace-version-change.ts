@@ -1,4 +1,4 @@
-import { parse as parseToml } from "smol-toml";
+import { parse as parseToml, TomlDate } from "smol-toml";
 
 /** How the root Cargo.toml changed between the base and head revisions. */
 export type WorkspaceManifestChange =
@@ -21,11 +21,34 @@ export type LockfileChange =
 type TomlTable = Record<string, unknown>;
 
 function isTable(value: unknown): value is TomlTable {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function cloneContainer(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => cloneContainer(item));
+  if (!isTable(value)) return value;
+  const copy: TomlTable = {};
+  for (const [key, entry] of Object.entries(value)) {
+    copy[key] = cloneContainer(entry);
+  }
+  return copy;
 }
 
 function deepEqual(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
+  if (left instanceof TomlDate && right instanceof TomlDate) {
+    return (
+      left.isValid() &&
+      right.isValid() &&
+      left.isDate() === right.isDate() &&
+      left.isTime() === right.isTime() &&
+      left.isDateTime() === right.isDateTime() &&
+      left.isLocal() === right.isLocal() &&
+      left.toISOString() === right.toISOString()
+    );
+  }
   if (Array.isArray(left) && Array.isArray(right)) {
     return (
       left.length === right.length && left.every((item, index) => deepEqual(item, right[index]))
@@ -80,7 +103,7 @@ export function classifyWorkspaceManifestChange(
     return { kind: "other" };
   }
   const withoutVersion = (manifest: TomlTable): TomlTable => {
-    const copy = structuredClone(manifest);
+    const copy = cloneContainer(manifest) as TomlTable;
     const workspace = copy.workspace;
     if (isTable(workspace) && isTable(workspace.package)) delete workspace.package.version;
     return copy;
@@ -117,7 +140,7 @@ export function classifyLockfileChange(
     return versions;
   };
   const withoutLocalVersions = (lock: TomlTable): TomlTable => {
-    const copy = structuredClone(lock);
+    const copy = cloneContainer(lock) as TomlTable;
     for (const entry of Array.isArray(copy.package) ? copy.package : []) {
       if (!isTable(entry) || entry.source !== undefined) continue;
       if (typeof entry.name === "string" && workspaceMemberNames.has(entry.name)) {
