@@ -84,6 +84,7 @@ where
                     Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
                 },
                 committed_delivery: None,
+                mail_ready: Vec::new(),
                 completion: None,
             }),
         },
@@ -143,12 +144,24 @@ where
                     ids.as_ref(),
                     |transaction, target| {
                         Box::pin(async move {
-                            Ok(matches!(
-                                SessionService::in_transaction(transaction)
+                            Ok(
+                                match SessionService::in_transaction(transaction)
                                     .recipient_standing(target)
-                                    .await?,
-                                SessionRecipientStanding::Live { .. }
-                            ))
+                                    .await?
+                                {
+                                    SessionRecipientStanding::Live { session_id } => {
+                                        collaboration_central_core::AdmittedScheduleRecipient::Admitted {
+                                            central_session_id: Some(session_id),
+                                        }
+                                    }
+                                    SessionRecipientStanding::Missing
+                                    | SessionRecipientStanding::Ended
+                                    | SessionRecipientStanding::Detached { .. }
+                                    | SessionRecipientStanding::WorkspaceNotAllowed => {
+                                        collaboration_central_core::AdmittedScheduleRecipient::Refused
+                                    }
+                                },
+                            )
                         })
                     },
                 )

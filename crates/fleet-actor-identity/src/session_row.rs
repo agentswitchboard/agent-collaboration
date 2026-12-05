@@ -5,22 +5,26 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_engine_model::{EngineTime, supported_time};
 use central_storage::{CorruptReason, StoreFailure};
 use fleet_identity_protocol::{
-    EndedSessionCause, EnrollmentId, HarnessKind, SessionKind, SessionTime,
+    AttachmentGeneration, EndedSessionCause, EnrollmentId, HarnessKind, SessionKind, SessionTime,
 };
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
 
 use crate::{
-    RecordedSessionCreator, RegisteredSession, SecretBindingState, SessionLaunch,
-    SessionSecretHash, SessionState,
+    RecordedSessionCreator, RegisteredSession, SecretBindingState, SessionAttachment,
+    SessionLaunch, SessionSecretHash, SessionState,
 };
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct StoredSessionRow {
     pub(super) central_session_id: String,
-    pub(super) machine_id: String,
-    pub(super) enrollment_id: String,
-    pub(super) agent_session_id: String,
+    pub(super) launch_machine_id: String,
+    pub(super) launch_enrollment_id: String,
+    pub(super) launch_agent_session_id: String,
+    pub(super) current_machine_id: String,
+    pub(super) current_enrollment_id: String,
+    pub(super) current_agent_session_id: String,
+    pub(super) attachment_generation: i64,
     pub(super) workspace_id: String,
     pub(super) agent_program: String,
     pub(super) session_kind: String,
@@ -68,20 +72,35 @@ impl StoredSessionRow {
         }
         let launch = SessionLaunch {
             session_id,
-            machine_id: parse::<MachineId>(&self.machine_id, "machine_id")?,
-            enrollment_id: EnrollmentId::try_from(self.enrollment_id)
-                .map_err(|_| corrupt("enrollment_id"))?,
-            agent_session_id: parse::<SessionId>(&self.agent_session_id, "agent_session_id")?,
+            machine_id: parse::<MachineId>(&self.launch_machine_id, "launch_machine_id")?,
+            enrollment_id: EnrollmentId::try_from(self.launch_enrollment_id)
+                .map_err(|_| corrupt("launch_enrollment_id"))?,
+            agent_session_id: parse::<SessionId>(
+                &self.launch_agent_session_id,
+                "launch_agent_session_id",
+            )?,
             workspace_id: parse::<WorkspaceId>(&self.workspace_id, "workspace_id")?,
             creator,
             agent_program: decode_program(&self.agent_program)?,
             kind,
+        };
+        let attachment = SessionAttachment {
+            machine_id: parse::<MachineId>(&self.current_machine_id, "current_machine_id")?,
+            enrollment_id: EnrollmentId::try_from(self.current_enrollment_id)
+                .map_err(|_| corrupt("current_enrollment_id"))?,
+            agent_session_id: parse::<SessionId>(
+                &self.current_agent_session_id,
+                "current_agent_session_id",
+            )?,
+            generation: AttachmentGeneration::try_from(self.attachment_generation)
+                .map_err(|_| corrupt("attachment_generation"))?,
         };
         let decoded_hash = URL_SAFE_NO_PAD
             .decode(self.secret_hash)
             .map_err(|_| corrupt("secret_hash"))?;
         let session = RegisteredSession {
             launch,
+            attachment,
             secret_hash: SessionSecretHash(
                 decoded_hash
                     .try_into()
@@ -96,6 +115,10 @@ impl StoredSessionRow {
             self.settled_at,
         ) {
             ("active", None, None) => Ok(SessionState::Active(session)),
+            ("detached", None, None) => Ok(SessionState::Detached {
+                detached_at: session.registered_at,
+                session,
+            }),
             ("ended", Some(cause), Some(at)) => {
                 let at = decode_time(at)?;
                 if at < session.registered_at {
@@ -107,7 +130,7 @@ impl StoredSessionRow {
                     at,
                 })
             }
-            ("active" | "ended", _, _) => Err(corrupt("session_state")),
+            ("active" | "detached" | "ended", _, _) => Err(corrupt("session_state")),
             _ => Err(unknown("session_state")),
         }
     }

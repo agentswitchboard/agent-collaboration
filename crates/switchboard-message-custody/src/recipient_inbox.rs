@@ -29,10 +29,12 @@ pub(crate) enum InboxOffer {
         message: Box<DirectOfferMessage>,
         time_left: TimeLeft,
         arrived_at: Timestamp,
+        target_generation: Option<u64>,
     },
     System {
         message: Box<MessageRecord>,
         arrived_at: Timestamp,
+        target_generation: Option<u64>,
     },
 }
 
@@ -65,12 +67,14 @@ impl InboxOffer {
         delivery: DeliveryMessage,
         time_left: Option<TimeLeft>,
         arrived_at: Timestamp,
+        target_generation: Option<u64>,
     ) -> Result<Self, InboxCustodyError> {
         match (delivery, time_left) {
             (DeliveryMessage::Direct(message), Some(time_left)) => Ok(Self::Direct {
                 message: Box::new(message),
                 time_left,
                 arrived_at,
+                target_generation,
             }),
             // A board notice carries at least one change, as Central requires of the notices
             // it writes; an empty one is refused, never kept and told as activity.
@@ -86,11 +90,23 @@ impl InboxOffer {
                 Ok(Self::System {
                     message: Box::new(message),
                     arrived_at,
+                    target_generation,
                 })
             }
             (DeliveryMessage::Direct(_), None) | (DeliveryMessage::System(_), _) => {
                 Err(InboxCustodyError::InvalidOffer)
             }
+        }
+    }
+
+    fn target_generation(&self) -> Option<u64> {
+        match self {
+            Self::Direct {
+                target_generation, ..
+            }
+            | Self::System {
+                target_generation, ..
+            } => *target_generation,
         }
     }
 
@@ -120,6 +136,7 @@ impl InboxOffer {
                 message,
                 time_left,
                 arrived_at,
+                ..
             } => {
                 let DirectOfferBody::Direct {
                     body,
@@ -211,8 +228,13 @@ impl RecipientInbox {
         incoming: central_link_client::ValidatedDeliveryOffer,
         arrived_at: Timestamp,
     ) -> Result<InboxOffer, InboxCustodyError> {
-        let (message, time_left) = incoming.into_parts();
-        let offer = InboxOffer::from_delivery(*message, time_left, arrived_at)?;
+        let (message, time_left, target_generation) = incoming.into_parts_with_generation();
+        let offer = InboxOffer::from_delivery(
+            *message,
+            time_left,
+            arrived_at,
+            target_generation.map(central_link_protocol::AttachmentGeneration::get),
+        )?;
         let target = offer.target_session();
         if target.machine_id != self.machine_id {
             return Err(InboxCustodyError::WrongMachine(target.machine_id.clone()));
@@ -565,7 +587,13 @@ impl RecipientInbox {
         };
         match self
             .store
-            .record_delivery(&message, decision, arrival_ms, expiry)
+            .record_delivery_with_generation(
+                &message,
+                decision,
+                arrival_ms,
+                expiry,
+                offer.target_generation(),
+            )
             .await?
         {
             // The store commits the first decision and its pending receipt together.

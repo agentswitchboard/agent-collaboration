@@ -362,7 +362,7 @@ pub(super) async fn exercise_cadence_change_after_clock_rollback(f: &mut Fixture
     let area = f.area(46301).await;
     let thread = f.thread(46302, area).await;
     let r = f.host.central(&f.caller.organization_id).await;
-    let actors = r.statement_host().read(Statement {sql:"SELECT central_session_id FROM actor_machine_sessions WHERE agent_session_id='rollback-cadence'",args:vec![]}).await.unwrap();
+    let actors = r.statement_host().read(Statement {sql:"SELECT central_session_id FROM actor_machine_sessions WHERE current_agent_session_id='rollback-cadence'",args:vec![]}).await.unwrap();
     assert_eq!(actors.rows.len(), 1);
     let actor = actors.rows[0][0].clone();
     let central_storage::SqlValue::Text(actor_id) = &actor else {

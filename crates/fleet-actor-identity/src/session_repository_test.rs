@@ -50,21 +50,32 @@ fn when() -> EngineTime {
     AT.parse().unwrap()
 }
 
+struct TestIds(u64);
+impl central_engine_model::IdSource for TestIds {
+    fn next_id(&mut self) -> uuid::Uuid {
+        self.0 += 1;
+        format!("019ac1b0-0000-7000-8000-{:012x}", self.0)
+            .parse()
+            .unwrap()
+    }
+}
+
 fn session(secret: u8, binding: SecretBindingState) -> RegisteredSession {
-    RegisteredSession {
-        launch: SessionLaunch {
-            session_id: "019ac1b0-0000-7000-8000-000000000002".parse().unwrap(),
-            machine_id: "019ac1b0-0000-7000-8000-000000000003".parse().unwrap(),
-            enrollment_id: EnrollmentId::try_from(
-                "019ac1b0-0000-7000-8000-000000000004".to_owned(),
-            )
+    let launch = SessionLaunch {
+        session_id: "019ac1b0-0000-7000-8000-000000000002".parse().unwrap(),
+        machine_id: "019ac1b0-0000-7000-8000-000000000003".parse().unwrap(),
+        enrollment_id: EnrollmentId::try_from("019ac1b0-0000-7000-8000-000000000004".to_owned())
             .unwrap(),
-            agent_session_id: "agent-session".parse().unwrap(),
-            workspace_id: WORKSPACE.parse().unwrap(),
-            creator: RecordedSessionCreator::Operator,
-            agent_program: HarnessKind::Codex,
-            kind: SessionKind::Ordinary {},
-        },
+        agent_session_id: "agent-session".parse().unwrap(),
+        workspace_id: WORKSPACE.parse().unwrap(),
+        creator: RecordedSessionCreator::Operator,
+        agent_program: HarnessKind::Codex,
+        kind: SessionKind::Ordinary {},
+    };
+    let attachment = crate::SessionAttachment::initial_from_launch(&launch);
+    RegisteredSession {
+        launch,
+        attachment,
         secret_hash: SessionSecretHash::from_secret(&SessionSecret::from_bytes(&[secret; 32]))
             .unwrap(),
         binding,
@@ -84,13 +95,14 @@ async fn a_rotation_and_a_confirmation_from_one_snapshot_never_both_commit() {
     for rotation_first in [true, false] {
         // Arrange: both decisions read the session unconfirmed with secret 1.
         let mut connection = migrated().await;
+        let mut ids = TestIds(100);
         let snapshot = SessionState::Active(session(1, SecretBindingState::Unconfirmed));
         let rotated = SessionState::Active(session(2, SecretBindingState::Unconfirmed));
         let confirmed = SessionState::Active(session(1, SecretBindingState::Confirmed));
         let mut lent = Lent(&mut connection);
         let mut repository = SessionRepository { tx: &mut lent };
         repository
-            .persist(&SessionState::Missing, &snapshot, when())
+            .persist(&SessionState::Missing, &snapshot, when(), &mut ids)
             .await
             .unwrap();
 
@@ -100,8 +112,10 @@ async fn a_rotation_and_a_confirmation_from_one_snapshot_never_both_commit() {
         } else {
             (&confirmed, &rotated)
         };
-        let landed = repository.persist(&snapshot, first, when()).await;
-        let lost = repository.persist(&snapshot, second, when()).await;
+        let landed = repository.persist(&snapshot, first, when(), &mut ids).await;
+        let lost = repository
+            .persist(&snapshot, second, when(), &mut ids)
+            .await;
 
         // Assert
         assert!(landed.is_ok(), "{landed:?}");
@@ -124,16 +138,17 @@ async fn a_rotation_and_a_confirmation_from_one_snapshot_never_both_commit() {
 async fn a_confirmed_or_ended_secret_is_never_rotated() {
     // Arrange
     let mut connection = migrated().await;
+    let mut ids = TestIds(200);
     let unconfirmed = SessionState::Active(session(1, SecretBindingState::Unconfirmed));
     let confirmed = SessionState::Active(session(1, SecretBindingState::Confirmed));
     let mut lent = Lent(&mut connection);
     let mut repository = SessionRepository { tx: &mut lent };
     repository
-        .persist(&SessionState::Missing, &unconfirmed, when())
+        .persist(&SessionState::Missing, &unconfirmed, when(), &mut ids)
         .await
         .unwrap();
     repository
-        .persist(&unconfirmed, &confirmed, when())
+        .persist(&unconfirmed, &confirmed, when(), &mut ids)
         .await
         .unwrap();
 
@@ -143,6 +158,7 @@ async fn a_confirmed_or_ended_secret_is_never_rotated() {
             &unconfirmed,
             &SessionState::Active(session(2, SecretBindingState::Unconfirmed)),
             when(),
+            &mut ids,
         )
         .await;
     // A rotation of a confirmed secret is not a transition at all.
@@ -151,6 +167,7 @@ async fn a_confirmed_or_ended_secret_is_never_rotated() {
             &confirmed,
             &SessionState::Active(session(2, SecretBindingState::Confirmed)),
             when(),
+            &mut ids,
         )
         .await;
 

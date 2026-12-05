@@ -270,7 +270,7 @@ pub async fn check_live_timer_recipients(
     ));
     assert_eq!(
         read(Statement {
-            sql: "SELECT session_state,state FROM actor_machine_sessions s JOIN login_machine_allowances a USING (machine_id,workspace_id) WHERE central_session_id=?",
+            sql: "SELECT session_state,state FROM actor_machine_sessions s JOIN login_machine_allowances a ON a.machine_id = s.current_machine_id AND a.workspace_id = s.workspace_id WHERE central_session_id=?",
             args: vec![text(central_session_id.as_str())],
         }).await?.rows,
         vec![vec![text("active"), text("withdrawn")]],

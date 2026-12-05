@@ -15,22 +15,33 @@ fn saturation_and_competing_claims_survive_attachment_round_trip() {
     let mut offers = SocketDirectMailOffers::default();
     let now: Timestamp = "2026-11-23T22:00:00Z".parse().unwrap();
     let cutoff: Timestamp = "2026-11-23T22:15:00Z".parse().unwrap();
+    let gen1 = Some(AttachmentGeneration::INITIAL);
     for ordinal in 0..SOCKET_DIRECT_MAIL_LIMIT {
-        assert_eq!(offers.claim(&message(ordinal), cutoff), Ok(()));
+        assert_eq!(offers.claim(&message(ordinal), cutoff, gen1), Ok(()));
     }
     let waiting = message(SOCKET_DIRECT_MAIL_LIMIT);
-    assert_eq!(offers.claim(&waiting, cutoff), Err(NotOffered::Deferred));
+    assert_eq!(
+        offers.claim(&waiting, cutoff, gen1),
+        Err(NotOffered::Deferred)
+    );
 
     let persisted = serde_json::to_vec(&offers).unwrap();
     let mut reawakened: SocketDirectMailOffers = serde_json::from_slice(&persisted).unwrap();
     assert!(!reawakened.take_deferred());
     assert_eq!(
-        reawakened.claim(&message(0), cutoff),
+        reawakened.claim(&message(0), cutoff, gen1),
+        Err(NotOffered::AlreadyOffered)
+    );
+    // ABA return at a higher attachment generation replaces the obsolete claim in place.
+    let gen3 = Some(AttachmentGeneration::try_from(3_u64).unwrap());
+    assert_eq!(reawakened.claim(&message(0), cutoff, gen3), Ok(()));
+    assert_eq!(
+        reawakened.claim(&message(0), cutoff, gen3),
         Err(NotOffered::AlreadyOffered)
     );
     reawakened.release(&message(0));
     assert!(reawakened.take_deferred());
-    assert_eq!(reawakened.claim(&waiting, cutoff), Ok(()));
+    assert_eq!(reawakened.claim(&waiting, cutoff, gen1), Ok(()));
 
     assert_eq!(
         reawakened.retirement_candidates(cutoff, false).count(),
@@ -38,7 +49,7 @@ fn saturation_and_competing_claims_survive_attachment_round_trip() {
     );
     assert_eq!(reawakened.retirement_candidates(now, false).count(), 0);
     assert_eq!(
-        reawakened.claim(&waiting, cutoff),
+        reawakened.claim(&waiting, cutoff, gen1),
         Err(NotOffered::AlreadyOffered)
     );
 }
@@ -47,8 +58,9 @@ fn saturation_and_competing_claims_survive_attachment_round_trip() {
 fn full_ledgers_leave_space_for_socket_authority_under_the_attachment_limit() {
     let mut mail = SocketDirectMailOffers::default();
     let cutoff: Timestamp = "2026-11-23T22:15:00Z".parse().unwrap();
+    let gen1 = Some(AttachmentGeneration::INITIAL);
     for ordinal in 0..SOCKET_DIRECT_MAIL_LIMIT {
-        assert_eq!(mail.claim(&message(ordinal), cutoff), Ok(()));
+        assert_eq!(mail.claim(&message(ordinal), cutoff, gen1), Ok(()));
     }
     let mut calls = SocketMacCallState::default();
     calls

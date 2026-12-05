@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE actor_machine_sessions\nSET session_state = 'detached',\n    updated_at = ?\nWHERE current_machine_id = ?\n  AND current_enrollment_id = ?\n  AND session_state = 'active'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "bba3adeb2b412e505954980901b4712b03b0320916b50f3f9146656705de8f18"
+}

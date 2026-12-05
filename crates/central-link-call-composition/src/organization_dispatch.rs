@@ -8,6 +8,7 @@ use crate::{
         ParentApprovalCall, ParentApprovalOperation, dispatch_parent_approval,
     },
     schedule_dispatch::{ScheduleLinkCall, dispatch_schedule_call},
+    session_reattach_dispatch::{authorize_session_reattachment, reattach_session},
     wake_dispatch::{WakeLinkCall, check_wake_target, dispatch_wake_call},
 };
 use central_engine_model::{Context, EngineTime};
@@ -54,7 +55,7 @@ mod person_approval_dispatch;
 #[path = "session_request_dispatch.rs"]
 mod session_request_dispatch;
 
-type FillSessionSecret = fn(&mut [u8; 32]) -> Result<(), SessionEntropyUnavailable>;
+pub(crate) type FillSessionSecret = fn(&mut [u8; 32]) -> Result<(), SessionEntropyUnavailable>;
 
 #[derive(Clone)]
 struct ApplyingInputs {
@@ -268,6 +269,27 @@ where
             .apply_deadline(organization, deadline)
     }
 
+    fn authorize_session_reattachment<'call>(
+        &'call self,
+        owner: collaboration_central_core::OwnerReattachAuthority,
+        request: fleet_identity_protocol::AuthorizeSessionReattachment,
+        floor_guards: Vec<central_storage::GuardedStatement>,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        fleet_identity_protocol::AuthorizeSessionReattachmentReply,
+                        StoreFailure,
+                    >,
+                > + Send
+                + 'call,
+        >,
+    > {
+        Box::pin(async move {
+            authorize_session_reattachment(&self.approvals, owner, request, floor_guards).await
+        })
+    }
+
     fn dispatch<'call>(
         &'call self,
         machine: &'call ValidatedMachineConnection,
@@ -277,7 +299,7 @@ where
         Box::pin(async move {
             match request {
                 CentralCall::WorkspaceCollaboration(_)
-                | CentralCall::SwitchboardBot(_)
+                | CentralCall::WorkspaceBot(_)
                 | CentralCall::RecordOwnerDecision(_) => Ok(TypedCallResult::Refused {
                     reason: LinkCallRefusal::NotPermitted,
                 }
@@ -291,7 +313,8 @@ where
                 | CentralCall::SetMachineWorkspaceAllowance(_)
                 | CentralCall::ListPersonApprovals(_)
                 | CentralCall::ReadPersonApproval(_)
-                | CentralCall::DecidePersonApproval(_) => Ok(TypedCallResult::Refused {
+                | CentralCall::DecidePersonApproval(_)
+                | CentralCall::AuthorizeSessionReattachment(_) => Ok(TypedCallResult::Refused {
                     reason: LinkCallRefusal::WrongTarget,
                 }
                 .into()),
@@ -353,6 +376,15 @@ where
                     .map(CentralCallWork::from),
                 CentralCall::EndFleetSession(request) => {
                     self.approval_delivery().end_session(machine, request).await
+                }
+                CentralCall::ReattachSession(request) => {
+                    reattach_session(
+                        &self.approval_delivery(),
+                        machine,
+                        request,
+                        self.inputs.fill_secret,
+                    )
+                    .await
                 }
                 CentralCall::ScheduleCommand(request) => {
                     let call = check_wake_target::<ScheduleCommandRpc>(machine, request);
@@ -537,7 +569,7 @@ where
     }
 }
 
-struct ApplyingIds<'input>(&'input dyn IdSource);
+pub(crate) struct ApplyingIds<'input>(pub(crate) &'input dyn IdSource);
 
 impl central_engine_model::IdSource for ApplyingIds<'_> {
     fn next_id(&mut self) -> uuid::Uuid {
@@ -545,7 +577,7 @@ impl central_engine_model::IdSource for ApplyingIds<'_> {
     }
 }
 
-struct ApplyingSecrets(FillSessionSecret);
+pub(crate) struct ApplyingSecrets(pub(crate) FillSessionSecret);
 
 impl SessionSecretSource for ApplyingSecrets {
     fn new_session_secret(&mut self) -> Result<SessionSecret, SessionServiceError> {

@@ -21,6 +21,7 @@ mod parent_session_dispatch;
 mod schedule_dispatch;
 #[cfg(feature = "test-support")]
 mod session_list_fixture;
+mod session_reattach_dispatch;
 mod wake_dispatch;
 
 pub use apply_failure::{

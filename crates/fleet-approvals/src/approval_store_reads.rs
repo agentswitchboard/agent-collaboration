@@ -177,11 +177,18 @@ pub(crate) async fn read_parent_approval_request(
         "src/queries/read_parent_approval_request.sql",
         organization_id = organization.as_str().to_owned(),
         request_id = request_id.as_str().to_owned(),
-        parent_machine = parent.enrollment.machine_id.as_str().to_owned(),
-        parent_enrollment = parent.enrollment.enrollment_id.as_str().to_owned(),
+        machine_id = parent.enrollment.machine_id.as_str().to_owned(),
+        enrollment_id = parent.enrollment.enrollment_id.as_str().to_owned(),
         parent_session = parent.session_id.as_str().to_owned(),
     );
-    read_visible_approval(transaction, statement, at).await
+    Ok(read_visible_approval(transaction, statement, at)
+        .await?
+        .filter(|record| {
+            record
+                .session_destinations
+                .iter()
+                .any(|destination| &destination.session == parent)
+        }))
 }
 
 pub(crate) async fn read_session_approval_page(
@@ -209,14 +216,23 @@ pub(crate) async fn read_session_approval_page(
             limit = portable_integer(count, "approval_request_destinations.session_page_limit")?,
         ))
     };
-    read_visible_page(
+    let records = read_visible_page(
         transaction,
         statement(1, 1)?,
         statement(0, limit_value)?,
         at,
         limit,
     )
-    .await
+    .await?;
+    Ok(records
+        .into_iter()
+        .filter(|record| {
+            record
+                .session_destinations
+                .iter()
+                .any(|destination| &destination.session == session)
+        })
+        .collect())
 }
 
 pub(crate) async fn read_indexed_approval_due_subject(

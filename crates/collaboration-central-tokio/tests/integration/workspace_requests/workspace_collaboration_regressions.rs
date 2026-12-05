@@ -175,7 +175,7 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
     ));
 
     let sender = runtime.runtime().statement_host().read(Statement {
-        sql: "SELECT central_session_id FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?",
+        sql: "SELECT central_session_id FROM actor_machine_sessions WHERE current_machine_id=? AND current_agent_session_id=?",
         args: vec![text(&pair.sess_a.machine_id), text(pair.sess_a.session_id.as_str())],
     }).await.unwrap();
     let [row] = sender.rows.as_slice() else {
@@ -192,7 +192,7 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
             .run_batch(StatementBatch {
                 statements: vec![GuardedStatement {
                     statement: Statement {
-                        sql: "DELETE FROM actor_machine_sessions WHERE machine_id = ? AND agent_session_id = ?",
+                        sql: "DELETE FROM actor_machine_sessions WHERE current_machine_id = ? AND current_agent_session_id = ?",
                         args: vec![
                             text(&pair.sess_a.machine_id),
                             text(pair.sess_a.session_id.as_str()),
@@ -229,7 +229,7 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
                 statements: vec![
                     GuardedStatement {
                         statement: Statement {
-                            sql: "INSERT INTO actor_machine_sessions (central_session_id, machine_id, enrollment_id, agent_session_id, workspace_id, agent_program, session_kind, creator_kind, creator_actor_id, secret_hash, secret_binding_state, session_state, registered_at, settled_cause, settled_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'codex', 'ordinary', 'operator', NULL, 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI', 'confirmed', 'active', ?, NULL, NULL, ?, ?)",
+                            sql: "INSERT INTO actor_machine_sessions (central_session_id, launch_machine_id, launch_enrollment_id, launch_agent_session_id, current_machine_id, current_enrollment_id, current_agent_session_id, attachment_generation, workspace_id, agent_program, session_kind, creator_kind, creator_actor_id, secret_hash, secret_binding_state, session_state, registered_at, settled_cause, settled_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?2, ?3, ?4, 1, ?5, 'codex', 'ordinary', 'operator', NULL, 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI', 'confirmed', 'active', ?6, NULL, NULL, ?7, ?8)",
                             args: vec![
                                 text(restored_central_session_id),
                                 text(&pair.machine_a),
@@ -245,7 +245,7 @@ pub(super) async fn verify_mixed_registration_cp1_and_cp3() {
                     },
                     GuardedStatement {
                         statement: Statement {
-                            sql: "DELETE FROM actor_machine_sessions WHERE machine_id = ? AND agent_session_id = ?",
+                            sql: "DELETE FROM actor_machine_sessions WHERE current_machine_id = ? AND current_agent_session_id = ?",
                             args: vec![
                                 text(&pair.sess_b.machine_id),
                                 text(pair.sess_b.session_id.as_str()),

@@ -6,8 +6,6 @@ FROM approval_lifecycle_requests AS requests
 LEFT JOIN approval_requests AS provenance ON provenance.approval_row_id = requests.approval_row_id
 LEFT JOIN actor_machine_sessions AS holder
     ON holder.central_session_id = requests.holder_session_id
-    AND holder.machine_id = requests.machine_id
-    AND holder.enrollment_id = requests.enrollment_id
 WHERE requests.organization_id = ?1 AND requests.machine_id = ?2 AND requests.enrollment_id = ?3
   AND holder_session_id = ?4 AND record_state = 'waiting'
 ORDER BY requests.approval_row_id

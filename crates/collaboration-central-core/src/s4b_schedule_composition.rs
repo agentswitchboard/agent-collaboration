@@ -67,7 +67,7 @@ pub struct FailedScheduleStart {
 }
 
 impl FailedScheduleStart {
-    pub async fn apply<T: CentralTransaction>(self, tx: &mut T) -> Result<(), StoreFailure>
+    pub async fn apply<T: CentralTransaction + Send>(self, tx: &mut T) -> Result<(), StoreFailure>
     where
         <T::Database as Database>::Arguments: IntoArguments<T::Database>,
         String:
@@ -124,7 +124,7 @@ pub struct S4bScheduleCommand {
 
 #[cfg(feature = "test-support")]
 impl S4bScheduleCommand {
-    pub async fn apply<T: CentralTransaction>(
+    pub async fn apply<T: CentralTransaction + Send>(
         self,
         tx: &mut T,
     ) -> Result<
@@ -152,7 +152,36 @@ impl S4bScheduleCommand {
                 &fleet_schedules::ScheduleActor::from(&self.command.caller),
                 &self.command.operation,
                 &mut context,
-                |_, _| Box::pin(async { Ok(true) }),
+                |transaction, target| {
+                    Box::pin(async move {
+                        use sqlx_core::row::Row;
+                        let row = sqlx_core::query::query::<T::Database>(
+                            "SELECT s.central_session_id
+                             FROM actor_machine_sessions AS s
+                             JOIN login_machine_approvals AS e ON e.approval_id = s.current_enrollment_id
+                             WHERE s.current_machine_id = ?1 AND s.current_agent_session_id = ?2
+                               AND s.session_state = 'active'
+                               AND e.state = 'enrolled' AND e.ended_at IS NULL",
+                        )
+                        .bind(target.machine_id.as_str().to_owned())
+                        .bind(target.session_id.as_str().to_owned())
+                        .fetch_optional(transaction.executor())
+                        .await
+                        .map_err(|_| StoreFailure::Unavailable)?;
+                        let central_session_id = row
+                            .map(|row| {
+                                let id: String = row
+                                    .try_get("central_session_id")
+                                    .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))?;
+                                id.parse::<workspace_ids::CentralSessionId>()
+                                    .map_err(|_| corrupt("actor_machine_sessions.central_session_id"))
+                            })
+                            .transpose()?;
+                        Ok(fleet_schedules::AdmittedScheduleRecipient::Admitted {
+                            central_session_id,
+                        })
+                    })
+                },
             )
             .await?
             .ok_or_else(|| corrupt("s4b schedule fixture recipient"))?;
@@ -287,7 +316,7 @@ impl S4bDueWork {
     }
 
     /// Applies the row under its own attempt record on the lent transaction.
-    pub async fn apply<T: CentralTransaction>(
+    pub async fn apply<T: CentralTransaction + Send>(
         self,
         transaction: &mut T,
         machine_connected: &(dyn Fn(&MachineId) -> bool + Sync),

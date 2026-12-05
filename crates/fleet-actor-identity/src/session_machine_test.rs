@@ -197,17 +197,17 @@ fn an_end_of_an_unknown_address_writes_nothing_and_a_repeat_end_repeats_its_sett
 }
 
 #[test]
-fn an_address_ended_by_its_enrollment_answers_address_ended_and_changes_nothing() {
-    // Arrange: stored active, read ended because its enrollment ended at 5.
+fn a_detached_session_on_an_ended_enrollment_answers_already_registered_and_changes_nothing() {
+    // Arrange: stored active, read detached because its enrollment ended at 5.
     let (active, _) = step(&SessionState::Missing, initial(1), 1, None);
 
     // Act
     let after_initial = step(&active, initial(2), 9, Some(5));
     let after_recovery = step(&active, recovery(3), 9, Some(5));
 
-    // Assert
-    assert_eq!(after_initial, (active.clone(), address_ended()));
-    assert_eq!(after_recovery, (active, address_ended()));
+    // Assert: enrollment loss detaches without terminally ending the address.
+    assert_eq!(after_initial, (active.clone(), already_registered()));
+    assert_eq!(after_recovery, (active, already_registered()));
 }
 
 #[test]
@@ -222,9 +222,9 @@ fn a_first_settlement_after_the_clock_moved_back_ends_at_the_registration() {
     // Act
     let (ended, answer) = step(&active, end(), 0, None);
     let (revoked, revoke_answer) = step(&active, SessionEvent::Revoke, 0, None);
-    let enrollment_ended = active.read_at(Some(when(0)));
+    let enrollment_detached = active.read_at(Some(when(0)));
 
-    // Assert: no ending is earlier than the registration it ends.
+    // Assert: no ending or detachment is earlier than the registration.
     assert_eq!(
         answer,
         SessionReceipt::End(EndFleetSessionReply::Settled {
@@ -233,12 +233,16 @@ fn a_first_settlement_after_the_clock_moved_back_ends_at_the_registration() {
             settlement: at_registration,
         })
     );
-    for state in [ended, revoked, enrollment_ended] {
+    for state in [ended, revoked] {
         let SessionState::Ended { at, .. } = state else {
             panic!("the session must read ended");
         };
         assert_eq!(at, when(60_000));
     }
+    let SessionState::Detached { detached_at, .. } = enrollment_detached else {
+        panic!("enrollment end must read detached");
+    };
+    assert_eq!(detached_at, when(60_000));
     assert!(matches!(
         revoke_answer,
         SessionReceipt::Revoke(RevokeSessionReply::Settled { .. })
@@ -246,45 +250,87 @@ fn a_first_settlement_after_the_clock_moved_back_ends_at_the_registration() {
 }
 
 #[test]
-fn an_ended_enrollment_reads_its_sessions_machine_revoked_from_its_end() {
+fn an_ended_enrollment_detaches_its_session_for_reattach_or_owner_revoke() {
     // Arrange
     let (active, _) = step(&SessionState::Missing, initial(1), 1, None);
+    let reattach_event = SessionEvent::Reattach {
+        target_machine_id: "019ac1b0-0000-7000-8000-000000000009".parse().unwrap(),
+        target_enrollment_id: "019ac1b0-0000-7000-8000-00000000000a"
+            .to_owned()
+            .try_into()
+            .unwrap(),
+        target_agent_session_id: "agent-moved".parse().unwrap(),
+        expected_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
+        candidate_secret: SessionSecret::from_bytes(&[7; 32]),
+    };
 
     // Act
-    let (ended, answer) = step(&active, end(), 9, Some(5));
+    let (after_end, end_answer) = step(&active, end(), 9, Some(5));
     let (revoked, revoke_answer) = step(&active, SessionEvent::Revoke, 9, Some(5));
+    let (reattached, reattach_answer) = step(&active, reattach_event, 9, Some(5));
 
-    // Assert: the stored ending is the one read, not the Router's cause.
-    let machine_revoked = SessionSettlement::Ended {
-        cause: EndedSessionCause::MachineRevoked {},
-        time: "1970-01-01T00:00:00.005Z".to_owned().try_into().unwrap(),
-    };
-    assert_eq!(ended.state_tag(), "ended");
+    // Assert: enrollment loss detaches; old End is a no-op, Owner revoke is terminal, Reattach recovers.
+    assert_eq!(after_end, active);
     assert_eq!(
-        answer,
-        SessionReceipt::End(EndFleetSessionReply::AlreadySettled {
-            central_session_id: SESSION.parse().unwrap(),
-            address: expected_address(),
-            settlement: machine_revoked.clone(),
-        })
+        end_answer,
+        SessionReceipt::End(EndFleetSessionReply::NoSuchSession {})
     );
-    assert_eq!(revoked, ended);
+    let owner_revoked = SessionSettlement::Ended {
+        cause: EndedSessionCause::Revoked {},
+        time: "1970-01-01T00:00:00.009Z".to_owned().try_into().unwrap(),
+    };
+    assert_eq!(revoked.state_tag(), "ended");
     assert_eq!(
         revoke_answer,
-        SessionReceipt::Revoke(RevokeSessionReply::AlreadySettled {
-            settlement: machine_revoked,
+        SessionReceipt::Revoke(RevokeSessionReply::Settled {
+            session_id: SESSION.parse().unwrap(),
+            machine_id: "019ac1b0-0000-7000-8000-000000000003".parse().unwrap(),
+            settlement: owner_revoked,
         })
     );
+    assert_eq!(reattached.state_tag(), "active");
+    assert!(matches!(
+        reattach_answer,
+        SessionReceipt::Reattach(fleet_identity_protocol::ReattachSessionReply::Reattached {
+            attachment_generation,
+            ..
+        }) if attachment_generation == fleet_identity_protocol::AttachmentGeneration::try_from(2_u64).unwrap()
+    ));
 }
 
 #[test]
 fn samples_witness_each_declared_transition_and_only_declared_transitions() {
     let (active, _) = step(&SessionState::Missing, initial(1), 1, None);
     let (confirmed, _) = step(&active, SessionEvent::ConfirmSecret, 2, None);
+    let detached = active.read_at(Some(when(2)));
     let (ended, _) = step(&active, end(), 2, None);
-    let events = [initial(1), recovery(2), end(), SessionEvent::Revoke];
+    let reattach_gen = |generation: u64| SessionEvent::Reattach {
+        target_machine_id: "019ac1b0-0000-7000-8000-000000000009".parse().unwrap(),
+        target_enrollment_id: "019ac1b0-0000-7000-8000-00000000000a"
+            .to_owned()
+            .try_into()
+            .unwrap(),
+        target_agent_session_id: "agent-moved".parse().unwrap(),
+        expected_generation: fleet_identity_protocol::AttachmentGeneration::try_from(generation)
+            .unwrap(),
+        candidate_secret: SessionSecret::from_bytes(&[9; 32]),
+    };
+    let events = [
+        initial(1),
+        recovery(2),
+        reattach_gen(1),
+        reattach_gen(2),
+        end(),
+        SessionEvent::Revoke,
+    ];
     let mut cases = Vec::new();
-    for state in [SessionState::Missing, active.clone(), confirmed, ended] {
+    for state in [
+        SessionState::Missing,
+        active.clone(),
+        confirmed,
+        detached,
+        ended,
+    ] {
         for enrollment_ended_at in [None, Some(when(3))] {
             cases.extend(events.iter().cloned().map(|event| {
                 (

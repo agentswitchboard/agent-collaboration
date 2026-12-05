@@ -115,7 +115,7 @@ impl ApprovalSessionFacts<NativeApprovalTransaction> for StoredSessionFacts {
             "SELECT owner.workspace_id
              FROM fixture_sessions AS fixture
              JOIN actor_machine_sessions AS owner ON owner.central_session_id=fixture.session_id
-                 AND owner.machine_id=fixture.machine_id AND owner.enrollment_id=fixture.enrollment_id
+                 AND owner.current_machine_id=fixture.machine_id AND owner.current_enrollment_id=fixture.enrollment_id
              WHERE fixture.organization_id=?1 AND fixture.machine_id=?2 AND fixture.enrollment_id=?3
                 AND fixture.session_id=?4 AND fixture.live=1",
         )
@@ -176,10 +176,11 @@ impl NativeApprovalStoreFixture {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO actor_machine_sessions (central_session_id, machine_id, enrollment_id,
-                 agent_session_id, workspace_id, agent_program, session_kind, creator_kind,
+            "INSERT INTO actor_machine_sessions (central_session_id, launch_machine_id, launch_enrollment_id,
+                 launch_agent_session_id, current_machine_id, current_enrollment_id,
+                 current_agent_session_id, attachment_generation, workspace_id, agent_program, session_kind, creator_kind,
                  secret_hash, secret_binding_state, session_state, registered_at, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?1, ?4, 'codex', 'ordinary', 'operator',
+             VALUES (?1, ?2, ?3, ?1, ?2, ?3, ?1, 1, ?4, 'codex', 'ordinary', 'operator',
                  'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'unconfirmed', 'active', ?5, ?5, ?5)
              ON CONFLICT (central_session_id) DO NOTHING",
         )

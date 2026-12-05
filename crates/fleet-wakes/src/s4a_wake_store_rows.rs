@@ -10,7 +10,7 @@ use crate::s4a_wake_rules::admitted_timing_holds;
 use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
 use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
-use workspace_ids::{ChangeId, SessionRef};
+use workspace_ids::{CentralSessionId, ChangeId, SessionRef};
 use workspace_model::automation_timing::{FinishReason, TimingRule, WakeState};
 use workspace_model::central_mail::MessageDelivery;
 
@@ -41,6 +41,7 @@ pub(crate) struct StoredS4aWake {
     pub(crate) target_machine_id: Option<String>,
     pub(crate) target_session_id: Option<String>,
     pub(crate) created_by_key: Option<String>,
+    pub(crate) target_central_session_id: Option<String>,
 }
 
 /// A creator in the one spelling the slot and visibility columns compare. A machine id never
@@ -61,6 +62,7 @@ pub(crate) fn creator_key(creator: &WakeCreator) -> String {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WakeRecord {
     pub(crate) wake: TrackedWake,
+    pub(crate) target_central_session_id: Option<CentralSessionId>,
     pub(crate) latest_change_id: ChangeId,
     pub(crate) updated_at: EngineTime,
 }
@@ -87,6 +89,7 @@ pub(crate) struct WakeColumns {
     pub(crate) target_machine_id: String,
     pub(crate) target_session_id: String,
     pub(crate) created_by_key: String,
+    pub(crate) target_central_session_id: Option<String>,
 }
 
 impl WakeRecord {
@@ -132,6 +135,10 @@ impl WakeRecord {
             target_machine_id: definition.message.target.machine_id.as_str().to_owned(),
             target_session_id: definition.message.target.session_id.as_str().to_owned(),
             created_by_key: creator_key(&definition.creator),
+            target_central_session_id: self
+                .target_central_session_id
+                .as_ref()
+                .map(|id| id.as_str().to_owned()),
         })
     }
 }
@@ -275,6 +282,15 @@ impl StoredS4aWake {
         )?
         .parse()
         .map_err(|_| corrupt("automation_wakes.latest_change_id"))?;
+        let target_central_session_id = self
+            .target_central_session_id
+            .as_deref()
+            .map(|value| {
+                value
+                    .parse::<CentralSessionId>()
+                    .map_err(|_| corrupt("automation_wakes.target_central_session_id"))
+            })
+            .transpose()?;
         Ok(WakeRecord {
             wake: TrackedWake {
                 definition,
@@ -283,6 +299,7 @@ impl StoredS4aWake {
                 first_fire,
                 delivery,
             },
+            target_central_session_id,
             latest_change_id,
             updated_at,
         })

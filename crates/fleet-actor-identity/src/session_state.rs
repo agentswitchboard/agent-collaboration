@@ -3,8 +3,9 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_engine_model::{EngineTime, EventTag, RefusalTag, StateTag};
 use fleet_identity_protocol::{
-    EndFleetSessionReply, EndedSessionCause, EnrollmentId, HarnessKind, RegisterFleetSessionReply,
-    RegisterMode, RouterEndCause, SessionKind, SessionSecret, SessionSettlement,
+    AttachmentGeneration, EndFleetSessionReply, EndedSessionCause, EnrollmentId, HarnessKind,
+    ReattachSessionReply, RegisterFleetSessionReply, RegisterMode, RouterEndCause, SessionKind,
+    SessionSecret, SessionSettlement,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -93,9 +94,39 @@ impl SessionLaunch {
     }
 }
 
+/// The mutable current physical attachment of a portable Central session.
+/// Replaced atomically with a fresh secret hash and advanced generation on
+/// owner-authorized reattachment (D111 Option A).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionAttachment {
+    pub machine_id: MachineId,
+    pub enrollment_id: EnrollmentId,
+    pub agent_session_id: SessionId,
+    pub generation: AttachmentGeneration,
+}
+
+impl SessionAttachment {
+    pub fn initial_from_launch(launch: &SessionLaunch) -> Self {
+        Self {
+            machine_id: launch.machine_id.clone(),
+            enrollment_id: launch.enrollment_id.clone(),
+            agent_session_id: launch.agent_session_id.clone(),
+            generation: AttachmentGeneration::INITIAL,
+        }
+    }
+
+    pub fn address(&self) -> SessionRef {
+        SessionRef {
+            machine_id: self.machine_id.clone(),
+            session_id: self.agent_session_id.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegisteredSession {
     pub launch: SessionLaunch,
+    pub attachment: SessionAttachment,
     pub secret_hash: SessionSecretHash,
     pub binding: SecretBindingState,
     pub registered_at: EngineTime,
@@ -105,6 +136,13 @@ pub struct RegisteredSession {
 pub enum SessionState {
     Missing,
     Active(RegisteredSession),
+    /// The session's current enrollment ended; old attachment authority is
+    /// retired, while the Central identity, durable relationships, and
+    /// `attachment_generation` CAS witness remain recoverable via reattachment.
+    Detached {
+        session: RegisteredSession,
+        detached_at: EngineTime,
+    },
     Ended {
         session: RegisteredSession,
         cause: EndedSessionCause,
@@ -113,16 +151,14 @@ pub enum SessionState {
 }
 
 impl SessionState {
-    /// The state as of `now`: an active session of an enrollment that has
-    /// ended reads ended by the machine's revocation from that moment, never
-    /// before it was registered. The enrollment's ending stores the same time
-    /// (`settle_ended_enrollment`).
+    /// The effective state given whether the session's current enrollment has
+    /// ended: enrollment loss retires old attachment authority and yields a
+    /// detached, recoverable session rather than a terminal ending (D111).
     pub fn read_at(&self, enrollment_ended_at: Option<EngineTime>) -> Self {
         match (self, enrollment_ended_at) {
-            (Self::Active(session), Some(at)) => Self::Ended {
+            (Self::Active(session) | Self::Detached { session, .. }, Some(at)) => Self::Detached {
                 session: session.clone(),
-                cause: EndedSessionCause::MachineRevoked {},
-                at: at.max(session.registered_at),
+                detached_at: at.max(session.registered_at),
             },
             _ => self.clone(),
         }
@@ -131,7 +167,9 @@ impl SessionState {
     pub fn session(&self) -> Option<&RegisteredSession> {
         match self {
             Self::Missing => None,
-            Self::Active(session) | Self::Ended { session, .. } => Some(session),
+            Self::Active(session)
+            | Self::Detached { session, .. }
+            | Self::Ended { session, .. } => Some(session),
         }
     }
 }
@@ -141,6 +179,7 @@ impl StateTag for SessionState {
         match self {
             Self::Missing => "missing",
             Self::Active(_) => "active",
+            Self::Detached { .. } => "detached",
             Self::Ended { .. } => "ended",
         }
     }
@@ -162,6 +201,14 @@ pub enum SessionEvent {
     },
     /// The first admitted call presenting the secret (F9).
     ConfirmSecret,
+    /// Owner-authorized reattachment to a verified target machine/enrollment/address.
+    Reattach {
+        target_machine_id: MachineId,
+        target_enrollment_id: EnrollmentId,
+        target_agent_session_id: SessionId,
+        expected_generation: AttachmentGeneration,
+        candidate_secret: SessionSecret,
+    },
     End {
         cause: RouterEndCause,
     },
@@ -179,6 +226,7 @@ impl EventTag for SessionApply {
         match self.event {
             SessionEvent::Register { .. } => "register",
             SessionEvent::ConfirmSecret => "confirm_secret",
+            SessionEvent::Reattach { .. } => "reattach",
             SessionEvent::End { .. } => "end",
             SessionEvent::Revoke => "revoke",
         }
@@ -225,6 +273,9 @@ pub enum RevokeSessionReply {
 )]
 pub enum RegisteredSessionState {
     Active {},
+    Detached {
+        at: EngineTime,
+    },
     Ended {
         cause: EndedSessionCause,
         at: EngineTime,
@@ -237,6 +288,7 @@ pub struct RegisteredSessionRecord {
     pub session_id: CentralSessionId,
     pub address: SessionRef,
     pub enrollment_id: EnrollmentId,
+    pub attachment_generation: AttachmentGeneration,
     pub workspace_id: WorkspaceId,
     pub agent_program: HarnessKind,
     pub kind: SessionKind,
@@ -251,17 +303,27 @@ impl RegisteredSessionRecord {
     pub fn from_effective_state(state: SessionState) -> Option<Self> {
         let (session, public_state) = match state {
             SessionState::Active(session) => (session, RegisteredSessionState::Active {}),
+            SessionState::Detached {
+                session,
+                detached_at,
+            } => (
+                session,
+                RegisteredSessionState::Detached { at: detached_at },
+            ),
             SessionState::Ended { session, cause, at } => {
                 (session, RegisteredSessionState::Ended { cause, at })
             }
             SessionState::Missing => return None,
         };
-        let address = session.launch.address();
+        let address = session.attachment.address();
+        let enrollment_id = session.attachment.enrollment_id;
+        let attachment_generation = session.attachment.generation;
         let launch = session.launch;
         Some(Self {
             session_id: launch.session_id,
             address,
-            enrollment_id: launch.enrollment_id,
+            enrollment_id,
+            attachment_generation,
             workspace_id: launch.workspace_id,
             agent_program: launch.agent_program,
             kind: launch.kind,
@@ -276,6 +338,7 @@ impl RegisteredSessionRecord {
 pub enum SessionReceipt {
     Register(RegisterFleetSessionReply),
     SecretConfirmed,
+    Reattach(ReattachSessionReply),
     End(EndFleetSessionReply),
     Revoke(RevokeSessionReply),
 }

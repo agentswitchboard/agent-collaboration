@@ -104,4 +104,25 @@ impl<'loan, Transaction, Receipt> AdmittedReceipt<'loan, Transaction, Receipt> {
             self.applying_time,
         )
     }
+
+    /// Consume the admission, returning both the validated machine ID and enrollment ID.
+    pub fn into_application_with_enrollment(
+        self,
+    ) -> (
+        &'loan mut Transaction,
+        MachineId,
+        fleet_identity_protocol::EnrollmentId,
+        MessageId,
+        Receipt,
+        SyncTime,
+    ) {
+        (
+            self.transaction,
+            self.restored.connection.machine_id().clone(),
+            self.restored.connection.enrollment_id().clone(),
+            self.restored.message_id,
+            self.restored.receipt,
+            self.applying_time,
+        )
+    }
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO actor_session_address_claims (claim_id, central_session_id, machine_id, agent_session_id, created_at, updated_at)\nVALUES (?, ?, ?, ?, ?, ?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "40e823754401d0164a58c7175c19fbd386084fb69f9e775c4e2e4efe00436110"
+}

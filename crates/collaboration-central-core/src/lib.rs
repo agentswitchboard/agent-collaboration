@@ -27,9 +27,11 @@ mod machine_connection_admission;
 mod machine_login_plans;
 mod typed_link_application;
 mod typed_link_dispatch;
+pub use direct_send_requests::read_queued_session_mail_ready;
 pub use typed_link_application::{
     AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
-    CommittedEnrollmentEnd, LinkCallCompletion, TypedCallCarrier, is_approval_holder_call,
+    CommittedEnrollmentEnd, LinkCallCompletion, OwnerReattachAuthority, TypedCallCarrier,
+    is_approval_holder_call,
 };
 #[cfg(feature = "test-support")]
 pub use typed_link_application::{FixtureApprovalAnswer, FixtureApprovalDecision};
@@ -43,9 +45,9 @@ mod machine_login_test_control;
 pub use machine_connection_admission::{
     MachineLinkAdmission, MachineLinkRequestAuthority, RenewalTermination, project_renewal_refusal,
 };
-mod switchboard_bot_boundary;
-mod switchboard_bot_requests;
-mod switchboard_bot_store;
+mod workspace_bot_boundary;
+mod workspace_bot_requests;
+mod workspace_bot_store;
 mod workspace_caller;
 pub use fleet_workspace_access::ActorIdentityPlan;
 pub use workspace_caller::PersonActorPlanFuture;
@@ -103,6 +105,7 @@ pub use s4b_schedule_composition::{
     S4bScheduleTransactions,
 };
 mod s4b_schedule_session_calls;
+pub use fleet_schedules::AdmittedScheduleRecipient;
 pub use s4a_wake_session_calls::{apply_session_wake_command, observe_session_first_fire};
 pub use s4b_schedule_session_calls::{apply_schedule_run_report, apply_session_schedule_command};
 mod workspace_drain;

@@ -1,5 +1,6 @@
 //! Bounded direct-mail claims owned by one physical socket.
 
+use crate::AttachmentGeneration;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use workspace_ids::MessageId;
@@ -12,7 +13,7 @@ pub const SOCKET_DIRECT_MAIL_LIMIT: usize = 64;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SocketDirectMailOffers {
     #[serde(rename = "c")]
-    claimed: BTreeMap<MessageId, Timestamp>,
+    claimed: BTreeMap<MessageId, (Timestamp, Option<AttachmentGeneration>)>,
     #[serde(rename = "d")]
     deferred: bool,
 }
@@ -51,9 +52,11 @@ impl SocketDirectMailOffers {
         now: Timestamp,
         retirement_observed: bool,
     ) -> impl Iterator<Item = (&MessageId, Timestamp)> {
-        self.claimed.iter().filter_map(move |(message, cutoff)| {
-            (retirement_observed || *cutoff <= now).then_some((message, *cutoff))
-        })
+        self.claimed
+            .iter()
+            .filter_map(move |(message, &(cutoff, _))| {
+                (retirement_observed || cutoff <= now).then_some((message, cutoff))
+            })
     }
 
     pub fn has_deferred(&self) -> bool {
@@ -61,15 +64,27 @@ impl SocketDirectMailOffers {
     }
 
     /// Called after fallible preparation, in the same turn as the physical write.
-    pub fn claim(&mut self, message: &MessageId, cutoff: Timestamp) -> Result<(), NotOffered> {
-        if self.claimed.contains_key(message) {
-            return Err(NotOffered::AlreadyOffered);
+    /// When a session returns to the same still-open socket at a higher
+    /// `AttachmentGeneration` (A(g1) -> B(g2) -> A(g3)), the newer generation
+    /// replaces the obsolete claim in place so the fresh offer is delivered.
+    pub fn claim(
+        &mut self,
+        message: &MessageId,
+        cutoff: Timestamp,
+        generation: Option<AttachmentGeneration>,
+    ) -> Result<(), NotOffered> {
+        if let Some((_, existing_generation)) = self.claimed.get(message) {
+            if *existing_generation == generation {
+                return Err(NotOffered::AlreadyOffered);
+            }
+            self.claimed.insert(message.clone(), (cutoff, generation));
+            return Ok(());
         }
         if self.claimed.len() >= SOCKET_DIRECT_MAIL_LIMIT {
             self.deferred = true;
             return Err(NotOffered::Deferred);
         }
-        self.claimed.insert(message.clone(), cutoff);
+        self.claimed.insert(message.clone(), (cutoff, generation));
         Ok(())
     }
 

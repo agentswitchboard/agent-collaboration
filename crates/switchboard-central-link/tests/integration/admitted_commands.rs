@@ -257,6 +257,7 @@ async fn receipts_and_status_settle_only_on_the_expected_correlation_and_length(
         kind: ReceiptKind::Seen {
             completed_at: "2030-01-01T00:00:00Z".parse().unwrap(),
         },
+        target_generation: None,
     };
     let receipts = ReceiptBatch::new(vec![receipt]).unwrap();
     let mut receipt_result = lane.submit_receipts(SubmitReceiptsCommand {

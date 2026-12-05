@@ -86,10 +86,15 @@ where
     Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let Some(run) = repository.run(run_id.as_str()).await? else {
+    let Some(entry) = repository.run_entry(run_id.as_str()).await? else {
         return Ok(RunReportResult::UnknownRun);
     };
-    if &run.target.machine_id != machine {
+    let run = entry.record;
+    let authorized_machine = entry
+        .dispatched_target
+        .as_ref()
+        .map_or(&run.target.machine_id, |target| &target.machine_id);
+    if authorized_machine != machine {
         return Ok(RunReportResult::WrongMachine);
     }
     let key = outcome.key(attempt);
@@ -114,7 +119,14 @@ where
     };
     let event_id: ChangeId = mint(context.ids).map_err(|_| StoreFailure::Unavailable)?;
     let payload = json(&outcome, "run report")?;
-    repository.save_run(Some(&run), &next).await?;
+    repository
+        .save_run(
+            Some(&run),
+            &next,
+            entry.target_central_session_id.as_ref(),
+            entry.dispatched_target.as_ref(),
+        )
+        .await?;
     repository
         .save_report(
             run_id,

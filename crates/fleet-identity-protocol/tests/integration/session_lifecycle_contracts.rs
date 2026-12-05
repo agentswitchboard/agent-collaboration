@@ -207,7 +207,7 @@ fn register_replies_have_every_creator_admission_and_final_case() {
 fn end_requests_by_central_id_or_address_and_all_three_replies_are_closed() {
     for (target, cause, expected) in [
         (
-            json!({"kind":"centralId","sessionId":SESSION}),
+            json!({"kind":"centralId","sessionId":SESSION,"attachmentGeneration":1}),
             "endedForGood",
             ("centralId", "endedForGood"),
         ),
@@ -219,8 +219,15 @@ fn end_requests_by_central_id_or_address_and_all_three_replies_are_closed() {
     ] {
         let request: EndFleetSession = assert_case(json!({"target":target,"cause":{"kind":cause}}));
         let target = match request.target {
-            EndSessionTarget::CentralId { session_id } => {
+            EndSessionTarget::CentralId {
+                session_id,
+                attachment_generation,
+            } => {
                 assert_eq!(session_id.as_str(), SESSION);
+                assert_eq!(
+                    attachment_generation,
+                    fleet_identity_protocol::AttachmentGeneration::INITIAL
+                );
                 "centralId"
             }
             EndSessionTarget::Address { agent_session_id } => {
@@ -284,7 +291,7 @@ fn a_settlement_is_only_ended_and_a_router_names_only_its_own_two_causes() {
     );
     for cause in ["revoked", "machineRevoked", "timeRanOut"] {
         assert_rejected::<EndFleetSession>(&json!({
-            "target": {"kind":"centralId", "sessionId": SESSION},
+            "target": {"kind":"centralId", "sessionId": SESSION, "attachmentGeneration": 1},
             "cause": {"kind": cause},
         }));
     }

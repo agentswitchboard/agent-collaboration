@@ -173,7 +173,7 @@ async fn check_corrupt_provider_provenance(
         ),
         (
             SESSION_WORKSPACE,
-            "switchboard_bot",
+            "workspace_bot",
             text(target.machine_id.as_str()),
         ),
         (SESSION_WORKSPACE, "machine_session", SqlValue::Null),

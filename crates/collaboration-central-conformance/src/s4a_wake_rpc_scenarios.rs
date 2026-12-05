@@ -8,7 +8,6 @@ use crate::{
     ConformanceResult as Result,
     approval_link_scenarios::{ApprovalLinkFixture, heartbeat, receive_frame},
     session_link_scenarios::{answer, call, register_session},
-    wake_delivery_scenarios::settle,
 };
 use central_link_protocol::{
     DataFrame, DeliveryMessage, LinkCallRefusal, LinkFrame, ReceiptKind, ReceiptResult,
@@ -229,12 +228,14 @@ pub async fn a_session_sets_its_wake_over_the_link_and_waits_until_it_fires(
     let wait = u64::try_from(due - fixture.now_seconds()).map_err(|_| "the wake is overdue")?;
     fixture.advance(wait).await?;
     fixture.observe_due_alarm().await?;
-    let message_id = offered_wake(&mut socket, &caller.address, &wake_id).await?;
+    let (message_id, target_generation) =
+        offered_wake_with_generation(&mut socket, &caller.address, &wake_id).await?;
     let arrived_at = utc(fixture.now_seconds())?;
-    let custody = settle(
+    let custody = crate::wake_delivery_scenarios::settle_with_generation(
         &mut socket,
         &message_id,
         ReceiptKind::Delivered { arrived_at },
+        target_generation,
         0xe5a2,
     );
     if custody.await? != ReceiptResult::Recorded {
@@ -243,7 +244,16 @@ pub async fn a_session_sets_its_wake_over_the_link_and_waits_until_it_fires(
     let seen = ReceiptKind::Seen {
         completed_at: arrived_at,
     };
-    if settle(&mut socket, &message_id, seen, 0xe5a3).await? != ReceiptResult::Recorded {
+    if crate::wake_delivery_scenarios::settle_with_generation(
+        &mut socket,
+        &message_id,
+        seen,
+        target_generation,
+        0xe5a3,
+    )
+    .await?
+        != ReceiptResult::Recorded
+    {
         return Err("the seen receipt was not recorded".into());
     }
 
@@ -312,15 +322,19 @@ fn send_as(target: &SessionRef, due: i64, operation_id: &str) -> Result<Value> {
 
 /// The next frame is the S4a wake's offer: a Central system message to the session that
 /// carries the wake and its delivery mode.
-async fn offered_wake(
+async fn offered_wake_with_generation(
     socket: &mut WebSocket,
     session: &SessionRef,
     wake_id: &WakeId,
-) -> Result<MessageId> {
+) -> Result<(
+    MessageId,
+    Option<central_link_protocol::AttachmentGeneration>,
+)> {
     let frame = receive_frame(socket).await?;
     let LinkFrame::Data(DataFrame::Deliver {
         message,
         sender: ResolvedSender::Central {},
+        target_generation,
         ..
     }) = &frame
     else {
@@ -336,7 +350,7 @@ async fn offered_wake(
             delivery: Some(MessageDelivery::Auto),
             ..
         } if offered == wake_id && text.as_str() == WAKE_TEXT && &record.target == session => {
-            Ok(record.message_id.clone())
+            Ok((record.message_id.clone(), *target_generation))
         }
         _ => Err(format!("the offer did not carry the session's wake: {frame:?}").into()),
     }

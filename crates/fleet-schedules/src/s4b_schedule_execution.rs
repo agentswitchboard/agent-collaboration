@@ -9,7 +9,7 @@ use central_storage::StoreFailure;
 use fleet_lent_transaction::CentralTransaction;
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx::{ColumnIndex, Database, Decode, Encode, IntoArguments, Type};
-use workspace_ids::{AutomationId, MachineId};
+use workspace_ids::{AutomationId, CentralSessionId, MachineId, SessionRef};
 
 use crate::s4b_schedule_repository::ScheduleRepository;
 use crate::{
@@ -42,9 +42,11 @@ where
     Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let Some(schedule) = repository.schedule(id).await? else {
+    let Some(entry) = repository.schedule_entry(id).await? else {
         return Ok(ScheduleDueResult::Stale);
     };
+    let schedule = entry.record;
+    let target_central_session_id = entry.target_central_session_id;
     if schedule.state == ScheduleLifecycleState::Finished {
         if repository.schedule_due(&schedule).await? != Some(occurrence)
             || !crate::is_schedule_retention_eligible(&schedule, context.now)
@@ -69,7 +71,8 @@ where
     {
         previous_run = PreviousRun::NotEnded;
     }
-    for predecessor in repository.unended_runs(id).await? {
+    for predecessor_entry in repository.unended_runs(id).await? {
+        let predecessor = predecessor_entry.record;
         if predecessor.due_at < occurrence && predecessor_spanned_mark(&predecessor, occurrence) {
             previous_run = PreviousRun::NotEnded;
         }
@@ -77,7 +80,14 @@ where
             let (settled, _) =
                 checked(ScheduleRunMachine::transition(&predecessor, event, context))?
                     .ok_or_else(|| corrupt("expired schedule predecessor"))?;
-            repository.save_run(Some(&predecessor), &settled).await?;
+            repository
+                .save_run(
+                    Some(&predecessor),
+                    &settled,
+                    predecessor_entry.target_central_session_id.as_ref(),
+                    predecessor_entry.dispatched_target.as_ref(),
+                )
+                .await?;
         }
     }
     let event = ScheduleEvent::Due {
@@ -93,23 +103,42 @@ where
     for effect in effects {
         match effect {
             ScheduleEffect::RecordRun(run) => {
-                let mac = connection(connected, &run.target.machine_id);
+                let (mac, live_target) = resolve_dispatch_target(
+                    repository,
+                    target_central_session_id.as_ref(),
+                    &run.target,
+                    connected,
+                )
+                .await?;
                 let event = ScheduleRunEvent::DispatchAttempt { mac };
                 let (next, effects) =
                     checked(ScheduleRunMachine::transition(&run, event, context))?
                         .ok_or_else(|| corrupt("new schedule run"))?;
-                repository.save_run(None, &next).await?;
-                start = run_start(effects);
+                let dispatched_start = run_start(effects, live_target.as_ref());
+                let dispatched_target = dispatched_start.as_ref().map(|item| &item.target);
+                repository
+                    .save_run(
+                        None,
+                        &next,
+                        target_central_session_id.as_ref(),
+                        dispatched_target,
+                    )
+                    .await?;
+                start = dispatched_start;
                 recorded_run = true;
             }
             ScheduleEffect::RecordMissedRun(run) => {
-                repository.save_run(None, &run).await?;
+                repository
+                    .save_run(None, &run, target_central_session_id.as_ref(), None)
+                    .await?;
                 recorded_run = true;
             }
             ScheduleEffect::ScheduleAt(_) | ScheduleEffect::ClearSchedule => {}
         }
     }
-    repository.save_schedule(Some(&schedule), &next).await?;
+    repository
+        .save_schedule(Some(&schedule), &next, target_central_session_id.as_ref())
+        .await?;
     Ok(ScheduleDueResult::Applied {
         recorded_run,
         start,
@@ -132,23 +161,53 @@ where
     Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let Some(run) = repository.run(id.as_str()).await? else {
+    let Some(entry) = repository.run_entry(id.as_str()).await? else {
         return Ok(ScheduleDueResult::Stale);
     };
+    let run = entry.record;
     if projected_run_due(&run)? != Some(occurrence) {
         return Ok(ScheduleDueResult::Stale);
     }
-    let mac = || connection(connected, &run.target.machine_id);
-    let event = match run.state {
-        ScheduleRunState::Due {} => ScheduleRunEvent::DispatchAttempt { mac: mac() },
-        ScheduleRunState::Retrying { .. } => ScheduleRunEvent::RetryDue {
-            mark: occurrence,
-            mac: mac(),
-        },
-        ScheduleRunState::Running { timeout_at, .. } => {
-            ScheduleRunEvent::TimeoutDue { at: timeout_at }
+    let (event, live_target) = match run.state {
+        ScheduleRunState::Due {} => {
+            let (mac, live_target) = resolve_dispatch_target(
+                repository,
+                entry.target_central_session_id.as_ref(),
+                &run.target,
+                connected,
+            )
+            .await?;
+            (ScheduleRunEvent::DispatchAttempt { mac }, live_target)
         }
-        ScheduleRunState::Starting { .. } => ScheduleRunEvent::RecoverStart { mac: mac() },
+        ScheduleRunState::Retrying { .. } => {
+            let (mac, live_target) = resolve_dispatch_target(
+                repository,
+                entry.target_central_session_id.as_ref(),
+                &run.target,
+                connected,
+            )
+            .await?;
+            (
+                ScheduleRunEvent::RetryDue {
+                    mark: occurrence,
+                    mac,
+                },
+                live_target,
+            )
+        }
+        ScheduleRunState::Running { timeout_at, .. } => {
+            (ScheduleRunEvent::TimeoutDue { at: timeout_at }, None)
+        }
+        ScheduleRunState::Starting { .. } => {
+            let (mac, live_target) = resolve_dispatch_target(
+                repository,
+                entry.target_central_session_id.as_ref(),
+                &run.target,
+                connected,
+            )
+            .await?;
+            (ScheduleRunEvent::RecoverStart { mac }, live_target)
+        }
         ScheduleRunState::Finished { .. }
         | ScheduleRunState::TimedOut { .. }
         | ScheduleRunState::Failed { .. }
@@ -168,10 +227,22 @@ where
     else {
         return Ok(ScheduleDueResult::Stale);
     };
-    repository.save_run(Some(&run), &next).await?;
+    let dispatched_start = run_start(effects, live_target.as_ref());
+    let dispatched_target = dispatched_start
+        .as_ref()
+        .map(|item| &item.target)
+        .or(entry.dispatched_target.as_ref());
+    repository
+        .save_run(
+            Some(&run),
+            &next,
+            entry.target_central_session_id.as_ref(),
+            dispatched_target,
+        )
+        .await?;
     Ok(ScheduleDueResult::Applied {
         recorded_run: false,
-        start: run_start(effects),
+        start: dispatched_start,
     })
 }
 
@@ -191,12 +262,20 @@ where
     Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
-    let Some(run) = repository.run(id.as_str()).await? else {
+    let Some(entry) = repository.run_entry(id.as_str()).await? else {
         return Ok(());
     };
+    let run = entry.record;
     let event = ScheduleRunEvent::StartRejected { attempt, reason };
     if let Some((next, _)) = checked(ScheduleRunMachine::transition(&run, event, context))? {
-        repository.save_run(Some(&run), &next).await?;
+        repository
+            .save_run(
+                Some(&run),
+                &next,
+                entry.target_central_session_id.as_ref(),
+                entry.dispatched_target.as_ref(),
+            )
+            .await?;
     }
     Ok(())
 }
@@ -253,6 +332,32 @@ fn expired_predecessor_event(
     }
 }
 
+async fn resolve_dispatch_target<T: CentralTransaction>(
+    repository: &mut ScheduleRepository<'_, T>,
+    target_central_session_id: Option<&CentralSessionId>,
+    fallback: &SessionRef,
+    connected: &(dyn Fn(&MachineId) -> bool + Sync),
+) -> Result<(MacConnection, Option<SessionRef>), StoreFailure>
+where
+    <T::Database as Database>::Arguments: IntoArguments<T::Database>,
+    String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<String>:
+        Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
+    for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
+{
+    let target = match target_central_session_id {
+        Some(central_id) => match repository.resolve_live_session_target(central_id).await? {
+            Some(live) => live,
+            None => return Ok((MacConnection::Offline, None)),
+        },
+        None => fallback.clone(),
+    };
+    let mac = connection(connected, &target.machine_id);
+    Ok((mac, Some(target)))
+}
+
 fn connection(
     connected: &(dyn Fn(&MachineId) -> bool + Sync),
     machine: &MachineId,
@@ -277,9 +382,17 @@ pub(crate) fn checked<Output>(
     }
 }
 
-fn run_start(effects: Vec<ScheduleRunEffect>) -> Option<RunStart> {
+fn run_start(
+    effects: Vec<ScheduleRunEffect>,
+    live_target: Option<&SessionRef>,
+) -> Option<RunStart> {
     effects.into_iter().find_map(|effect| match effect {
-        ScheduleRunEffect::SendStartToMac(start) => Some(start),
+        ScheduleRunEffect::SendStartToMac(mut start) => {
+            if let Some(target) = live_target {
+                start.target = target.clone();
+            }
+            Some(start)
+        }
         ScheduleRunEffect::ScheduleRetryAt(_)
         | ScheduleRunEffect::ScheduleTimeoutAt(_)
         | ScheduleRunEffect::ScheduleRecoveryAt(_)

@@ -35,7 +35,7 @@ mod collaboration_calls;
 mod machine_calls;
 mod owner_decision_calls;
 
-pub use bot_calls::SwitchboardBotOutcome;
+pub use bot_calls::WorkspaceBotOutcome;
 pub use collaboration_calls::WorkspaceCollaborationOutcome;
 pub use owner_decision_calls::OwnerDecisionOutcome;
 

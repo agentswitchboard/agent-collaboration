@@ -30,10 +30,10 @@ pub enum ApprovalRelayFault {
         close_socket: usize,
         refuse_socket: usize,
     },
-    /// Central's answer to a Switchboard-bot call on `close_socket` is dropped and the socket
+    /// Central's answer to a Workspace-bot call on `close_socket` is dropped and the socket
     /// closes with the reconnect code; then the replayed call on `refuse_socket` is refused with
     /// `LinkCallRefusal::NotPermitted`.
-    CloseForReconnectThenRefuseSwitchboardBotNotPermitted {
+    CloseForReconnectThenRefuseWorkspaceBotNotPermitted {
         close_socket: usize,
         refuse_socket: usize,
     },
@@ -76,13 +76,13 @@ pub(super) fn closes_after_allowance_reply(
                 reply: CentralCallReply::WorkspaceCollaboration(_)
             }
         ),
-        Some(ApprovalRelayFault::CloseForReconnectThenRefuseSwitchboardBotNotPermitted {
+        Some(ApprovalRelayFault::CloseForReconnectThenRefuseWorkspaceBotNotPermitted {
             close_socket,
             ..
         }) if close_socket == socket => matches!(
             *result,
             TypedCallResult::Answered {
-                reply: CentralCallReply::SwitchboardBot(_)
+                reply: CentralCallReply::WorkspaceBot(_)
             }
         ),
         _ => false,
@@ -159,7 +159,7 @@ pub(super) fn approval_reply_with_fault(
         });
         return Some(encode_text(&frame, FrameDirection::ToRouter).unwrap());
     }
-    if let ApprovalRelayFault::CloseForReconnectThenRefuseSwitchboardBotNotPermitted {
+    if let ApprovalRelayFault::CloseForReconnectThenRefuseWorkspaceBotNotPermitted {
         refuse_socket,
         ..
     } = requested
@@ -177,7 +177,7 @@ pub(super) fn approval_reply_with_fault(
         if !matches!(
             *result,
             TypedCallResult::Answered {
-                reply: CentralCallReply::SwitchboardBot(_)
+                reply: CentralCallReply::WorkspaceBot(_)
             }
         ) {
             return Some(text);
@@ -215,7 +215,7 @@ pub(super) fn approval_reply_with_fault(
         ApprovalRelayFault::RepeatListCursor
         | ApprovalRelayFault::CloseForReconnectAfterAllowanceOnSocket { .. }
         | ApprovalRelayFault::CloseForReconnectThenRefuseCollaborationNotPermitted { .. }
-        | ApprovalRelayFault::CloseForReconnectThenRefuseSwitchboardBotNotPermitted { .. } => {
+        | ApprovalRelayFault::CloseForReconnectThenRefuseWorkspaceBotNotPermitted { .. } => {
             *fault = Some(requested);
             Some(text)
         }

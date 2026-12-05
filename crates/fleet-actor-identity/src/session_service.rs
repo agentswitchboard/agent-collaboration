@@ -9,7 +9,7 @@ use fleet_machine_login::{
     SessionEnrollmentStatus, SessionWorkspaceStanding, link_authority::ValidatedMachineConnection,
     read_session_enrollment, read_session_workspace_standing,
 };
-use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
+use fleet_runtime_ports::workspace_decode_error::corrupt;
 use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
@@ -116,7 +116,7 @@ where
             SessionKind::Delegate { parent } => {
                 let (machine_id, enrollment_id) = self
                     .repository
-                    .ordinary_parent(session, &parent, &caller.machine_id, &caller.enrollment_id)
+                    .ordinary_parent(session, &parent)
                     .await?
                     .ok_or_else(|| corrupt("actor_delegates.parent_session_id"))?;
                 Ok(SessionAvailability::Live(LiveSessionFacts::Delegate {
@@ -175,9 +175,9 @@ where
         &mut self,
         session_id: &CentralSessionId,
     ) -> Result<crate::ApprovalChainSession, crate::ApprovalChainFailure> {
-        crate::ApprovalChainSession::from_state(
-            self.repository.for_approval_chain(session_id).await?,
-        )
+        let stored = self.repository.for_approval_chain(session_id).await?;
+        let enrollment_end = self.enrollment_end_of(&stored).await?;
+        crate::ApprovalChainSession::from_state(stored.read_at(enrollment_end))
     }
 
     /// Check the presented secret for a live session of the connection's
@@ -252,13 +252,17 @@ where
             Ok(live) => live,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let confirmation = (live.binding == SecretBindingState::Unconfirmed)
-            .then(|| crate::session_repository::plan_secret_confirmation(&live, now));
+        // Emit a generation-fenced attachment guard for EVERY admitted call
+        // (both Unconfirmed and Confirmed) so a prepared write from an older
+        // attachment cannot commit after a move (D111).
+        let confirmation = Some(crate::session_repository::plan_attachment_guard(
+            &live, now,
+        )?);
         Ok(Ok(LinkSessionPlan {
             session: AuthenticatedSession::from_checked_connection(
                 connection,
                 session_id.clone(),
-                live.launch.address(),
+                live.attachment.address(),
             ),
             confirmation,
         }))
@@ -279,7 +283,7 @@ where
             Ok(live) => live,
             Err(reason) => return Ok(Err(reason)),
         };
-        let address = live.launch.address();
+        let address = live.attachment.address();
         self.confirm_secret(live, context).await?;
         Ok(Ok(AuthenticatedSession::from_checked_connection(
             connection,
@@ -327,17 +331,19 @@ where
         if address.is_some_and(|claimed| {
             state
                 .session()
-                .is_none_or(|session| &session.launch.address() != claimed)
+                .is_none_or(|session| &session.attachment.address() != claimed)
         }) {
             return Ok(Err(SessionProofRefusal::NoSuchSession));
         }
         let enrollment_end = self.enrollment_end_of(&state).await?;
         let live = match state.read_at(enrollment_end) {
             SessionState::Missing => return Ok(Err(SessionProofRefusal::NoSuchSession)),
-            SessionState::Ended { .. } => return Ok(Err(SessionProofRefusal::SessionEnded)),
+            SessionState::Detached { .. } | SessionState::Ended { .. } => {
+                return Ok(Err(SessionProofRefusal::SessionEnded));
+            }
             SessionState::Active(live) => live,
         };
-        if live.launch.enrollment_id != caller.enrollment_id {
+        if live.attachment.enrollment_id != caller.enrollment_id {
             return Ok(Err(SessionProofRefusal::SessionEnded));
         }
         if !live.secret_hash.matches(secret) {
@@ -374,12 +380,12 @@ where
         }
     }
 
-    /// Store, in the transaction that ended the enrollment, the ending of each
-    /// of its still-active sessions as the machine's revocation, at the
-    /// enrollment's stored ending time (never before a session's registration).
-    /// Point reads already project these sessions ended at that same time;
-    /// storing it lets ended-since pages list them at once (R15).
-    pub async fn settle_ended_enrollment(
+    /// Verify, in the transaction that ended an enrollment, that the
+    /// enrollment is recorded as ended. Under D111, enrollment loss retires
+    /// old attachment authority and leaves still-active sessions detached and
+    /// recoverable (preserving their `attachment_generation` CAS witness)
+    /// rather than writing a terminal ending.
+    pub async fn detach_ended_enrollment(
         &mut self,
         machine: &MachineId,
         enrollment: &EnrollmentId,
@@ -389,9 +395,9 @@ where
         else {
             return Err(corrupt("login_machine_approvals.ended_at"));
         };
-        let ended = format_utc_millis(ended_at(at_millis)?);
+        let ended = ended_at(at_millis)?;
         self.repository
-            .settle_enrollment(machine, enrollment, ended)
+            .detach_enrollment_sessions(machine, enrollment, ended)
             .await
     }
 
@@ -415,7 +421,9 @@ where
             .pop()
             .filter(|_| receipts.is_empty())
             .ok_or_else(|| corrupt("actor_machine_sessions.receipt"))?;
-        self.repository.persist(&prior, &next, context.now).await?;
+        self.repository
+            .persist(&prior, &next, context.now, context.ids)
+            .await?;
         Ok(receipt)
     }
 
@@ -432,47 +440,19 @@ where
             == SessionEnrollmentStatus::Current)
     }
 
-    /// Whether the session's machine may use its workspace now. A withdrawn
-    /// allowance refuses the session at once (R48, D85).
+    /// Whether the session's current machine may use its workspace now. A
+    /// withdrawn allowance refuses the session at once (R48, D85, D111).
     pub(crate) async fn may_use_workspace(
         &mut self,
         session: &RegisteredSession,
     ) -> Result<bool, StoreFailure> {
         Ok(read_session_workspace_standing(
             self.repository.tx,
-            &session.launch.machine_id,
+            &session.attachment.machine_id,
             &session.launch.workspace_id,
         )
         .await?
             == SessionWorkspaceStanding::Allowed)
-    }
-
-    /// When a session of an earlier enrollment of the caller's machine ended
-    /// by that enrollment's end; `None` for the caller's own enrollment and
-    /// for a session already ended.
-    pub(crate) async fn historical_end(
-        &mut self,
-        caller: &SessionLookupScope,
-        state: &SessionState,
-    ) -> Result<Option<EngineTime>, StoreFailure> {
-        let SessionState::Active(session) = state else {
-            return Ok(None);
-        };
-        if session.launch.enrollment_id == caller.enrollment_id {
-            return Ok(None);
-        }
-        match read_session_enrollment(
-            self.repository.tx,
-            &caller.machine_id,
-            &session.launch.enrollment_id,
-        )
-        .await?
-        {
-            SessionEnrollmentStatus::Ended { at_millis } => ended_at(at_millis).map(Some),
-            SessionEnrollmentStatus::Current | SessionEnrollmentStatus::Unavailable => {
-                Err(corrupt("actor_machine_sessions.enrollment_id"))
-            }
-        }
     }
 }
 
@@ -486,5 +466,9 @@ pub(crate) fn ended_at(at_millis: i64) -> Result<EngineTime, StoreFailure> {
 mod session_end_service;
 #[path = "session_read_and_revoke_service.rs"]
 mod session_read_and_revoke_service;
+#[path = "session_reattach_service.rs"]
+mod session_reattach_service;
 #[path = "session_register_service.rs"]
 mod session_register_service;
+
+pub use session_reattach_service::{AppliedSessionReattach, OwnerReattachAuthority};

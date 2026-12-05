@@ -2,13 +2,14 @@
 use crate::direct_message_rows::StoredDirectState;
 use central_engine_model::{FailureRecord, ItemFailureClass};
 use central_storage::{AlarmPublicationFailure, CorruptReason};
+use fleet_contracts::AttachmentGeneration;
 use fleet_contracts::MailDeliveryReady;
 use fleet_engine::{CheckedDueFailure, CheckedDueUnit};
 use fleet_machine_login::receipt_authority::RestoredReceipt;
 use fleet_runtime_ports::{Clock, IdSource};
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
-use workspace_ids::{MachineId, MessageId, RequestId, SessionRef};
+use workspace_ids::{CentralSessionId, MachineId, MessageId, RequestId, SessionRef};
 use workspace_model::{
     ActorIdentityId, Timestamp,
     central_mail::{MessageRecord, MessageStatus, ReceiptKind, ReceiptResult, SendMessageRequest},
@@ -41,6 +42,9 @@ pub struct AdmittedDirectSend {
     pub request: DirectSendRequestKey,
     pub caller: ActorIdentityId,
     pub send: SendMessageRequest,
+    /// Stable Central session identity of the recipient when registered; `None`
+    /// only for legacy unregistered-session fixtures.
+    pub target_central_session_id: Option<CentralSessionId>,
     pub sent_at: Timestamp,
     pub accepted_at: Timestamp,
     pub ids: Arc<dyn IdSource>,
@@ -65,7 +69,25 @@ pub enum DirectSendResult {
     },
 }
 
-pub type RestoredMailReceipt = RestoredReceipt<ReceiptKind>;
+/// One receipt payload bound to its validated connection, carrying the
+/// offered `target_generation` so ABA (`g1 < g2 < g3`) cannot settle a later
+/// attachment's offer with an earlier attachment's receipt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MailReceiptPayload {
+    pub kind: ReceiptKind,
+    pub target_generation: Option<AttachmentGeneration>,
+}
+
+impl From<ReceiptKind> for MailReceiptPayload {
+    fn from(kind: ReceiptKind) -> Self {
+        Self {
+            kind,
+            target_generation: Some(AttachmentGeneration::INITIAL),
+        }
+    }
+}
+
+pub type RestoredMailReceipt = RestoredReceipt<MailReceiptPayload>;
 
 /// A single receipt admitted on the transaction that read its enrollment.
 ///
@@ -163,7 +185,7 @@ pub type RestoredMailReceipt = RestoredReceipt<ReceiptKind>;
 /// let _: ValidatedMachineConnection = serde_json::from_str("{}").unwrap();
 /// ```
 pub type AdmittedReceipt<'loan, Transaction> =
-    fleet_machine_login::receipt_authority::AdmittedReceipt<'loan, Transaction, ReceiptKind>;
+    fleet_machine_login::receipt_authority::AdmittedReceipt<'loan, Transaction, MailReceiptPayload>;
 
 pub enum ApplyReceipt {
     Applied {
@@ -222,6 +244,7 @@ pub struct DirectOffer {
     pub message: MessageRecord,
     pub sender: workspace_model::ResolvedSender,
     pub cutoff: Timestamp,
+    pub target_generation: Option<AttachmentGeneration>,
 }
 
 /// A local read can fail or observe corrupt state.

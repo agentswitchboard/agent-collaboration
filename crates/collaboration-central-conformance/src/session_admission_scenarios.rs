@@ -447,6 +447,8 @@ pub(crate) async fn end(
                 body: EndFleetSession {
                     target: EndSessionTarget::CentralId {
                         session_id: proof.central_session_id.clone(),
+                        attachment_generation:
+                            fleet_identity_protocol::AttachmentGeneration::INITIAL,
                     },
                     cause: RouterEndCause::EndedForGood {},
                 },

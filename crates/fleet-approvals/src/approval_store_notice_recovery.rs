@@ -57,11 +57,13 @@ where
         let ApprovalState::Waiting { saved } = record.state else {
             return Ok(None);
         };
-        let destination = record
+        let Some(destination) = record
             .session_destinations
             .iter()
             .find(|destination| &destination.session == session)
-            .ok_or_else(|| corrupt("approval_request_destinations.notice_scope"))?;
+        else {
+            return Ok(None);
+        };
         let deadline = saved.window.deadline();
         Ok(
             (destination.first_read_at.is_none() && self.sample_applying_time()? < deadline)

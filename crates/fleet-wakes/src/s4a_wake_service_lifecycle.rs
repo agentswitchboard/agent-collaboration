@@ -74,7 +74,7 @@ where
                 WakeNextAction::FixRequest,
             ));
         }
-        let slot = self.repository.slot_holder(target).await?;
+        let slot = self.repository.slot_holder(live_recipient).await?;
         let holder = slot
             .as_ref()
             .and_then(|record| WakeSlotHolder::of(&record.wake));
@@ -133,6 +133,7 @@ where
         let change_id = self.mint_change(context)?;
         let record = WakeRecord {
             wake: admission.wake,
+            target_central_session_id: Some(live_recipient.clone()),
             latest_change_id: change_id.clone(),
             updated_at: context.now,
         };
@@ -323,6 +324,7 @@ where
         let change_id = self.mint_change(context)?;
         let record = WakeRecord {
             wake: next,
+            target_central_session_id: prior.target_central_session_id.clone(),
             latest_change_id: change_id.clone(),
             updated_at: context.now.max(prior.updated_at),
         };

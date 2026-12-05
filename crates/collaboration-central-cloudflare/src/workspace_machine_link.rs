@@ -376,7 +376,10 @@ impl CentralObject {
                         .apply_delivery_receipt(
                             &attachment,
                             &receipt.message_id,
-                            receipt.kind.clone(),
+                            fleet_mail::MailReceiptPayload {
+                                kind: receipt.kind.clone(),
+                                target_generation: receipt.target_generation,
+                            },
                         )
                         .await
                     {

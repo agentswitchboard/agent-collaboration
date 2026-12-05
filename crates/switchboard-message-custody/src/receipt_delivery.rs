@@ -290,6 +290,9 @@ fn frame_receipts(
             Some(Receipt {
                 message_id: row.message_id,
                 kind,
+                target_generation: row.target_generation.and_then(|value| {
+                    central_link_protocol::AttachmentGeneration::try_from(value).ok()
+                }),
             })
         })
         .peekable();
@@ -327,6 +330,9 @@ fn frame_receipts(
                 Some(Receipt {
                     message_id: row.message_id,
                     kind,
+                    target_generation: row.target_generation.and_then(|value| {
+                        central_link_protocol::AttachmentGeneration::try_from(value).ok()
+                    }),
                 })
             })
             .take(custody_and_direct - receipts.len()),
@@ -410,5 +416,8 @@ fn receipt_for_decision(stored: InboxReceipt) -> Result<Receipt, ReceiptDelivery
     Ok(Receipt {
         message_id: stored.message_id,
         kind,
+        target_generation: stored
+            .target_generation
+            .and_then(|value| central_link_protocol::AttachmentGeneration::try_from(value).ok()),
     })
 }

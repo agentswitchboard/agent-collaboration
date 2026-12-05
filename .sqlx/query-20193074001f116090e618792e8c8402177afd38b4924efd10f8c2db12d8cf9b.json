@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.state AS org_state, o.minimum_revision AS org_revision, p.state AS person_state, p.minimum_revision AS person_revision\nFROM signin_authorization_floors o\nLEFT JOIN signin_person_authorization_floors p ON p.organization_id = o.id AND p.person_id = ?2\nWHERE o.id = ?1\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "org_state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signin_authorization_floors",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "org_revision",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "signin_authorization_floors",
+            "name": "minimum_revision"
+          }
+        }
+      },
+      {
+        "name": "person_state",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "signin_person_authorization_floors",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "person_revision",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "signin_person_authorization_floors",
+            "name": "minimum_revision"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "20193074001f116090e618792e8c8402177afd38b4924efd10f8c2db12d8cf9b"
+}

@@ -229,7 +229,13 @@ where
             )
         })?;
         let handed_off = self
-            .hand_off(&pending, next_attempt, ports, context)
+            .hand_off(
+                &pending,
+                wake.target_central_session_id.as_ref(),
+                next_attempt,
+                ports,
+                context,
+            )
             .await?;
         // The offer is queued first, so the delivery's due entry is published at its window.
         let offered = match &handed_off.offer {

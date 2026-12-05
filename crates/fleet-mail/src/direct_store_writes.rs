@@ -20,6 +20,7 @@ use crate::{
 use central_engine_model::{Context, Machine, TransitionError};
 use central_storage::{EngineAlarmPlan, StoreFailure};
 use fleet_contracts::MailDeliveryReady;
+use fleet_contracts::{AttachmentGeneration, EnrollmentId};
 use fleet_engine::{DueItemKey, DueKind, DueOwnerTiming, DueTableChange, apply_due_table_change};
 use fleet_lent_transaction::CentralTransaction;
 use fleet_request_log::{
@@ -69,7 +70,7 @@ fn encode_mail_json(value: impl serde::Serialize) -> Result<String, StoreFailure
 }
 
 macro_rules! insert_send {
-    ($emit:ident,$message:ident,$mark:expr,$request:expr,$cutoff:expr) => {
+    ($emit:ident,$message:ident,$mark:expr,$request:expr,$cutoff:expr,$target_session:expr) => {
         $emit!(
             "src/queries/insert_direct_send.sql",
             $message.message_id.to_string(),
@@ -81,13 +82,14 @@ macro_rules! insert_send {
             format_utc_millis($message.updated_at),
             format_utc_millis($mark),
             $request.to_string(),
-            format_utc_millis($cutoff)
+            format_utc_millis($cutoff),
+            $target_session
         )
     };
 }
 
 macro_rules! insert_outcome {
-    ($emit:ident,$message:ident,$cutoff:expr) => {
+    ($emit:ident,$message:ident,$cutoff:expr,$target_session:expr) => {
         $emit!(
             "src/queries/insert_direct_outcome.sql",
             $message.message_id.to_string(),
@@ -97,7 +99,8 @@ macro_rules! insert_outcome {
             encode_mail_json(&$message.body)?,
             format_utc_millis($message.created_at),
             format_utc_millis($message.updated_at),
-            format_utc_millis($cutoff)
+            format_utc_millis($cutoff),
+            $target_session
         )
     };
 }
@@ -152,12 +155,17 @@ where
     if let Some(confirmation) = command.confirmation {
         fleet_engine::apply_guarded_statements(tx, vec![confirmation]).await?;
     }
+    let target_session = command
+        .target_central_session_id
+        .as_ref()
+        .map(ToString::to_string);
     let result = insert_send!(
         bind_direct_mail_write,
         message,
         mark,
         command.request.request_id,
-        cutoff
+        cutoff,
+        target_session
     )
     .execute(tx.executor())
     .await?;
@@ -196,23 +204,18 @@ where
 #[derive(sqlx::FromRow)]
 struct StoredReceiptRoute {
     target_machine_id: String,
-}
-#[derive(sqlx::FromRow)]
-struct StoredReceiptKind {
+    target_central_session_id: Option<String>,
     message_kind: String,
+    current_machine_id: Option<String>,
+    current_enrollment_id: Option<String>,
+    attachment_generation: Option<i64>,
+    session_state: Option<String>,
+    enrollment_state: Option<String>,
+    enrollment_ended_at: Option<String>,
 }
 macro_rules! route_query {
     ($emit:ident,$message:expr) => {
         $emit!("src/queries/read_receipt_target.sql", $message.to_string())
-    };
-}
-macro_rules! owned_kind_query {
-    ($emit:ident,$message:expr,$target:expr) => {
-        $emit!(
-            "src/queries/read_owned_receipt_kind.sql",
-            $message.to_string(),
-            $target.to_string()
-        )
     };
 }
 macro_rules! clear_attempt {
@@ -232,11 +235,11 @@ pub async fn apply_receipt<T: CentralTransaction>(
 ) -> Result<DirectWriteOutcome<AppliedReceipt>, DirectApplyFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
-    i64: Type<T::Database> + for<'q> Encode<'q, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
     String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    i64: Type<T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let mut wake = WakeReport::default();
@@ -267,11 +270,11 @@ async fn route_receipt<T: CentralTransaction>(
 ) -> Result<DirectWriteOutcome<ApplyReceipt>, DirectApplyFailure>
 where
     <T::Database as Database>::Arguments: IntoArguments<T::Database>,
-    i64: Type<T::Database> + for<'q> Encode<'q, T::Database>,
+    i64: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
+    Option<i64>: Type<T::Database> + for<'r> Decode<'r, T::Database>,
     String: Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
     Option<String>:
         Type<T::Database> + for<'q> Encode<'q, T::Database> + for<'r> Decode<'r, T::Database>,
-    i64: Type<T::Database> + for<'r> Decode<'r, T::Database>,
     for<'r> &'r str: ColumnIndex<<T::Database as Database>::Row>,
 {
     let command: AdmittedReceipt<'_, T> = match receipt.admit(tx, clock).await? {
@@ -282,7 +285,8 @@ where
             ));
         }
     };
-    let (tx, target, message_id, receipt, applying_time) = command.into_application();
+    let (tx, caller_machine, caller_enrollment, message_id, receipt_payload, applying_time) =
+        command.into_application_with_enrollment();
     let applying_time = Timestamp::from_timestamp_millis(applying_time.unix_millis())
         .ok_or_else(|| corrupt("clock"))?;
     let row: Option<StoredReceiptRoute> = route_query!(bind_receipt_projection, message_id)
@@ -293,25 +297,59 @@ where
             ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
         ));
     };
-    let recipient: MachineId = row
+    let stored_target_machine: MachineId = row
         .target_machine_id
         .parse()
         .map_err(|_| corrupt("mail_messages.target_machine_id"))?;
-    if recipient != target {
+    if row.target_central_session_id.is_some() {
+        let (
+            Some(current_machine_raw),
+            Some(current_enrollment_raw),
+            Some(current_generation_raw),
+            Some(session_state),
+            Some(enrollment_state),
+            None,
+        ) = (
+            row.current_machine_id,
+            row.current_enrollment_id,
+            row.attachment_generation,
+            row.session_state,
+            row.enrollment_state,
+            row.enrollment_ended_at,
+        )
+        else {
+            return Ok(DirectWriteOutcome::without_alarm_recompute(
+                ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
+            ));
+        };
+        let current_machine: MachineId = current_machine_raw
+            .parse()
+            .map_err(|_| corrupt("actor_machine_sessions.current_machine_id"))?;
+        let current_enrollment: EnrollmentId = EnrollmentId::try_from(current_enrollment_raw)
+            .map_err(|_| corrupt("actor_machine_sessions.current_enrollment_id"))?;
+        let current_generation = AttachmentGeneration::try_from(current_generation_raw)
+            .map_err(|_| corrupt("actor_machine_sessions.attachment_generation"))?;
+        // Require active session + active enrollment + exact current machine,
+        // current enrollment, and offered attachment_generation so ABA (g1 < g2 < g3)
+        // cannot settle a g3 offer with a retained g1 receipt (D111).
+        if session_state != "active"
+            || enrollment_state != "enrolled"
+            || current_machine != caller_machine
+            || current_enrollment != caller_enrollment
+            || receipt_payload.target_generation != Some(current_generation)
+        {
+            return Ok(DirectWriteOutcome::without_alarm_recompute(
+                ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
+            ));
+        }
+    } else if stored_target_machine != caller_machine || receipt_payload.target_generation.is_some()
+    {
         return Ok(DirectWriteOutcome::without_alarm_recompute(
             ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
         ));
     }
-    let kind: Option<StoredReceiptKind> =
-        owned_kind_query!(bind_receipt_projection, message_id, target)
-            .fetch_optional(tx.executor())
-            .await?;
-    let Some(kind) = kind else {
-        return Ok(DirectWriteOutcome::without_alarm_recompute(
-            ApplyReceipt::Stop(ReceiptResult::NoSuchMessage),
-        ));
-    };
-    match kind.message_kind.as_str() {
+    let receipt = receipt_payload.kind;
+    match row.message_kind.as_str() {
         "direct" => {
             let Some(stored) = read_stored_direct_message(tx, &message_id).await? else {
                 return Ok(DirectWriteOutcome::without_alarm_recompute(
@@ -321,7 +359,7 @@ where
             match apply_direct_transition(
                 tx,
                 &stored,
-                Some(&target),
+                Some(&stored_target_machine),
                 DirectMessageEvent::Receipt(receipt),
                 applying_time,
                 ids,
@@ -334,7 +372,11 @@ where
                 } => Ok(DirectWriteOutcome::with_alarm_recompute(
                     ApplyReceipt::Applied {
                         ready,
-                        retired_recipient,
+                        retired_recipient: retired_recipient.map(|_| {
+                            fleet_contracts::MailClaimRetired {
+                                machine_id: caller_machine,
+                            }
+                        }),
                     },
                 )),
                 AppliedTransition::Missing => Ok(DirectWriteOutcome::without_alarm_recompute(
@@ -350,9 +392,15 @@ where
         }
         stored_kind => {
             let kind = SystemReceiptKind::decode_storage_tag(stored_kind)?;
-            let applied =
-                settle_system_receipt(tx, &message_id, &target, kind, receipt, applying_time)
-                    .await?;
+            let applied = settle_system_receipt(
+                tx,
+                &message_id,
+                &stored_target_machine,
+                kind,
+                receipt,
+                applying_time,
+            )
+            .await?;
             wake.settled = applied.settled_wake;
             wake.held_refusal = applied.held_wake_refusal;
             Ok(DirectWriteOutcome::without_alarm_recompute(applied.outcome))
@@ -421,13 +469,17 @@ where
     let sender = read_direct_sender(tx, &row.sender)
         .await
         .map_err(|failure| DirectApplyFailure::CorruptObserved(failure.into()))?;
+    let (sender_session, sender_central_session_id) = match sender {
+        DirectSender::Session {
+            session_id,
+            address,
+        } => (Some(address), Some(session_id)),
+        DirectSender::Person(_) | DirectSender::WorkspaceBot => (None, None),
+    };
     let state = DirectReducerState {
         subject: DirectMessageSubject {
             id: row.id,
-            sender_session: match sender {
-                DirectSender::Session(session) => Some(session),
-                DirectSender::Person(_) | DirectSender::SwitchboardBot => None,
-            },
+            sender_session,
             sender_request_id: row.sender_request_id,
             recipient: row.recipient,
             mark: row.mark,
@@ -464,9 +516,15 @@ where
     for DirectMessageEffect::TellSender(message) in effects {
         let cutoff = system_message_deadline(message.created_at)
             .ok_or_else(|| corrupt("mail_messages.delivery_window_ends_at"))?;
-        let result = insert_outcome!(bind_direct_mail_write, message, cutoff)
-            .execute(tx.executor())
-            .await?;
+        let outcome_target_session = sender_central_session_id.as_ref().map(ToString::to_string);
+        let result = insert_outcome!(
+            bind_direct_mail_write,
+            message,
+            cutoff,
+            outcome_target_session
+        )
+        .execute(tx.executor())
+        .await?;
         require_one_affected_row::<T>(result)?;
         apply_due_table_change(
             tx,

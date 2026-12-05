@@ -372,7 +372,8 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
         assert_eq!(
             end.target,
             EndSessionTarget::CentralId {
-                session_id: central_session_id.clone()
+                session_id: central_session_id.clone(),
+                attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
             }
         );
         assert_eq!(end.cause, RouterEndCause::GivenUp {});
@@ -519,7 +520,7 @@ async fn read_central_session_rows(central: &MachineLinkFixture) -> Vec<Vec<SqlV
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: "SELECT central_session_id,machine_id,enrollment_id,agent_session_id,session_state,secret_binding_state,settled_cause,settled_at FROM actor_machine_sessions ORDER BY central_session_id",
+            sql: "SELECT central_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,session_state,secret_binding_state,settled_cause,settled_at FROM actor_machine_sessions ORDER BY central_session_id",
             args: Vec::new(),
         })
         .await

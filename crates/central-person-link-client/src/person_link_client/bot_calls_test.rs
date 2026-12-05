@@ -7,8 +7,8 @@ use central_link_protocol::{
     CentralCall, CentralLinkRpc, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame,
     TypedCallResult, decode_text, encode_text,
     person_link_rpc::{
-        BotHarnessSubmission, CollaborationPageLimit, SwitchboardBotAnswer,
-        SwitchboardBotOperation, SwitchboardBotResult, SwitchboardBotRpc,
+        BotHarnessSubmission, CollaborationPageLimit, WorkspaceBotAnswer, WorkspaceBotOperation,
+        WorkspaceBotResult, WorkspaceBotRpc,
     },
 };
 use fleet_rpc::Envelope;
@@ -29,9 +29,9 @@ use crate::{
 const WS_A: &str = "019f0000-0000-7000-8000-00000000e101";
 const REQ: &str = "019f0000-0000-7000-8000-00000000e130";
 
-fn register_op() -> (RequestId, SwitchboardBotOperation) {
+fn register_op() -> (RequestId, WorkspaceBotOperation) {
     let request_id: RequestId = REQ.parse().unwrap();
-    let op = SwitchboardBotOperation::RegisterBot {
+    let op = WorkspaceBotOperation::RegisterBot {
         request_id: request_id.clone(),
         home_workspaces: vec![WS_A.parse().unwrap()],
         display_name: "Ops Bot".to_owned().try_into().unwrap(),
@@ -76,19 +76,19 @@ async fn unanswered_bot_write_returns_possibly_applied_with_original_request_id(
         else {
             return VecDeque::new();
         };
-        if matches!(*request, CentralCall::SwitchboardBot(_)) {
+        if matches!(*request, CentralCall::WorkspaceBot(_)) {
             *written_cb.lock().unwrap() += 1;
         }
         VecDeque::new()
     });
     let (request_id, op) = register_op();
 
-    let outcome = client.switchboard_bot(op).await.unwrap();
+    let outcome = client.workspace_bot(op).await.unwrap();
 
     assert!(*written.lock().unwrap() >= 1);
     assert!(matches!(
         outcome,
-        SwitchboardBotOutcome::PossiblyApplied {
+        WorkspaceBotOutcome::PossiblyApplied {
             request_id: observed,
             ..
         } if observed == request_id
@@ -113,10 +113,10 @@ async fn first_attempt_refusal_returns_refused_without_possibly_applied() {
     });
     let (_request_id, op) = register_op();
 
-    let outcome = client.switchboard_bot(op).await.unwrap();
+    let outcome = client.workspace_bot(op).await.unwrap();
     assert_eq!(
         outcome,
-        SwitchboardBotOutcome::Refused {
+        WorkspaceBotOutcome::Refused {
             reason: LinkCallRefusal::NotPermitted,
         }
     );
@@ -132,16 +132,16 @@ async fn bot_read_returns_reply_cleanly() {
         else {
             return VecDeque::new();
         };
-        let CentralCall::SwitchboardBot(envelope) = *request else {
+        let CentralCall::WorkspaceBot(envelope) = *request else {
             return VecDeque::new();
         };
         let frame = LinkFrame::Data(DataFrame::CentralCallReply {
             correlation_id,
             result: Box::new(TypedCallResult::Answered {
-                reply: SwitchboardBotRpc::reply(Envelope {
+                reply: WorkspaceBotRpc::reply(Envelope {
                     target: envelope.target,
-                    body: Box::new(SwitchboardBotResult::Done {
-                        answer: SwitchboardBotAnswer::BotsListed {
+                    body: Box::new(WorkspaceBotResult::Done {
+                        answer: WorkspaceBotAnswer::BotsListed {
                             limit: CollaborationPageLimit::default(),
                             after_bot_id: None,
                             bots: Vec::new(),
@@ -155,7 +155,7 @@ async fn bot_read_returns_reply_cleanly() {
     });
 
     let outcome = client
-        .switchboard_bot(SwitchboardBotOperation::ListBots {
+        .workspace_bot(WorkspaceBotOperation::ListBots {
             workspace_id: Some(WS_A.parse::<WorkspaceId>().unwrap()),
             state: None,
             limit: CollaborationPageLimit::default(),
@@ -165,8 +165,8 @@ async fn bot_read_returns_reply_cleanly() {
         .unwrap();
     assert!(matches!(
         outcome,
-        SwitchboardBotOutcome::Reply(SwitchboardBotResult::Done {
-            answer: SwitchboardBotAnswer::BotsListed { .. }
+        WorkspaceBotOutcome::Reply(WorkspaceBotResult::Done {
+            answer: WorkspaceBotAnswer::BotsListed { .. }
         })
     ));
 }
@@ -183,7 +183,7 @@ fn replay_refusal_maps_to_possibly_applied() {
     .unwrap();
     assert_eq!(
         outcome,
-        SwitchboardBotOutcome::PossiblyApplied {
+        WorkspaceBotOutcome::PossiblyApplied {
             request_id,
             cause: PersonLinkError::ReplayRefused(LinkCallRefusal::NotPermitted),
         }

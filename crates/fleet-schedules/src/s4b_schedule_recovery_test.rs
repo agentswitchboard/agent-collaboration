@@ -439,7 +439,7 @@ async fn late_alarm_handling_preserves_overlap_miss_at_mark_in_both_transaction_
                 after: None,
                 state: None,
                 limit: 10,
-                visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner())
+                visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner(), None)
                     .unwrap(),
             })
             .await
@@ -544,7 +544,7 @@ async fn intervening_overlap_miss_does_not_hide_long_predecessor_in_either_trans
                 after: None,
                 state: None,
                 limit: 10,
-                visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner())
+                visibility: crate::s4b_schedule_repository::Visibility::for_actor(&owner(), None)
                     .unwrap(),
             })
             .await

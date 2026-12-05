@@ -1,5 +1,6 @@
 //! Shared values for mailbox delivery over a machine link.
 pub use central_link_protocol::MachineLinkCloseCode;
+use fleet_identity_protocol::AttachmentGeneration;
 use workspace_ids::MessageId;
 use workspace_model::{ResolvedSender, Timestamp, central_mail::MessageRecord};
 
@@ -23,6 +24,7 @@ pub struct WelcomeDeliveryCursor {
 pub struct WindowedDelivery {
     pub message: MessageRecord,
     pub expires_at: Timestamp,
+    pub target_generation: Option<AttachmentGeneration>,
 }
 
 impl WindowedDelivery {
@@ -45,6 +47,7 @@ pub struct ResolvedMailDelivery {
     pub message: Box<MessageRecord>,
     pub sender: ResolvedSender,
     pub expires_at: Timestamp,
+    pub target_generation: Option<AttachmentGeneration>,
 }
 
 pub enum WindowedDeliveryDecision {

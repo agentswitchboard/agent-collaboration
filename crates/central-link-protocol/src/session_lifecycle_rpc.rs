@@ -1,8 +1,11 @@
 //! Route one session lifecycle call to its owning organization (D57).
 
 use fleet_identity_protocol::{
+    AuthorizeReattachmentReplyContext, AuthorizeSessionReattachment,
+    AuthorizeSessionReattachmentReply, CheckedAuthorizeReattachmentReply, CheckedReattachReply,
     CheckedRegisterReply, EndFleetSession, EndFleetSessionReply, EndReplyContext,
-    EndSessionOutcome, EndedSessionsPage, EndedSessionsSince, OrganizationId, RegisterFleetSession,
+    EndSessionOutcome, EndedSessionsPage, EndedSessionsSince, OrganizationId, ReattachReplyContext,
+    ReattachReplyMismatch, ReattachSession, ReattachSessionReply, RegisterFleetSession,
     RegisterFleetSessionReply, RegisterReplyContext, SessionReplyMismatch,
 };
 use fleet_rpc::{CorrelatedRpc, IndependentReplyRpc, Rpc};
@@ -109,3 +112,65 @@ impl Rpc for EndedSessionsSinceRpc {
 }
 
 impl IndependentReplyRpc for EndedSessionsSinceRpc {}
+
+/// Signed person-link call from an Organization Owner authorizing one scoped,
+/// single-use reattachment of a non-terminal Central session (D111 Option A).
+pub struct AuthorizeSessionReattachmentRpc;
+
+impl Rpc for AuthorizeSessionReattachmentRpc {
+    type Target = OrganizationId;
+    type Request = AuthorizeSessionReattachment;
+    type Reply = AuthorizeSessionReattachmentReply;
+}
+
+impl CorrelatedRpc for AuthorizeSessionReattachmentRpc {
+    type ReplyContext = AuthorizeReattachmentReplyContext;
+    type CheckedReply = CheckedAuthorizeReattachmentReply;
+    type InvalidReply = ReattachReplyMismatch;
+
+    fn reply_context(request: &Self::Request) -> Self::ReplyContext {
+        AuthorizeReattachmentReplyContext::from_request(request)
+    }
+
+    fn check_reply(
+        context: Self::ReplyContext,
+        reply: Self::Reply,
+    ) -> Result<Self::CheckedReply, Self::InvalidReply> {
+        context.check(reply)
+    }
+
+    fn into_wire(checked: Self::CheckedReply) -> Self::Reply {
+        checked.into_wire()
+    }
+}
+
+/// Machine-link call from the authorized target machine claiming one scoped
+/// reattachment authorization and receiving the replacement `SessionSecret`.
+pub struct ReattachSessionRpc;
+
+impl Rpc for ReattachSessionRpc {
+    type Target = OrganizationId;
+    type Request = ReattachSession;
+    type Reply = ReattachSessionReply;
+}
+
+impl CorrelatedRpc for ReattachSessionRpc {
+    type ReplyContext = ReattachReplyContext;
+    type CheckedReply = CheckedReattachReply;
+    type InvalidReply = ReattachReplyMismatch;
+
+    fn reply_context(request: &Self::Request) -> Self::ReplyContext {
+        ReattachReplyContext::from_request(request)
+    }
+
+    fn check_reply(
+        context: Self::ReplyContext,
+        reply: Self::Reply,
+    ) -> Result<Self::CheckedReply, Self::InvalidReply> {
+        context.check(reply)
+    }
+
+    fn into_wire(checked: Self::CheckedReply) -> Self::Reply {
+        checked.into_wire()
+    }
+}

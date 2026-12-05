@@ -4,7 +4,7 @@
 mod connection_registry;
 pub use connection_registry::{PersonConnectionRegistry, RegisteredPersonConnection};
 
-use fleet_identity_protocol::OrganizationId;
+use fleet_identity_protocol::{AuthorizeSessionReattachment, OrganizationId};
 use fleet_signin::FleetPermission;
 pub use fleet_signin::person_proof::{PersonClientType, PersonSocketAttachment};
 use workspace_ids::PersonId;
@@ -122,12 +122,10 @@ pub enum PersonFrame {
             workspace_model::workspace_collaboration_wire::WorkspaceCollaborationOperation,
         >,
     },
-    SwitchboardBot {
+    WorkspaceBot {
         correlation: CorrelationId,
-        request: Envelope<
-            OrganizationId,
-            workspace_model::switchboard_bot_wire::SwitchboardBotOperation,
-        >,
+        request:
+            Envelope<OrganizationId, workspace_model::workspace_bot_wire::WorkspaceBotOperation>,
     },
     Approval {
         correlation: CorrelationId,
@@ -136,6 +134,10 @@ pub enum PersonFrame {
     OwnerDecision {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, OwnerDecisionRequest>,
+    },
+    AuthorizeSessionReattachment {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, AuthorizeSessionReattachment>,
     },
     ProtocolViolation,
 }
@@ -242,10 +244,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
-            CentralCall::SwitchboardBot(request)
-                if &request.target == connection.organization() =>
-            {
-                PersonFrame::SwitchboardBot {
+            CentralCall::WorkspaceBot(request) if &request.target == connection.organization() => {
+                PersonFrame::WorkspaceBot {
                     correlation: correlation_id,
                     request,
                 }
@@ -294,6 +294,14 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     LinkCallRefusal::WrongTarget
                 },
             ),
+            CentralCall::AuthorizeSessionReattachment(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::AuthorizeSessionReattachment {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
             CentralCall::CreateOrganizationWorkspace(_)
             | CentralCall::ListOrganizationWorkspaces(_)
             | CentralCall::LookupOrganizationWorkspace(_)
@@ -302,7 +310,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::ListOrganizationMachines(_)
             | CentralCall::SetMachineWorkspaceAllowance(_)
             | CentralCall::WorkspaceCollaboration(_)
-            | CentralCall::SwitchboardBot(_)
+            | CentralCall::WorkspaceBot(_)
+            | CentralCall::AuthorizeSessionReattachment(_)
             | CentralCall::RegisterRun(_)
             | CentralCall::Raise(_)
             | CentralCall::Stop(_)
@@ -313,6 +322,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::RegisterFleetSession(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
+            | CentralCall::ReattachSession(_)
             | CentralCall::WakeCommand(_)
             | CentralCall::ScheduleCommand(_)
             | CentralCall::ReportScheduleRunOutcome(_)

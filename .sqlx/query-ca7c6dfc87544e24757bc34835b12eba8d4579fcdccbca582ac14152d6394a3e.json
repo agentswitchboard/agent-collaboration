@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE actor_machine_sessions SET session_state='ended', settled_cause=?, settled_at=?, updated_at=?\nWHERE central_session_id=? AND session_state='active' AND attachment_generation=?\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "ca7c6dfc87544e24757bc34835b12eba8d4579fcdccbca582ac14152d6394a3e"
+}

@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.central_session_id,\n       s.current_machine_id,\n       s.current_agent_session_id,\n       s.session_state,\n       e.state AS enrollment_state,\n       e.ended_at AS enrollment_ended_at\nFROM actor_machine_sessions AS s\nLEFT JOIN login_machine_approvals AS e\n    ON e.approval_id = s.current_enrollment_id\nWHERE s.central_session_id = ?1;\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "central_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "central_session_id"
+          }
+        }
+      },
+      {
+        "name": "current_machine_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "current_machine_id"
+          }
+        }
+      },
+      {
+        "name": "current_agent_session_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "current_agent_session_id"
+          }
+        }
+      },
+      {
+        "name": "session_state",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "session_state"
+          }
+        }
+      },
+      {
+        "name": "enrollment_state",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machine_approvals",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "enrollment_ended_at",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machine_approvals",
+            "name": "ended_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "db8f14f85d94f522e624e40c36b1110dc36aef711dbfe1b24efb6dbd4ad4b5a8"
+}

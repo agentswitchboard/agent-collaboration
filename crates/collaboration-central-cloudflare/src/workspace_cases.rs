@@ -330,10 +330,10 @@ pub(super) async fn control(
                 request.json().await?;
             Response::from_json(&runtime.execute_workspace_collaboration(command).await)
         }
-        "/test/switchboard-bot-command" => {
-            let command: workspace_model::switchboard_bot_wire::SwitchboardBotCommand =
+        "/test/workspace-bot-command" => {
+            let command: workspace_model::workspace_bot_wire::WorkspaceBotCommand =
                 request.json().await?;
-            Response::from_json(&runtime.execute_switchboard_bot(command).await)
+            Response::from_json(&runtime.execute_workspace_bot(command).await)
         }
         "/test/list-sessions" => {
             use fleet_runtime_ports::Clock as _;
@@ -367,21 +367,21 @@ pub(super) async fn control(
                 .map_err(|error| error.0);
             Response::from_json(&result)
         }
-        "/test/switchboard-bot-direct-send" => {
+        "/test/workspace-bot-direct-send" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             struct BotDirectSendCall {
-                bot_id: workspace_ids::SwitchboardBotId,
+                bot_id: workspace_ids::WorkspaceBotId,
                 request: workspace_model::central_mail::CentralMailRequest,
             }
             let call: BotDirectSendCall = request.json().await?;
             Response::from_json(
                 &runtime
-                    .send_direct_message_from_switchboard_bot(&call.bot_id, call.request)
+                    .send_direct_message_from_workspace_bot(&call.bot_id, call.request)
                     .await,
             )
         }
-        "/test/switchboard-bot-boundary" => {
+        "/test/workspace-bot-boundary" => {
             #[derive(Deserialize)]
             #[serde(
                 tag = "kind",
@@ -391,22 +391,22 @@ pub(super) async fn control(
             )]
             enum BotBoundaryProbe {
                 WorkspaceAccess {
-                    bot_id: workspace_ids::SwitchboardBotId,
+                    bot_id: workspace_ids::WorkspaceBotId,
                     target_workspace_id: workspace_ids::WorkspaceId,
                 },
                 DirectSendToSession {
-                    bot_id: workspace_ids::SwitchboardBotId,
+                    bot_id: workspace_ids::WorkspaceBotId,
                     recipient: workspace_ids::SessionRef,
                 },
                 NoticeFanout {
                     source_workspace_id: workspace_ids::WorkspaceId,
-                    bot_id: workspace_ids::SwitchboardBotId,
+                    bot_id: workspace_ids::WorkspaceBotId,
                     thread_id: Option<workspace_ids::ThreadId>,
                     item: workspace_model::ItemRef,
                 },
                 MailDelivery {
                     origin_workspace_id: workspace_ids::WorkspaceId,
-                    bot_id: workspace_ids::SwitchboardBotId,
+                    bot_id: workspace_ids::WorkspaceBotId,
                     item: Option<workspace_model::ItemRef>,
                     thread_id: Option<workspace_ids::ThreadId>,
                 },
@@ -418,12 +418,12 @@ pub(super) async fn control(
                     target_workspace_id,
                 } => {
                     runtime
-                        .admit_switchboard_bot_workspace_access(&bot_id, &target_workspace_id)
+                        .admit_workspace_bot_workspace_access(&bot_id, &target_workspace_id)
                         .await
                 }
                 BotBoundaryProbe::DirectSendToSession { bot_id, recipient } => {
                     runtime
-                        .admit_switchboard_bot_direct_send_to_session(&bot_id, &recipient)
+                        .admit_workspace_bot_direct_send_to_session(&bot_id, &recipient)
                         .await
                 }
                 BotBoundaryProbe::NoticeFanout {
@@ -433,7 +433,7 @@ pub(super) async fn control(
                     item,
                 } => {
                     runtime
-                        .admit_switchboard_bot_notice_fanout(
+                        .admit_workspace_bot_notice_fanout(
                             &source_workspace_id,
                             &bot_id,
                             thread_id.as_ref(),
@@ -448,7 +448,7 @@ pub(super) async fn control(
                     thread_id,
                 } => {
                     runtime
-                        .admit_switchboard_bot_mail_delivery(
+                        .admit_workspace_bot_mail_delivery(
                             &origin_workspace_id,
                             &bot_id,
                             item.as_ref().map(|item| (item, thread_id.as_ref())),

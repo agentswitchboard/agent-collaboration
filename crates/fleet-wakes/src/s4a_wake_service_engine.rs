@@ -110,7 +110,15 @@ where
                     prior.wake.definition.creator.clone(),
                     created.handoff,
                 );
-                let handed_off = self.hand_off(&pending, 1, ports, context).await?;
+                let handed_off = self
+                    .hand_off(
+                        &pending,
+                        prior.target_central_session_id.as_ref(),
+                        1,
+                        ports,
+                        context,
+                    )
+                    .await?;
                 next = super::engine_due::show_delivery(&next, &handed_off.delivery, context)?;
                 Some(handed_off)
             }

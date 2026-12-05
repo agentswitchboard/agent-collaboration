@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT message_id\nFROM mail_messages\nWHERE target_central_session_id = ?1\n  AND state = 'queued'\n  AND message_kind IN ('direct', 'notice', 'deliveryOutcome', 'wake')\n  AND (delivery_window_ends_at IS NULL OR delivery_window_ends_at > ?2)\nORDER BY created_at, message_id\nLIMIT 100\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "message_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "mail_messages",
+            "name": "message_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "45b75ef30da6fa4e87f2d108a64a247af151867856206c5cd8e03bcb0fff88f4"
+}

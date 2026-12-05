@@ -16,7 +16,7 @@ use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use workspace_ids::{MessageId, SessionRef};
 use workspace_model::{
     RefusalReason, Timestamp,
-    central_mail::{MessageBody, MessageStatus, ReceiptKind, SessionQueue},
+    central_mail::{MessageBody, MessageStatus, SessionQueue},
 };
 
 pub enum PreparedMailOffer {
@@ -30,9 +30,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         connection: &MachineConnectionAttachment,
         message_id: &MessageId,
-        receipt: ReceiptKind,
+        receipt: impl Into<fleet_mail::MailReceiptPayload>,
     ) -> Result<MailReceiptSettlement, StoreFailure> {
-        let result = self.settle_receipt(connection, message_id, receipt).await;
+        let result = self
+            .settle_receipt(connection, message_id, receipt.into())
+            .await;
         #[cfg(feature = "test-support")]
         if matches!(&result, Ok(MailReceiptSettlement::Applied)) {
             self.execution
@@ -56,7 +58,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         &self,
         connection: &MachineConnectionAttachment,
         message_id: &MessageId,
-        receipt: ReceiptKind,
+        receipt: fleet_mail::MailReceiptPayload,
     ) -> Result<MailReceiptSettlement, StoreFailure> {
         let _turn = self.execution.take_central_turn().await;
         if connection.organization_id() != self.execution.organization() {
@@ -214,6 +216,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             message: Box::new(DeliveryMessage::from(*delivery.message)),
             sender: delivery.sender,
             time_left,
+            target_generation: delivery.target_generation,
         }))
         .map_err(|_| StoreFailure::Unavailable)?;
         if self.execution.now()?.timestamp() >= attachment.effective_expires_at().0 {
@@ -222,7 +225,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             ));
         }
         if time_left.is_some()
-            && let Err(reason) = offers.claim(message_id, delivery.expires_at)
+            && let Err(reason) =
+                offers.claim(message_id, delivery.expires_at, delivery.target_generation)
         {
             return Ok(PreparedMailOffer::NotOffered(reason));
         }
@@ -318,6 +322,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     message: Box::new(offer.message),
                     sender: offer.sender,
                     expires_at: offer.cutoff,
+                    target_generation: offer.target_generation,
                 })
             }
             None => WindowedDeliveryDecision::Ineligible,

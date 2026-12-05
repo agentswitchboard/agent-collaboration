@@ -191,13 +191,15 @@ async fn a_confirmed_wake_has_room_and_an_unconfirmed_wake_waits_for_delivered()
     assert_eq!(receipts.len(), MAX_RECEIPTS);
     assert!(receipts.contains(&Receipt {
         message_id: confirmed,
-        kind: wake_seen
+        kind: wake_seen,
+        target_generation: None,
     }));
     assert!(receipts.contains(&Receipt {
         message_id: first_direct,
         kind: ReceiptKind::Seen {
             completed_at: later
-        }
+        },
+        target_generation: None,
     }));
     assert_eq!(
         receipts
@@ -236,7 +238,8 @@ async fn a_confirmed_wake_has_room_and_an_unconfirmed_wake_waits_for_delivered()
             .receipts()
             .contains(&Receipt {
                 message_id: unconfirmed,
-                kind: wake_refused
+                kind: wake_refused,
+                target_generation: None,
             })
     );
     assert!(events.is_empty(), "{events:?}");

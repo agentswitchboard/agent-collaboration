@@ -30,7 +30,7 @@ fn the_executed_direct_write_files_fit_the_owning_central_schema()
             id: id.clone(),
             sender_session: None,
             sender_request_id: request.clone(),
-            recipient: target.clone(),
+            recipient: target,
             mark: now,
         },
         lifecycle: DirectLifecycle::Queued,
@@ -43,13 +43,10 @@ fn the_executed_direct_write_files_fit_the_owning_central_schema()
     macro_rules! route {
         ($file:literal, $($arg:expr),+) => { sqlx::query_file_as!(StoredReceiptRoute, $file, $($arg),+) };
     }
-    let _ = insert_send!(write, message, now, request, now);
-    let _ = insert_outcome!(write, message, now);
-    macro_rules! kind {
-        ($file:literal, $($arg:expr),+) => { sqlx::query_file_as!(StoredReceiptKind, $file, $($arg),+) };
-    }
+    let target_session: Option<String> = None;
+    let _ = insert_send!(write, message, now, request, now, target_session);
+    let _ = insert_outcome!(write, message, now, target_session);
     let _ = route_query!(route, id);
-    let _ = owned_kind_query!(kind, id, target);
     let _ = clear_attempt!(write, id);
     let _ = lifecycle_update!(write, encoding, prior, now);
     Ok(())

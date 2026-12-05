@@ -195,6 +195,7 @@ where
                     Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
                 },
                 committed_delivery: delivery.after_reply(offers, None),
+                mail_ready: Vec::new(),
                 completion: None,
             })
         }

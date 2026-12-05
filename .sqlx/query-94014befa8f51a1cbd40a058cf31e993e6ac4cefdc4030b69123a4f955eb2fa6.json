@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE approval_request_destinations\nSET first_read_at = ?1, updated_at = MAX(updated_at, ?1)\nWHERE approval_row_id = ?2 AND organization_id = ?3 AND destination_kind = 'parent_session'\n    AND session_id = ?4\n    AND first_read_at IS NULL\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "94014befa8f51a1cbd40a058cf31e993e6ac4cefdc4030b69123a4f955eb2fa6"
+}

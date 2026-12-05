@@ -266,7 +266,7 @@ async fn apply_command(
             ended_enrollment_id,
         } => {
             SessionService::in_transaction(&mut lender)
-                .settle_ended_enrollment(&caller.machine_id, &ended_enrollment_id)
+                .detach_ended_enrollment(&caller.machine_id, &ended_enrollment_id)
                 .await
                 .map_err(SessionServiceError::from)?;
             Ok(json!({ "settled": true }))

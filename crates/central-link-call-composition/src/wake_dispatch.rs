@@ -123,6 +123,7 @@ where
                     Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
                 },
                 committed_delivery: None,
+                mail_ready: Vec::new(),
                 completion: None,
             }),
         },

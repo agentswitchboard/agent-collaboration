@@ -280,12 +280,34 @@ async fn central_business_uniqueness_has_named_indexes_in_column_order() {
         .runtime()
         .statement_host()
         .read(Statement {
-            sql: schema::SWITCHBOARD_BOT_TABLE_COLUMNS,
+            sql: schema::WORKSPACE_BOT_TABLE_COLUMNS,
             args: vec![],
         })
         .await
         .unwrap()
         .rows;
-    assert_eq!(bot_columns, schema::switchboard_bot_table_columns());
+    assert_eq!(bot_columns, schema::workspace_bot_table_columns());
+    let bot_indexes = runtime
+        .runtime()
+        .statement_host()
+        .read(Statement {
+            sql: schema::WORKSPACE_BOT_INDEXES,
+            args: vec![],
+        })
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(bot_indexes, schema::workspace_bot_indexes());
+    let bot_foreign_keys = runtime
+        .runtime()
+        .statement_host()
+        .read(Statement {
+            sql: schema::WORKSPACE_BOT_FOREIGN_KEYS,
+            args: vec![],
+        })
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(bot_foreign_keys, schema::workspace_bot_foreign_keys());
     fixture.host.close().await;
 }

@@ -315,8 +315,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             request,
             Some(
                 CentralCall::WorkspaceCollaboration(_)
-                    | CentralCall::SwitchboardBot(_)
+                    | CentralCall::WorkspaceBot(_)
                     | CentralCall::RecordOwnerDecision(_)
+                    | CentralCall::AuthorizeSessionReattachment(_)
             )
         ) {
             return Ok(TypedCentralCallDispatch::Reply(
@@ -343,6 +344,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             CentralCall::RegisterFleetSession(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::EndedSessionsSince(_)
+                | CentralCall::ReattachSession(_)
         ) {
             self.execution
                 .pause_points()
@@ -372,7 +374,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         );
         let session_mutation = matches!(
             &request,
-            CentralCall::RegisterFleetSession(_) | CentralCall::EndFleetSession(_)
+            CentralCall::RegisterFleetSession(_)
+                | CentralCall::EndFleetSession(_)
+                | CentralCall::ReattachSession(_)
         );
         let apply_turn = if session_mutation
             || matches!(
@@ -393,8 +397,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             result,
             committed_delivery,
             completion,
+            mail_ready,
         } = dispatcher.dispatch(&machine, request, carrier).await?;
         drop(apply_turn);
+        for ready in mail_ready {
+            (self.mail_delivery_ready)(ready);
+        }
         if let Some(delivery) = committed_delivery
             && let Some(schedule) = &self.approval_delivery_completion
         {

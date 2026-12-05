@@ -71,7 +71,11 @@ async fn execute(
     let mut tx = Lent(connection);
     let reply = ScheduleService::new(&mut tx)
         .execute(actor, &operation, &mut Context { now, ids }, |_, _| {
-            Box::pin(async { Ok(true) })
+            Box::pin(async {
+                Ok(crate::AdmittedScheduleRecipient::Admitted {
+                    central_session_id: None,
+                })
+            })
         })
         .await
         .unwrap()
@@ -177,7 +181,13 @@ async fn decoded_schedules_refuse_identity_disagreement() {
                     now: mark(0),
                     ids: &mut ids
                 },
-                |_, _| Box::pin(async { Ok(true) }),
+                |_, _| {
+                    Box::pin(async {
+                        Ok(crate::AdmittedScheduleRecipient::Admitted {
+                            central_session_id: None,
+                        })
+                    })
+                },
             )
             .await,
         Err(StoreFailure::Corrupt { .. })

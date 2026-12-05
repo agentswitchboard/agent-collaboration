@@ -243,7 +243,7 @@ impl TokioWorkspaceHost {
     }
 
     /// Invoke `SessionService::list_sessions` (`SessionList`) on an organization's owning SQLite
-    /// transaction to prove Switchboard bot internal sessions never appear in machine session lists.
+    /// transaction to prove Workspace bot internal sessions never appear in machine session lists.
     #[cfg(feature = "test-support")]
     pub async fn list_registered_sessions_for_test(
         &self,

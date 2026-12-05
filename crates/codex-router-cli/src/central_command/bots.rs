@@ -6,9 +6,8 @@ use central_person_link_client::{
     bots::{
         ApprovalRequestId, BotApprovalProvenanceView, BotHarnessSubmission, BotInternalSessionView,
         BotSessionId, CollaborationPageLimit, LinkCallRefusal, PostText, RequestId, ResourceName,
-        SwitchboardBotAnswer, SwitchboardBotId, SwitchboardBotOperation, SwitchboardBotOutcome,
-        SwitchboardBotRefusal, SwitchboardBotResult, SwitchboardBotState, SwitchboardBotView,
-        WorkspaceId,
+        WorkspaceBotAnswer, WorkspaceBotId, WorkspaceBotOperation, WorkspaceBotOutcome,
+        WorkspaceBotRefusal, WorkspaceBotResult, WorkspaceBotState, WorkspaceBotView, WorkspaceId,
     },
 };
 use clap::{Args, Subcommand};
@@ -20,15 +19,15 @@ use super::{CentralCommandError, arguments::FleetTargetArguments};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum BotExit {
-    #[error("Central completed the Switchboard bot operation")]
+    #[error("Central completed the Workspace bot operation")]
     Done,
-    #[error("Central refused the Switchboard bot operation")]
+    #[error("Central refused the Workspace bot operation")]
     Refused,
-    #[error("Central reported a conflict while applying the Switchboard bot operation")]
+    #[error("Central reported a conflict while applying the Workspace bot operation")]
     Conflict,
     #[error("Central is temporarily unavailable")]
     Unavailable,
-    #[error("Central Switchboard bot outcome is unknown")]
+    #[error("Central Workspace bot outcome is unknown")]
     Unknown,
 }
 
@@ -89,23 +88,23 @@ impl BotCommand {
 
 #[derive(Subcommand)]
 pub(super) enum BotAction {
-    /// Register a single-home Switchboard bot (`pi_durable` or `oss_harness`).
+    /// Register a single-home Workspace bot (`pi_durable` or `oss_harness`).
     Register(RegisterBotArguments),
-    /// Revoke a registered Switchboard bot.
+    /// Revoke a registered Workspace bot.
     Revoke(RevokeBotArguments),
-    /// Inspect one registered Switchboard bot.
+    /// Inspect one registered Workspace bot.
     Get(GetBotArguments),
-    /// List registered Switchboard bots.
+    /// List registered Workspace bots.
     List(ListBotsArguments),
-    /// Start an isolated internal session for an active Switchboard bot.
+    /// Start an isolated internal session for an active Workspace bot.
     StartSession(StartBotSessionArguments),
-    /// End an owned active internal session for a Switchboard bot.
+    /// End an owned active internal session for a Workspace bot.
     EndSession(EndBotSessionArguments),
-    /// List internal sessions for a Switchboard bot.
+    /// List internal sessions for a Workspace bot.
     ListSessions(ListBotSessionsArguments),
-    /// Raise a workspace-anchored runtime approval request for an active Switchboard bot.
+    /// Raise a workspace-anchored runtime approval request for an active Workspace bot.
     RaiseApproval(RaiseBotApprovalArguments),
-    /// List runtime approval requests raised by Switchboard bots.
+    /// List runtime approval requests raised by Workspace bots.
     ListApprovals(ListBotApprovalsArguments),
 }
 
@@ -147,7 +146,7 @@ pub(crate) struct RevokeBotArguments {
     #[command(flatten)]
     pub fleet: FleetTargetArguments,
     #[arg(long, value_name = "BOT_ID", value_parser = parse_bot_id)]
-    pub bot_id: SwitchboardBotId,
+    pub bot_id: WorkspaceBotId,
     #[arg(long, value_name = "REQUEST_ID", value_parser = parse_request_id)]
     pub request_id: Option<RequestId>,
     #[arg(long)]
@@ -159,7 +158,7 @@ pub(crate) struct GetBotArguments {
     #[command(flatten)]
     pub fleet: FleetTargetArguments,
     #[arg(long, value_name = "BOT_ID", value_parser = parse_bot_id)]
-    pub bot_id: SwitchboardBotId,
+    pub bot_id: WorkspaceBotId,
     #[arg(long)]
     pub json: bool,
 }
@@ -171,11 +170,11 @@ pub(crate) struct ListBotsArguments {
     #[arg(long, value_name = "WORKSPACE_ID", value_parser = parse_workspace_id)]
     pub workspace_id: Option<WorkspaceId>,
     #[arg(long, value_name = "STATE", value_parser = parse_bot_state)]
-    pub state: Option<SwitchboardBotState>,
+    pub state: Option<WorkspaceBotState>,
     #[arg(long, value_name = "LIMIT", value_parser = parse_page_limit, default_value = "50")]
     pub limit: CollaborationPageLimit,
     #[arg(long, value_name = "BOT_ID", value_parser = parse_bot_id)]
-    pub after: Option<SwitchboardBotId>,
+    pub after: Option<WorkspaceBotId>,
     #[arg(long)]
     pub json: bool,
 }
@@ -185,7 +184,7 @@ pub(crate) struct StartBotSessionArguments {
     #[command(flatten)]
     pub fleet: FleetTargetArguments,
     #[arg(long, value_name = "BOT_ID", value_parser = parse_bot_id)]
-    pub bot_id: SwitchboardBotId,
+    pub bot_id: WorkspaceBotId,
     #[arg(long, value_name = "REQUEST_ID", value_parser = parse_request_id)]
     pub request_id: Option<RequestId>,
     #[arg(long)]
@@ -197,7 +196,7 @@ pub(crate) struct EndBotSessionArguments {
     #[command(flatten)]
     pub fleet: FleetTargetArguments,
     #[arg(long, value_name = "BOT_ID", value_parser = parse_bot_id)]
-    pub bot_id: SwitchboardBotId,
+    pub bot_id: WorkspaceBotId,
     #[arg(long, value_name = "BOT_SESSION_ID", value_parser = parse_bot_session_id)]
     pub bot_session_id: BotSessionId,
     #[arg(long, value_name = "REQUEST_ID", value_parser = parse_request_id)]
@@ -211,7 +210,7 @@ pub(crate) struct ListBotSessionsArguments {
     #[command(flatten)]
     pub fleet: FleetTargetArguments,
     #[arg(long, value_name = "BOT_ID", value_parser = parse_bot_id)]
-    pub bot_id: SwitchboardBotId,
+    pub bot_id: WorkspaceBotId,
     #[arg(long, value_name = "LIMIT", value_parser = parse_page_limit, default_value = "50")]
     pub limit: CollaborationPageLimit,
     #[arg(long, value_name = "BOT_SESSION_ID", value_parser = parse_bot_session_id)]
@@ -225,7 +224,7 @@ pub(crate) struct RaiseBotApprovalArguments {
     #[command(flatten)]
     pub fleet: FleetTargetArguments,
     #[arg(long, value_name = "BOT_ID", value_parser = parse_bot_id)]
-    pub bot_id: SwitchboardBotId,
+    pub bot_id: WorkspaceBotId,
     #[arg(long, value_name = "BOT_SESSION_ID", value_parser = parse_bot_session_id)]
     pub bot_session_id: Option<BotSessionId>,
     #[arg(long, value_name = "SUMMARY", value_parser = parse_post_text)]
@@ -241,7 +240,7 @@ pub(crate) struct ListBotApprovalsArguments {
     #[command(flatten)]
     pub fleet: FleetTargetArguments,
     #[arg(long, value_name = "BOT_ID", value_parser = parse_bot_id)]
-    pub bot_id: Option<SwitchboardBotId>,
+    pub bot_id: Option<WorkspaceBotId>,
     #[arg(long, value_name = "WORKSPACE_ID", value_parser = parse_workspace_id)]
     pub workspace_id: Option<WorkspaceId>,
     #[arg(long, value_name = "LIMIT", value_parser = parse_page_limit, default_value = "50")]
@@ -280,9 +279,9 @@ pub(super) async fn run(
     let json_output = command.json();
     let operation = build_operation(command, clock)?;
     let mutation_request_id = operation.mutation_request_id().cloned();
-    let outcome = client.switchboard_bot(operation).await?;
+    let outcome = client.workspace_bot(operation).await?;
     let status = match outcome {
-        SwitchboardBotOutcome::Reply(SwitchboardBotResult::OutcomeUnknown {}) => {
+        WorkspaceBotOutcome::Reply(WorkspaceBotResult::OutcomeUnknown {}) => {
             if let Some(request_id) = mutation_request_id.as_ref() {
                 if json_output {
                     serde_json::to_writer(
@@ -298,14 +297,14 @@ pub(super) async fn run(
                     )?;
                 }
             } else if json_output {
-                serde_json::to_writer(&mut *stdout, &SwitchboardBotResult::OutcomeUnknown {})?;
+                serde_json::to_writer(&mut *stdout, &WorkspaceBotResult::OutcomeUnknown {})?;
                 writeln!(stdout)?;
             } else {
                 writeln!(stdout, "Outcome unknown; retry the command.")?;
             }
             BotExit::Unknown
         }
-        SwitchboardBotOutcome::Reply(result) => {
+        WorkspaceBotOutcome::Reply(result) => {
             if json_output {
                 serde_json::to_writer(&mut *stdout, &result)?;
                 writeln!(stdout)?;
@@ -314,7 +313,7 @@ pub(super) async fn run(
             }
             exit_for_result(&result)
         }
-        SwitchboardBotOutcome::Refused { reason } => {
+        WorkspaceBotOutcome::Refused { reason } => {
             if json_output {
                 serde_json::to_writer(&mut *stdout, &BotOutcomeReport::LinkRefused { reason })?;
                 writeln!(stdout)?;
@@ -323,7 +322,7 @@ pub(super) async fn run(
             }
             BotExit::Refused
         }
-        SwitchboardBotOutcome::PossiblyApplied { request_id, cause } => {
+        WorkspaceBotOutcome::PossiblyApplied { request_id, cause } => {
             let cause_text = cause.to_string();
             if json_output {
                 serde_json::to_writer(
@@ -354,48 +353,48 @@ pub(super) async fn run(
 fn build_operation(
     command: BotCommand,
     clock: &dyn RuntimeClock,
-) -> Result<SwitchboardBotOperation, CentralCommandError> {
+) -> Result<WorkspaceBotOperation, CentralCommandError> {
     Ok(match command {
-        BotCommand::Register(args) => SwitchboardBotOperation::RegisterBot {
+        BotCommand::Register(args) => WorkspaceBotOperation::RegisterBot {
             request_id: resolve_request_id(args.request_id, clock)?,
             home_workspaces: args.workspace_ids,
             display_name: args.name,
             harness_kind: args.harness,
         },
-        BotCommand::Revoke(args) => SwitchboardBotOperation::RevokeBot {
+        BotCommand::Revoke(args) => WorkspaceBotOperation::RevokeBot {
             request_id: resolve_request_id(args.request_id, clock)?,
             bot_id: args.bot_id,
         },
-        BotCommand::Get(args) => SwitchboardBotOperation::GetBot {
+        BotCommand::Get(args) => WorkspaceBotOperation::GetBot {
             bot_id: args.bot_id,
         },
-        BotCommand::List(args) => SwitchboardBotOperation::ListBots {
+        BotCommand::List(args) => WorkspaceBotOperation::ListBots {
             workspace_id: args.workspace_id,
             state: args.state,
             limit: args.limit,
             after_bot_id: args.after,
         },
-        BotCommand::StartSession(args) => SwitchboardBotOperation::StartInternalSession {
+        BotCommand::StartSession(args) => WorkspaceBotOperation::StartInternalSession {
             request_id: resolve_request_id(args.request_id, clock)?,
             bot_id: args.bot_id,
         },
-        BotCommand::EndSession(args) => SwitchboardBotOperation::EndInternalSession {
+        BotCommand::EndSession(args) => WorkspaceBotOperation::EndInternalSession {
             request_id: resolve_request_id(args.request_id, clock)?,
             bot_id: args.bot_id,
             bot_session_id: args.bot_session_id,
         },
-        BotCommand::ListSessions(args) => SwitchboardBotOperation::ListInternalSessions {
+        BotCommand::ListSessions(args) => WorkspaceBotOperation::ListInternalSessions {
             bot_id: args.bot_id,
             limit: args.limit,
             after_bot_session_id: args.after,
         },
-        BotCommand::RaiseApproval(args) => SwitchboardBotOperation::RaiseBotApproval {
+        BotCommand::RaiseApproval(args) => WorkspaceBotOperation::RaiseBotApproval {
             request_id: resolve_request_id(args.request_id, clock)?,
             bot_id: args.bot_id,
             bot_session_id: args.bot_session_id,
             summary: args.summary,
         },
-        BotCommand::ListApprovals(args) => SwitchboardBotOperation::ListBotApprovals {
+        BotCommand::ListApprovals(args) => WorkspaceBotOperation::ListBotApprovals {
             bot_id: args.bot_id,
             workspace_id: args.workspace_id,
             limit: args.limit,
@@ -417,35 +416,35 @@ fn resolve_request_id(
     RequestId::try_from(uuid.to_string()).map_err(|_| CentralCommandError::OperationId)
 }
 
-fn exit_for_result(result: &SwitchboardBotResult) -> BotExit {
+fn exit_for_result(result: &WorkspaceBotResult) -> BotExit {
     match result {
-        SwitchboardBotResult::Done { .. } => BotExit::Done,
-        SwitchboardBotResult::Refused { .. } => BotExit::Refused,
-        SwitchboardBotResult::Conflict {} => BotExit::Conflict,
-        SwitchboardBotResult::CentralUnavailable {} => BotExit::Unavailable,
-        SwitchboardBotResult::OutcomeUnknown {} => BotExit::Unknown,
+        WorkspaceBotResult::Done { .. } => BotExit::Done,
+        WorkspaceBotResult::Refused { .. } => BotExit::Refused,
+        WorkspaceBotResult::Conflict {} => BotExit::Conflict,
+        WorkspaceBotResult::CentralUnavailable {} => BotExit::Unavailable,
+        WorkspaceBotResult::OutcomeUnknown {} => BotExit::Unknown,
     }
 }
 
 fn render_result(
-    result: &SwitchboardBotResult,
+    result: &WorkspaceBotResult,
     stdout: &mut impl Write,
 ) -> Result<(), CentralCommandError> {
     match result {
-        SwitchboardBotResult::Done { answer } => render_answer(answer, stdout),
-        SwitchboardBotResult::Refused { refusal } => {
+        WorkspaceBotResult::Done { answer } => render_answer(answer, stdout),
+        WorkspaceBotResult::Refused { refusal } => {
             writeln!(stdout, "Refused: {}", describe_refusal(refusal))?;
             Ok(())
         }
-        SwitchboardBotResult::Conflict {} => {
-            writeln!(stdout, "Conflict while applying Switchboard bot mutation.")?;
+        WorkspaceBotResult::Conflict {} => {
+            writeln!(stdout, "Conflict while applying Workspace bot mutation.")?;
             Ok(())
         }
-        SwitchboardBotResult::CentralUnavailable {} => {
+        WorkspaceBotResult::CentralUnavailable {} => {
             writeln!(stdout, "Central is temporarily unavailable.")?;
             Ok(())
         }
-        SwitchboardBotResult::OutcomeUnknown {} => {
+        WorkspaceBotResult::OutcomeUnknown {} => {
             writeln!(stdout, "Outcome unknown; retry with --request-id.")?;
             Ok(())
         }
@@ -453,26 +452,26 @@ fn render_result(
 }
 
 fn render_answer(
-    answer: &SwitchboardBotAnswer,
+    answer: &WorkspaceBotAnswer,
     stdout: &mut impl Write,
 ) -> Result<(), CentralCommandError> {
     match answer {
-        SwitchboardBotAnswer::Registered { request_id, bot } => {
-            writeln!(stdout, "Registered Switchboard bot (request {request_id}):")?;
+        WorkspaceBotAnswer::Registered { request_id, bot } => {
+            writeln!(stdout, "Registered Workspace bot (request {request_id}):")?;
             render_bot_line(bot, stdout)
         }
-        SwitchboardBotAnswer::Revoked { request_id, bot } => {
-            writeln!(stdout, "Revoked Switchboard bot (request {request_id}):")?;
+        WorkspaceBotAnswer::Revoked { request_id, bot } => {
+            writeln!(stdout, "Revoked Workspace bot (request {request_id}):")?;
             render_bot_line(bot, stdout)
         }
-        SwitchboardBotAnswer::Bot { bot } => render_bot_line(bot, stdout),
-        SwitchboardBotAnswer::BotsListed {
+        WorkspaceBotAnswer::Bot { bot } => render_bot_line(bot, stdout),
+        WorkspaceBotAnswer::BotsListed {
             bots,
             next_after_bot_id,
             ..
         } => {
             if bots.is_empty() {
-                writeln!(stdout, "No Switchboard bots.")?;
+                writeln!(stdout, "No Workspace bots.")?;
             } else {
                 for bot in bots {
                     render_bot_line(bot, stdout)?;
@@ -483,7 +482,7 @@ fn render_answer(
             }
             Ok(())
         }
-        SwitchboardBotAnswer::InternalSessionStarted {
+        WorkspaceBotAnswer::InternalSessionStarted {
             request_id,
             session,
         } => {
@@ -493,14 +492,14 @@ fn render_answer(
             )?;
             render_session_line(session, stdout)
         }
-        SwitchboardBotAnswer::InternalSessionEnded {
+        WorkspaceBotAnswer::InternalSessionEnded {
             request_id,
             session,
         } => {
             writeln!(stdout, "Ended bot internal session (request {request_id}):")?;
             render_session_line(session, stdout)
         }
-        SwitchboardBotAnswer::InternalSessionsListed {
+        WorkspaceBotAnswer::InternalSessionsListed {
             sessions,
             next_after_bot_session_id,
             ..
@@ -517,20 +516,20 @@ fn render_answer(
             }
             Ok(())
         }
-        SwitchboardBotAnswer::ApprovalRaised {
+        WorkspaceBotAnswer::ApprovalRaised {
             request_id,
             approval,
         } => {
             writeln!(stdout, "Raised bot approval (request {request_id}):")?;
             render_approval_line(approval, stdout)
         }
-        SwitchboardBotAnswer::ApprovalsListed {
+        WorkspaceBotAnswer::ApprovalsListed {
             approvals,
             next_after_approval_request_id,
             ..
         } => {
             if approvals.is_empty() {
-                writeln!(stdout, "No Switchboard bot approvals.")?;
+                writeln!(stdout, "No Workspace bot approvals.")?;
             } else {
                 for approval in approvals {
                     render_approval_line(approval, stdout)?;
@@ -545,7 +544,7 @@ fn render_answer(
 }
 
 fn render_bot_line(
-    bot: &SwitchboardBotView,
+    bot: &WorkspaceBotView,
     stdout: &mut impl Write,
 ) -> Result<(), CentralCommandError> {
     writeln!(
@@ -591,48 +590,45 @@ fn render_approval_line(
     Ok(())
 }
 
-fn describe_refusal(refusal: &SwitchboardBotRefusal) -> String {
+fn describe_refusal(refusal: &WorkspaceBotRefusal) -> String {
     match refusal {
-        SwitchboardBotRefusal::PersonCallerRequired {} => {
+        WorkspaceBotRefusal::PersonCallerRequired {} => {
             "a signed-in person caller is required".to_owned()
         }
-        SwitchboardBotRefusal::ExternalWebhookBotNotAllowed {} => {
+        WorkspaceBotRefusal::ExternalWebhookBotNotAllowed {} => {
             "external webhook bots are not allowed; use pi_durable or oss_harness".to_owned()
         }
-        SwitchboardBotRefusal::HomeWorkspaceRequired {} => {
+        WorkspaceBotRefusal::HomeWorkspaceRequired {} => {
             "exactly one home workspace is required (0 supplied)".to_owned()
         }
-        SwitchboardBotRefusal::MultipleHomeWorkspacesNotAllowed { count } => {
+        WorkspaceBotRefusal::MultipleHomeWorkspacesNotAllowed { count } => {
             format!("exactly one home workspace is required ({count} supplied)")
         }
-        SwitchboardBotRefusal::WorkspaceNotFound { workspace_id } => {
+        WorkspaceBotRefusal::WorkspaceNotFound { workspace_id } => {
             format!("workspace {workspace_id} was not found")
         }
-        SwitchboardBotRefusal::BotNotFound { bot_id } => {
-            format!("Switchboard bot {bot_id} was not found")
+        WorkspaceBotRefusal::BotNotFound { bot_id } => {
+            format!("Workspace bot {bot_id} was not found")
         }
-        SwitchboardBotRefusal::BotNotActive { bot_id, state } => {
-            format!(
-                "Switchboard bot {bot_id} is not active ({})",
-                state.as_str()
-            )
+        WorkspaceBotRefusal::BotNotActive { bot_id, state } => {
+            format!("Workspace bot {bot_id} is not active ({})", state.as_str())
         }
-        SwitchboardBotRefusal::BotAlreadyRevoked { bot_id } => {
-            format!("Switchboard bot {bot_id} is already revoked")
+        WorkspaceBotRefusal::BotAlreadyRevoked { bot_id } => {
+            format!("Workspace bot {bot_id} is already revoked")
         }
-        SwitchboardBotRefusal::BotSessionNotFound { bot_session_id } => {
+        WorkspaceBotRefusal::BotSessionNotFound { bot_session_id } => {
             format!("bot internal session {bot_session_id} was not found")
         }
-        SwitchboardBotRefusal::BotSessionNotOwnedByBot {
+        WorkspaceBotRefusal::BotSessionNotOwnedByBot {
             bot_id,
             bot_session_id,
         } => {
             format!("bot internal session {bot_session_id} is not owned by bot {bot_id}")
         }
-        SwitchboardBotRefusal::BotSessionAlreadyEnded { bot_session_id } => {
+        WorkspaceBotRefusal::BotSessionAlreadyEnded { bot_session_id } => {
             format!("bot internal session {bot_session_id} is already ended")
         }
-        SwitchboardBotRefusal::BotSessionNotActive {
+        WorkspaceBotRefusal::BotSessionNotActive {
             bot_session_id,
             state,
         } => {
@@ -641,7 +637,7 @@ fn describe_refusal(refusal: &SwitchboardBotRefusal) -> String {
                 state.as_str()
             )
         }
-        SwitchboardBotRefusal::RequestIdReused {} => {
+        WorkspaceBotRefusal::RequestIdReused {} => {
             "request ID was already used for a different operation".to_owned()
         }
     }
@@ -653,10 +649,10 @@ fn parse_workspace_id(value: &str) -> Result<WorkspaceId, String> {
         .map_err(|_| "use a UUIDv7 workspace ID".to_owned())
 }
 
-fn parse_bot_id(value: &str) -> Result<SwitchboardBotId, String> {
+fn parse_bot_id(value: &str) -> Result<WorkspaceBotId, String> {
     value
         .parse()
-        .map_err(|_| "use a UUIDv7 Switchboard bot ID".to_owned())
+        .map_err(|_| "use a UUIDv7 Workspace bot ID".to_owned())
 }
 
 fn parse_bot_session_id(value: &str) -> Result<BotSessionId, String> {
@@ -690,8 +686,8 @@ fn parse_harness_submission(value: &str) -> Result<BotHarnessSubmission, String>
         .ok_or_else(|| "use pi_durable, oss_harness or external_webhook".to_owned())
 }
 
-fn parse_bot_state(value: &str) -> Result<SwitchboardBotState, String> {
-    SwitchboardBotState::from_stored(value).ok_or_else(|| "use active or revoked".to_owned())
+fn parse_bot_state(value: &str) -> Result<WorkspaceBotState, String> {
+    WorkspaceBotState::from_stored(value).ok_or_else(|| "use active or revoked".to_owned())
 }
 
 fn parse_page_limit(value: &str) -> Result<CollaborationPageLimit, String> {

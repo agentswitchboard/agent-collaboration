@@ -54,12 +54,9 @@ async fn hidden_and_absent_approval_stop_at_the_scoped_destination_index() {
     };
     let hidden = measure(hidden.request_id.as_str(), unrelated.session_id.as_str());
     let absent = measure(absent.request_id.as_str(), unrelated.session_id.as_str());
-    assert!(
-        hidden
-            .plan
-            .iter()
-            .any(|line| line.contains("USING COVERING INDEX approval_destinations_session_reads"))
-    );
+    assert!(hidden.plan.iter().any(|line| {
+        line.contains("USING COVERING INDEX approval_destinations_parent_session_id")
+    }));
     assert_eq!(hidden.plan, absent.plan);
     assert_eq!(hidden.rows, 0);
     assert_eq!(absent.rows, 0);

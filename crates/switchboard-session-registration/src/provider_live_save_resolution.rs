@@ -101,6 +101,7 @@ impl ProviderSessionRegistration {
                 None,
                 EndSessionTarget::CentralId {
                     session_id: central_session_id.clone(),
+                    attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
                 },
                 ProviderSessionEnding::EnrollmentEnded { central_session_id },
             ),

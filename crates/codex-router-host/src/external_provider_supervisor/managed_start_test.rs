@@ -544,6 +544,7 @@ async fn host_restarts_a_durable_launch_and_catches_up_a_central_end() {
             EndFleetSession {
                 target: EndSessionTarget::CentralId {
                     session_id: central_session_id.clone(),
+                    attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
                 },
                 cause: RouterEndCause::EndedForGood {},
             },

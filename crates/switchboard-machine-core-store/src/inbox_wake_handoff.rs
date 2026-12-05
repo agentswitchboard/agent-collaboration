@@ -65,6 +65,7 @@ pub struct WakeHandoffRow {
     pub generation_guard: Option<CentralSessionId>,
     pub delivery_receipt_confirmed: bool,
     pub handoff: WakeHandoff,
+    pub target_generation: Option<u64>,
 }
 
 impl StoredDelivery {
@@ -103,6 +104,7 @@ impl StoredDelivery {
             generation_guard,
             delivery_receipt_confirmed: self.state.receipt == ReceiptConfirmation::Confirmed,
             handoff,
+            target_generation: self.state.target_generation,
         })
     }
 }

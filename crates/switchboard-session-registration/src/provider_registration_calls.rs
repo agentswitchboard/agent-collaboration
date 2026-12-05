@@ -253,6 +253,8 @@ impl ProviderSessionRegistration {
                             attachment,
                             EndSessionTarget::CentralId {
                                 session_id: central_id.clone(),
+                                attachment_generation:
+                                    fleet_identity_protocol::AttachmentGeneration::INITIAL,
                             },
                             RouterEndCause::GivenUp {},
                         )

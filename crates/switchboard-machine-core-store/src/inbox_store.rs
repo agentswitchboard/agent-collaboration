@@ -72,6 +72,7 @@ pub struct InboxReceipt {
     pub message_id: MessageId,
     pub decision: InboxDecision,
     pub received_at_ms: i64,
+    pub target_generation: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -81,6 +82,8 @@ struct InboxRowState {
     receipt: ReceiptConfirmation,
     handoff: HandoffState,
     family: InboxOfferFamily,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_generation: Option<u64>,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -161,6 +164,7 @@ impl StoredDelivery {
             message_id: self.message_id,
             decision: self.state.decision,
             received_at_ms: self.created_at,
+            target_generation: self.state.target_generation,
         }
     }
 }
@@ -426,6 +430,19 @@ impl InboxStore {
         arrival_ms: i64,
         expiry: InboxOfferExpiry,
     ) -> Result<RecordDelivery, InboxStoreError> {
+        self.record_delivery_with_generation(message, decision, arrival_ms, expiry, None)
+            .await
+    }
+
+    /// Commits the first decision, payload, expiry and optional target attachment generation.
+    pub async fn record_delivery_with_generation(
+        &mut self,
+        message: &MessageRecord,
+        decision: InboxDecision,
+        arrival_ms: i64,
+        expiry: InboxOfferExpiry,
+        target_generation: Option<u64>,
+    ) -> Result<RecordDelivery, InboxStoreError> {
         validate_write_timestamp(arrival_ms, "created_at")?;
         let mut transaction = self.store.transaction(TransactionStart::Immediate).await?;
         let recorded = match read_delivery(&mut transaction, &message.message_id).await? {
@@ -449,6 +466,7 @@ impl InboxStore {
                         InboxDecision::Accepted => HandoffState::Pending,
                         InboxDecision::Refused { .. } => HandoffState::NotRequired,
                     },
+                    target_generation,
                 })?;
                 sqlx::query!(
                     "INSERT INTO inbox_messages

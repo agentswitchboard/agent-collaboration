@@ -33,7 +33,7 @@ pub(super) async fn registered_fixture_session(
     let store = runtime.statement_host();
     let text = |value: &str| SqlValue::Text(value.to_owned());
     let existing = store.read(Statement {
-        sql: "SELECT central_session_id,secret_hash FROM actor_machine_sessions WHERE machine_id=? AND agent_session_id=?",
+        sql: "SELECT central_session_id,secret_hash FROM actor_machine_sessions WHERE current_machine_id=? AND current_agent_session_id=?",
         args: vec![text(address.machine_id.as_str()), text(address.session_id.as_str())],
     }).await.unwrap();
     match existing.rows.as_slice() {

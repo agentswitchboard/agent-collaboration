@@ -521,8 +521,8 @@ mod engine_v2_support;
 
 pub(crate) mod engine_evidence;
 
-mod switchboard_bot;
-mod switchboard_bot_checkpoints;
+mod workspace_bot;
+mod workspace_bot_checkpoints;
 mod workspace_collaboration;
 mod workspace_collaboration_checkpoints;
 mod workspace_collaboration_discovery;

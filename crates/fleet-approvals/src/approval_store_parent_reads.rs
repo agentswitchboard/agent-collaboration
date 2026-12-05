@@ -61,8 +61,6 @@ where
                     read_at = format_utc_millis(at),
                     row_id = record.row_id.as_str().to_owned(),
                     organization = organization.as_str().to_owned(),
-                    machine = session.enrollment.machine_id.as_str().to_owned(),
-                    enrollment = session.enrollment.enrollment_id.as_str().to_owned(),
                     session = session.session_id.as_str().to_owned(),
                 );
                 if self.transaction.execute_approval_statement(read).await? != 1 {

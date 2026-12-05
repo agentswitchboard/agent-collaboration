@@ -194,7 +194,8 @@ async fn live_initial_retries_end_after_the_first_central_settlement_reply_is_lo
     assert_eq!(
         end.target,
         EndSessionTarget::CentralId {
-            session_id: committed.central_id.clone()
+            session_id: committed.central_id.clone(),
+            attachment_generation: fleet_identity_protocol::AttachmentGeneration::INITIAL,
         }
     );
     assert_eq!(end.cause, RouterEndCause::GivenUp {});

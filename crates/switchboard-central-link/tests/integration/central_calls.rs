@@ -51,7 +51,7 @@ fn end_call() -> MacWorkCall {
     EndFleetSessionRpc::work_request(
         serde_json::from_value(json!(ORGANIZATION)).unwrap(),
         serde_json::from_value(json!({
-            "target": {"kind": "centralId", "sessionId": OTHER}, "cause": {"kind": "givenUp"}
+            "target": {"kind": "centralId", "sessionId": OTHER, "attachmentGeneration": 1}, "cause": {"kind": "givenUp"}
         }))
         .unwrap(),
     )

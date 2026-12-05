@@ -65,6 +65,7 @@ where
             SessionReceipt::Revoke(reply) => Ok(SessionCallOutcome::Answered(reply)),
             SessionReceipt::Register(_)
             | SessionReceipt::SecretConfirmed
+            | SessionReceipt::Reattach(_)
             | SessionReceipt::End(_) => {
                 Err(corrupt("actor_machine_sessions.revoke_receipt").into())
             }
@@ -115,6 +116,9 @@ where
         let enrollment_ended_at = self.enrollment_end_of(&stored).await?;
         Ok(match stored.read_at(enrollment_ended_at) {
             SessionState::Missing => SessionRecipientStanding::Missing,
+            SessionState::Detached { session, .. } => SessionRecipientStanding::Detached {
+                session_id: session.launch.session_id,
+            },
             SessionState::Ended { .. } => SessionRecipientStanding::Ended,
             SessionState::Active(session) if self.may_use_workspace(&session).await? => {
                 SessionRecipientStanding::Live {
@@ -220,9 +224,9 @@ where
         let mut sessions = Vec::with_capacity(stored_rows.len());
         for state in stored_rows {
             let enrollment_ended_at = match &state {
-                SessionState::Active(session) => {
-                    let machine_id = &session.launch.machine_id;
-                    let enrollment_id = &session.launch.enrollment_id;
+                SessionState::Active(session) | SessionState::Detached { session, .. } => {
+                    let machine_id = &session.attachment.machine_id;
+                    let enrollment_id = &session.attachment.enrollment_id;
                     let key = (
                         machine_id.as_str().to_owned(),
                         enrollment_id.as_str().to_owned(),
@@ -279,9 +283,12 @@ where
         state: &SessionState,
     ) -> Result<Option<EngineTime>, StoreFailure> {
         match state {
-            SessionState::Active(session) => {
-                self.enrollment_ended_at(&session.launch.machine_id, &session.launch.enrollment_id)
-                    .await
+            SessionState::Active(session) | SessionState::Detached { session, .. } => {
+                self.enrollment_ended_at(
+                    &session.attachment.machine_id,
+                    &session.attachment.enrollment_id,
+                )
+                .await
             }
             SessionState::Missing | SessionState::Ended { .. } => Ok(None),
         }

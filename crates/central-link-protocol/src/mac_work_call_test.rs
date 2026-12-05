@@ -129,7 +129,7 @@ fn end_rejects_a_matching_envelope_that_names_another_session() {
     let request = call(
         "endFleetSession",
         json!(ORGANIZATION),
-        json!({"target":{"kind":"centralId","sessionId":SESSION},"cause":{"kind":"givenUp"}}),
+        json!({"target":{"kind":"centralId","sessionId":SESSION,"attachmentGeneration":1},"cause":{"kind":"givenUp"}}),
     );
     let (wire, check) = MacWorkCall(request.clone()).prepare().unwrap();
     assert_eq!(wire, request);
