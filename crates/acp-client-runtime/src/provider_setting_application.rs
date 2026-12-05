@@ -127,16 +127,18 @@ pub(crate) async fn apply_initial_settings(
         ProviderSettingKind::Fast,
     ] {
         if kind == ProviderSettingKind::Fast {
-            if !fast_off_requested(requested.fast, catalog) {
+            let Some(requested_fast) = planned_fast_value(&requested.fast, catalog) else {
                 continue;
-            }
-            if let Err(failure) = apply_fast_off(session, catalog, behavior, clock).await {
+            };
+            if let Err(failure) =
+                apply_fast_setting(session, catalog, behavior, &requested_fast, clock).await
+            {
                 outcome.failure = Some(failure);
                 return outcome;
             }
             outcome.applied.push(AppliedProviderSetting {
                 kind,
-                value: FAST_OFF.to_owned(),
+                value: requested_fast,
             });
             continue;
         }
@@ -182,58 +184,91 @@ pub(crate) async fn apply_initial_settings(
     outcome
 }
 
-/// The value a fast change reports: the Router only ever turns fast off.
+/// Default value sent when the caller omits `fast` and the agent offers one.
 pub(crate) const FAST_OFF: &str = "off";
 
-/// Whether this request turns fast off: an explicit off always runs (and is
-/// invalid without a fast option); the create default runs only when the
-/// agent offers fast, so it never becomes a pending hold (D1 R7, R10).
-pub(crate) fn fast_off_requested(
-    fast: crate::FastRequest,
+/// Resolves the fast setting value to send on create, or `None` when leaving
+/// the agent's default untouched.
+pub(crate) fn planned_fast_value(
+    fast: &crate::FastRequest,
     catalog: &ProviderSettingsCatalog,
-) -> bool {
+) -> Option<String> {
     match fast {
-        crate::FastRequest::Leave => false,
-        crate::FastRequest::OffIfOffered => catalog.offers_fast(),
-        crate::FastRequest::Off => true,
+        crate::FastRequest::Leave => None,
+        crate::FastRequest::OffIfOffered => catalog.offers_fast().then(|| FAST_OFF.to_owned()),
+        crate::FastRequest::Explicit(value) => {
+            if value == "auto" && !catalog.fast_is_explicit_choice("auto") {
+                None
+            } else {
+                Some(value.clone())
+            }
+        }
     }
 }
 
-/// Sends the advertised off identifier for a select and false for a boolean.
-/// Only an answer that reads off confirms the change.
-async fn apply_fast_off(
+/// Sends a harness-advertised fast option value (boolean or select) and confirms
+/// that the agent's readback matches the requested value.
+async fn apply_fast_setting(
     session: InitialSettingTarget<'_>,
     catalog: &mut ProviderSettingsCatalog,
     behavior: &dyn crate::ProviderBehavior,
+    requested_value: &str,
     clock: &dyn router_clock::RuntimeClock,
 ) -> Result<(), SettingSetupFailure> {
     let invalid = |advertised: Vec<String>| SettingSetupFailure::Invalid {
         kind: ProviderSettingKind::Fast,
-        value: FAST_OFF.to_owned(),
+        value: requested_value.to_owned(),
         advertised,
     };
+    if let Some(advertised) =
+        catalog.unavailable_selection(ProviderSettingKind::Fast, requested_value)
+    {
+        return Err(invalid(advertised));
+    }
     let Some(option) = catalog.config_option(ProviderSettingKind::Fast) else {
         return Err(invalid(Vec::new()));
     };
     let value = match option.current_value {
         provider_session_machines::ProviderConfigValue::Boolean(_) => {
-            SessionConfigOptionValue::boolean(false)
+            if provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
+                requested_value,
+            ) {
+                SessionConfigOptionValue::boolean(false)
+            } else if provider_session_machines::provider_settings_catalog::is_fast_on_boolean_value(
+                requested_value,
+            ) {
+                SessionConfigOptionValue::boolean(true)
+            } else {
+                return Err(invalid(
+                    catalog.advertised_values(ProviderSettingKind::Fast),
+                ));
+            }
         }
         provider_session_machines::ProviderConfigValue::Select(_) => {
-            let Some(off) = option.choices.iter().find(|choice| {
-                provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
-                    &choice.value,
-                )
-            }) else {
-                return Err(invalid(
-                    option
-                        .choices
-                        .iter()
-                        .map(|choice| choice.value.clone())
-                        .collect(),
-                ));
-            };
-            SessionConfigOptionValue::value_id(off.value.clone())
+            let wire_value = option
+                .choices
+                .iter()
+                .find(|choice| choice.value == requested_value)
+                .or_else(|| {
+                    (requested_value == FAST_OFF).then(|| {
+                        option.choices.iter().find(|choice| {
+                            provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
+                                &choice.value,
+                            )
+                        })
+                    })
+                    .flatten()
+                })
+                .ok_or_else(|| {
+                    invalid(
+                        option
+                            .choices
+                            .iter()
+                            .map(|choice| choice.value.clone())
+                            .collect(),
+                    )
+                })?;
+            SessionConfigOptionValue::value_id(wire_value.value.clone())
         }
     };
     let request =
@@ -243,7 +278,7 @@ async fn apply_fast_off(
             match send_setting_request(session.connection, request, SettingResponseWait { clock })
                 .await
             {
-                Ok(response) => apply_fast_response(catalog, response, behavior),
+                Ok(response) => apply_fast_response(catalog, response, requested_value, behavior),
                 Err(failure) => Err(failure),
             }
         }
@@ -255,42 +290,46 @@ async fn apply_fast_off(
             confirmed_current,
         } => SettingSetupFailure::Agent {
             kind: ProviderSettingKind::Fast,
-            value: FAST_OFF.to_owned(),
+            value: requested_value.to_owned(),
             reason,
             confirmed_current,
         },
         SettingResponseFailure::Unknown => SettingSetupFailure::Uncertain {
             kind: ProviderSettingKind::Fast,
-            value: FAST_OFF.to_owned(),
+            value: requested_value.to_owned(),
         },
     })
 }
 
-/// For fast only, a readable answer that still reads on, or that no longer
-/// lists a fast option, is a definite refusal (D1 R8); an unreadable one is
-/// unknown.
+/// For fast only, a readable answer that does not match the requested value, or
+/// that no longer lists a fast option, is a definite refusal (D1 R8); an
+/// unreadable one is unknown.
 fn apply_fast_response(
     catalog: &mut ProviderSettingsCatalog,
     response: serde_json::Value,
+    requested_value: &str,
     behavior: &dyn crate::ProviderBehavior,
 ) -> Result<(), SettingResponseFailure> {
     let updated = catalog_from_config_response(catalog, &response, behavior)?;
-    let observed = updated.fast_observed();
+    let offers_fast = updated.offers_fast();
+    let matches_request = updated.fast_value_matches(requested_value);
     // The agent answered readably: its catalog is the truth from here on,
-    // whether or not it confirms off (D1 V14), so nothing reports a stale one.
+    // whether or not it confirms the requested value (D1 V14), so nothing reports a stale one.
     *catalog = updated;
-    match observed {
-        provider_session_machines::FastObserved::Off => Ok(()),
-        provider_session_machines::FastObserved::On => Err(SettingResponseFailure::Rejected {
-            reason: "the agent's fast option still reads on".to_owned(),
+    if matches_request {
+        Ok(())
+    } else if !offers_fast {
+        Err(SettingResponseFailure::Rejected {
+            reason: "the agent's answer no longer lists a fast option".to_owned(),
             confirmed_current: true,
-        }),
-        provider_session_machines::FastObserved::NoOption => {
-            Err(SettingResponseFailure::Rejected {
-                reason: "the agent's answer no longer lists a fast option".to_owned(),
-                confirmed_current: true,
-            })
-        }
+        })
+    } else {
+        Err(SettingResponseFailure::Rejected {
+            reason: format!(
+                "the agent's fast option did not confirm requested value {requested_value}"
+            ),
+            confirmed_current: true,
+        })
     }
 }
 

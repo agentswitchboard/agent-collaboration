@@ -72,6 +72,7 @@ impl ExternalProviderSupervisor {
         &self,
         calls: switchboard_message_system::CentralWorkPort,
         custody: codex_router_secret_store::data_key_custody::KeychainDataKeyCustody,
+        credentials: Arc<tokio::sync::Mutex<switchboard_credentials_store::CredentialsStore>>,
         router_root: &std::path::Path,
     ) {
         self.inner.central_start_admission.get_or_init(|| {
@@ -84,6 +85,7 @@ impl ExternalProviderSupervisor {
                 calls,
                 custody,
                 self.inner.store.clone(),
+                credentials,
                 self.inner.clock.clone(),
                 workspace,
             )

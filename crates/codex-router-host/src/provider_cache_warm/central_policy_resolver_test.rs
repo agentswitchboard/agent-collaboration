@@ -272,13 +272,13 @@ impl LiveKeepWarmFixture {
             central_session_id.as_str(),
         )
         .unwrap();
-        let sealed = sealer
+        let _sealed = sealer
             .seal(
                 &context,
                 &SessionSecret::copy_from(secret.expose_secret()).unwrap(),
             )
             .unwrap();
-        let binding = ProviderSessionBinding::new(central_session_id.clone(), sealed).unwrap();
+        let binding = ProviderSessionBinding::new(central_session_id.clone());
 
         let db_path = enrolled.root().join("provider-operations.sqlite");
         let mut store = ProviderOperationStore::open(&db_path).await.unwrap();
@@ -890,11 +890,8 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
             session_kind: StoredSessionKind::Ordinary {},
             creator: ProviderRegistrationCreator::RouterOperator,
         };
-        let foreign_binding = ProviderSessionBinding::new(
-            "019f0000-0000-7000-8000-00000000f999".parse().unwrap(),
-            vec![1, 2, 3, 4],
-        )
-        .unwrap();
+        let foreign_binding =
+            ProviderSessionBinding::new("019f0000-0000-7000-8000-00000000f999".parse().unwrap());
         locked
             .record_provider_launch(&foreign_record, &foreign_attachment, &launch)
             .await

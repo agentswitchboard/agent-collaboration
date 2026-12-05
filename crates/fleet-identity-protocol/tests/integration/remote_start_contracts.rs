@@ -37,7 +37,12 @@ fn remote_launch_wire_contract() {
 fn harness_kind_wire_contract() {
     contract_artifacts::assert_contract::<HarnessKind>(
         "HarnessKind",
-        vec![json!("codex"), json!("claude"), json!("cursor")],
+        vec![
+            json!("codex"),
+            json!("claude"),
+            json!("cursor"),
+            json!("antigravity"),
+        ],
         false,
     );
 }

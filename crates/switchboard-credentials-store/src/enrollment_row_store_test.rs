@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::{MACHINE_LOCAL_DATABASE, StoredEnrollmentEnd, StoredInvalidEnrollmentReason};
+use crate::{CREDENTIALS_DATABASE, StoredEnrollmentEnd, StoredInvalidEnrollmentReason};
 
 const MACHINE: &str = "019a0000-0000-7000-8000-000000000005";
 const OTHER_MACHINE: &str = "019a0000-0000-7000-8000-000000000006";
@@ -14,14 +14,14 @@ const CREATED: i64 = 1_795_000_000_123;
 
 struct Fixture {
     root: tempfile::TempDir,
-    store: MachineLocalStore,
+    store: CredentialsStore,
     machine: MachineId,
 }
 
 impl Fixture {
     async fn open() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let store = MachineLocalStore::open(&root.path().join(MACHINE_LOCAL_DATABASE))
+        let store = CredentialsStore::open(&root.path().join(CREDENTIALS_DATABASE))
             .await
             .unwrap();
         Self {
@@ -158,7 +158,7 @@ async fn writing_enrollment_keeps_creation_time_and_stores_the_pinned_json() {
 }
 
 #[tokio::test]
-async fn generation_and_domain_validation_fence_a_core_write() {
+async fn generation_and_domain_validation_fence_a_credentials_write() {
     let mut fixture = Fixture::open().await;
     fixture.insert_machine(MACHINE).await;
     let before = fixture.raw_row().await;
@@ -414,7 +414,7 @@ async fn ordered_queue_can_take_a_row_snapshot_without_reserving_the_sqlite_writ
     let mut fixture = Fixture::open().await;
     fixture.insert_machine(MACHINE).await;
     let options =
-        SqliteConnectOptions::new().filename(fixture.root.path().join(MACHINE_LOCAL_DATABASE));
+        SqliteConnectOptions::new().filename(fixture.root.path().join(CREDENTIALS_DATABASE));
     let mut writer = SqliteConnection::connect_with(&options).await.unwrap();
     sqlx::query("PRAGMA busy_timeout = 0")
         .execute(&mut fixture.store.connection)

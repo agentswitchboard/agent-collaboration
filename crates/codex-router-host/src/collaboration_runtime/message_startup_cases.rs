@@ -9,7 +9,7 @@ use switchboard_coordination_ports::message_tools::{
 use switchboard_coordination_ports::wake_tools::{
     WakeSendArguments, WakeToolRefusal, WakeToolResult,
 };
-use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
+use switchboard_credentials_store::CREDENTIALS_DATABASE;
 use switchboard_message_system::{FrontRefusal, MessageSystemStatus};
 
 use super::message_startup::HostMessageStartup;
@@ -101,8 +101,8 @@ async fn unenrolled_host_refuses_message_custody_and_serves_collaboration() {
         .await
         .expect("initial metadata observed");
     assert!(
-        root.path().join(MACHINE_LOCAL_DATABASE).is_file(),
-        "Host read the machine store"
+        root.path().join(CREDENTIALS_DATABASE).is_file(),
+        "Host read the credentials store"
     );
     assert_eq!(
         runtime

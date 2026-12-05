@@ -3,7 +3,8 @@
   "enum": [
     "codex",
     "claude",
-    "cursor"
+    "cursor",
+    "antigravity"
   ],
   "title": "HarnessKind",
   "type": "string"

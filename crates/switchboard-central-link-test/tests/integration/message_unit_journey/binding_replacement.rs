@@ -8,8 +8,8 @@ use switchboard_central_link::{
     link_driver::{DriverSettings, LinkDriver},
     link_policy::LinkStatus,
 };
+use switchboard_credentials_store::load_or_create_machine_id;
 use switchboard_link_lease::EnrollmentLeaseSource;
-use switchboard_machine_core_store::load_or_create_machine_id;
 use switchboard_machine_enrollment::{
     ConditionalWrite, CredentialStore as _, EnrollmentBinding, EnrollmentId, EnrollmentKey,
     EnrollmentMetadata, RefreshAnswer, RefreshCredential, RefreshSource, TokenGrant,

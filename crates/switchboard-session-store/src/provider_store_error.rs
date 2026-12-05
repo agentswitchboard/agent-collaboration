@@ -10,6 +10,8 @@ pub enum ProviderOperationStoreError {
     Migration(#[from] MigrateError),
     #[error("provider operation storage maintenance failed")]
     StorageMaintenance(#[from] sqlite_storage_maintenance::SqliteStorageMaintenanceError),
+    #[error("legacy session secret rescue into credentials.sqlite failed")]
+    LegacyCredentialMigration(#[from] switchboard_credentials_store::CredentialsStoreError),
     #[error("provider operation identity is invalid")]
     InvalidIdentity,
     #[error("provider operation record is invalid")]

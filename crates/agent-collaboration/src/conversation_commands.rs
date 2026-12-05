@@ -72,10 +72,10 @@ struct CreateArguments {
     /// Required for ACP agents (Claude, Cursor, Antigravity): auto, or a mode the agent offers.
     #[arg(long)]
     mode: Option<String>,
-    /// The agent's fast option: off (the default) turns it off and keeps it
-    /// off; auto leaves it to the agent. ACP agents only.
-    #[arg(long, value_enum)]
-    fast: Option<ConversationFast>,
+    /// The agent's fast option (harness-defined text validated against advertised values;
+    /// omitted defaults to off/standard when offered). ACP agents only.
+    #[arg(long)]
+    fast: Option<String>,
     /// Required for Codex endpoints; provider value must be advertised by the agent.
     #[arg(long)]
     model: Option<String>,
@@ -133,9 +133,9 @@ struct PromptArguments {
     /// With --new, required for ACP agents: auto, or a mode the agent offers.
     #[arg(long)]
     mode: Option<String>,
-    /// With --new: off (the default) or auto, as on conversation create.
-    #[arg(long, value_enum)]
-    fast: Option<ConversationFast>,
+    /// With --new: harness-defined fast option text, as on conversation create.
+    #[arg(long)]
+    fast: Option<String>,
     #[arg(long)]
     generation: Option<String>,
     #[arg(long)]
@@ -246,19 +246,6 @@ struct CloseArguments {
 enum ConversationAccess {
     WriteRestricted,
     WorkspaceWrite,
-}
-#[derive(Clone, Copy, ValueEnum)]
-enum ConversationFast {
-    Off,
-    Auto,
-}
-impl ConversationFast {
-    const fn setting(self) -> collaboration_client::protocol::FastSetting {
-        match self {
-            Self::Off => collaboration_client::protocol::FastSetting::Off,
-            Self::Auto => collaboration_client::protocol::FastSetting::Auto,
-        }
-    }
 }
 impl ConversationAccess {
     const fn as_str(self) -> &'static str {

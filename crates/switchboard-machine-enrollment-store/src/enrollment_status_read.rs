@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use switchboard_machine_core_store::{
+use switchboard_credentials_store::{
     EnrollmentMetadataQueryError, EnrollmentMetadataReadError, MachineEnrollmentMetadataRow,
-    read_machine_enrollment_row,
+    read_machine_enrollment_row, read_machine_enrollment_row_in_directory,
 };
 use switchboard_machine_enrollment::{EnrollmentMetadata, MachineId};
 
@@ -25,7 +25,21 @@ pub enum MachineEnrollmentStatus {
 pub async fn read_machine_enrollment_status(
     database: &Path,
 ) -> Result<MachineEnrollmentStatus, EnrollmentMetadataReadError> {
-    Ok(match read_machine_enrollment_row(database).await? {
+    project_status(read_machine_enrollment_row(database).await?)
+}
+
+/// Observes enrollment in `<directory>/credentials.sqlite` without initializing storage,
+/// falling back read-only to legacy `machine_local.sqlite` before upgrade.
+pub async fn read_machine_enrollment_status_in_directory(
+    directory: &Path,
+) -> Result<MachineEnrollmentStatus, EnrollmentMetadataReadError> {
+    project_status(read_machine_enrollment_row_in_directory(directory).await?)
+}
+
+fn project_status(
+    row: MachineEnrollmentMetadataRow,
+) -> Result<MachineEnrollmentStatus, EnrollmentMetadataReadError> {
+    Ok(match row {
         MachineEnrollmentMetadataRow::DatabaseAbsent => MachineEnrollmentStatus::DatabaseAbsent,
         MachineEnrollmentMetadataRow::MachineAbsent => MachineEnrollmentStatus::MachineAbsent,
         MachineEnrollmentMetadataRow::Found {

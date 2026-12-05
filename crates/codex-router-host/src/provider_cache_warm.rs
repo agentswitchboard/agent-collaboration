@@ -46,25 +46,24 @@ fn harness_for_provider(provider: ProviderKind) -> Option<WarmHarness> {
     }
 }
 
-fn warm_harness_from_wire(harness: &HarnessKind) -> WarmHarness {
+fn warm_harness_from_wire(harness: &HarnessKind) -> Option<WarmHarness> {
     match harness {
-        HarnessKind::Claude => WarmHarness::Claude,
-        HarnessKind::Codex => WarmHarness::Codex,
-        HarnessKind::Cursor => WarmHarness::Cursor,
+        HarnessKind::Claude => Some(WarmHarness::Claude),
+        HarnessKind::Codex => Some(WarmHarness::Codex),
+        HarnessKind::Cursor => Some(WarmHarness::Cursor),
+        HarnessKind::Antigravity => None,
     }
 }
 
-fn warm_notice_from_wire(notice: &KeepWarmChangeNotice) -> WarmChangeNotice {
+fn warm_notice_from_wire(notice: &KeepWarmChangeNotice) -> Option<WarmChangeNotice> {
+    let harness = warm_harness_from_wire(&notice.harness)?;
     let scope = match &notice.scope {
         KeepWarmScopeWire::Org { id } => WarmChangeScope::Org(id.as_str().to_owned()),
         KeepWarmScopeWire::Workspace { id } => WarmChangeScope::Workspace(id.as_str().to_owned()),
         KeepWarmScopeWire::Machine { id } => WarmChangeScope::Machine(id.as_str().to_owned()),
         KeepWarmScopeWire::Session { id } => WarmChangeScope::Session(id.as_str().to_owned()),
     };
-    WarmChangeNotice {
-        scope,
-        harness: warm_harness_from_wire(&notice.harness),
-    }
+    Some(WarmChangeNotice { scope, harness })
 }
 
 fn standalone_cadence_from_setting(setting: CacheWarmSetting) -> Option<WarmCadence> {
@@ -139,8 +138,9 @@ impl ProviderCacheWarm {
 
     /// Translates a Central keep-warm mutation notice for the runtime worker.
     pub(crate) fn notify_policy_changed(&self, notice: &KeepWarmChangeNotice) {
-        self.runtime
-            .notify_policy_changed(&warm_notice_from_wire(notice));
+        if let Some(notice) = warm_notice_from_wire(notice) {
+            self.runtime.notify_policy_changed(&notice);
+        }
     }
 
     /// Forwarded for focused Host tests exercising the live-event boundary directly.

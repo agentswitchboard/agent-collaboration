@@ -1,7 +1,7 @@
 use super::{MACHINE_LOCAL_DATABASE, MachineLocalStore};
 
 #[tokio::test]
-async fn opening_and_reopening_the_core_file_keeps_the_three_store_tables() {
+async fn opening_and_reopening_the_core_file_has_no_machine_identity_table() {
     let root = tempfile::tempdir().unwrap();
     let machine_local = root.path().join(MACHINE_LOCAL_DATABASE);
     MachineLocalStore::open(&machine_local)
@@ -24,7 +24,6 @@ async fn opening_and_reopening_the_core_file_keeps_the_three_store_tables() {
         [
             "_sqlx_migrations",
             "inbox_messages",
-            "machine_identity",
             "outbox_items",
             "schedule_run_attempts"
         ]
@@ -35,20 +34,20 @@ async fn opening_and_reopening_the_core_file_keeps_the_three_store_tables() {
 const ENROLLMENT_MIGRATION: i64 = 20261123000001;
 const IDENTITY_TIME: i64 = 1_795_000_000_123;
 
-async fn assert_no_enrollment_after_all_six_migrations(store: &mut MachineLocalStore) {
+async fn assert_all_seven_migrations_without_secrets(store: &mut MachineLocalStore) {
     let (migration_count, last_migration): (i64, Option<i64>) =
         sqlx::query_as("SELECT count(*), max(version) FROM _sqlx_migrations")
             .fetch_one(&mut store.connection)
             .await
             .unwrap();
-    assert_eq!((migration_count, last_migration), (6, Some(20261203000000)));
-    let stored: (i64, Option<String>, Option<Vec<u8>>, i64, i64) = sqlx::query_as(
-        "SELECT enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at FROM machine_identity",
+    assert_eq!((migration_count, last_migration), (7, Some(20261204000001)));
+    let identity_table: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'machine_identity'",
     )
     .fetch_one(&mut store.connection)
     .await
     .unwrap();
-    assert_eq!(stored, (0, None, None, IDENTITY_TIME, IDENTITY_TIME));
+    assert_eq!(identity_table, 0);
     let expiry_column: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM pragma_table_info('inbox_messages') WHERE name = 'expires_at'",
     )
@@ -59,24 +58,22 @@ async fn assert_no_enrollment_after_all_six_migrations(store: &mut MachineLocalS
 }
 
 #[tokio::test]
-async fn a_fresh_core_database_applies_all_six_migrations() {
+async fn a_fresh_core_database_applies_all_seven_migrations() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(MACHINE_LOCAL_DATABASE);
     let mut store = MachineLocalStore::open(&path).await.unwrap();
-    store
-        .load_or_create_machine_id(IDENTITY_TIME)
-        .await
-        .unwrap();
 
-    assert_no_enrollment_after_all_six_migrations(&mut store).await;
+    assert_all_seven_migrations_without_secrets(&mut store).await;
 }
 
 #[tokio::test]
-async fn a_core_database_with_four_migrations_retains_its_machine_on_upgrade() {
+async fn a_core_database_with_four_migrations_rescues_its_machine_into_credentials_on_upgrade() {
     use sqlx::{Connection, SqliteConnection, migrate::Migrator, sqlite::SqliteConnectOptions};
     use std::borrow::Cow;
+    use std::os::unix::fs::PermissionsExt as _;
 
     let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = root.path().join(MACHINE_LOCAL_DATABASE);
     let options = SqliteConnectOptions::new()
         .filename(&path)
@@ -107,12 +104,109 @@ async fn a_core_database_with_four_migrations_retains_its_machine_on_upgrade() {
     old_connection.close().await.unwrap();
 
     let mut upgraded = MachineLocalStore::open(&path).await.unwrap();
-    let reopened = upgraded
-        .load_or_create_machine_id(IDENTITY_TIME + 1)
+    assert_all_seven_migrations_without_secrets(&mut upgraded).await;
+    upgraded.close().await.unwrap();
+
+    let reopened =
+        switchboard_credentials_store::load_or_create_machine_id(root.path(), IDENTITY_TIME + 1)
+            .await
+            .unwrap();
+    assert_eq!(reopened.as_str(), machine);
+}
+
+#[tokio::test]
+async fn upgrading_legacy_wal_machine_database_rescues_and_physically_scrubs_enrollment_bytes() {
+    use sqlx::{
+        Connection, SqliteConnection,
+        migrate::Migrator,
+        sqlite::{SqliteConnectOptions, SqliteJournalMode},
+    };
+    use std::borrow::Cow;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = root.path().join(MACHINE_LOCAL_DATABASE);
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    let mut old_connection = SqliteConnection::connect_with(&options).await.unwrap();
+    let pre_drop = Migrator {
+        migrations: Cow::Owned(
+            super::MIGRATOR
+                .iter()
+                .filter(|migration| migration.version < 20261204000001)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    pre_drop.run(&mut old_connection).await.unwrap();
+    let machine = "019a0000-0000-7000-8000-000000000009";
+    let org_id = "019a0000-0000-7000-8000-000000000010";
+    let enrollment_id = "019a0000-0000-7000-8000-000000000011";
+    let enrollment_json = serde_json::json!({
+        "state": "active",
+        "organizationId": org_id,
+        "deployment": "https://switchboard.example",
+        "enrollmentId": enrollment_id,
+    })
+    .to_string();
+    let mut marker_secret = vec![1u8];
+    marker_secret.extend_from_slice(b"LEGACY-ENROLLMENT-CIPHERTEXT-MARKER-99887766");
+    sqlx::query(
+        "INSERT INTO machine_identity (
+            machine_id, enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at
+         ) VALUES (?, 2, ?, ?, ?, ?)",
+    )
+    .bind(machine)
+    .bind(&enrollment_json)
+    .bind(&marker_secret)
+    .bind(IDENTITY_TIME)
+    .bind(IDENTITY_TIME)
+    .execute(&mut old_connection)
+    .await
+    .unwrap();
+    old_connection.close().await.unwrap();
+
+    let mut upgraded = MachineLocalStore::open(&path).await.unwrap();
+    assert_all_seven_migrations_without_secrets(&mut upgraded).await;
+    upgraded.close().await.unwrap();
+
+    // Rescued bytes exist in 0600 credentials.sqlite.
+    let mut creds = switchboard_credentials_store::CredentialsStore::open_in_directory(root.path())
         .await
         .unwrap();
-    assert_eq!(reopened.as_str(), machine);
-    assert_no_enrollment_after_all_six_migrations(&mut upgraded).await;
+    let row = creds
+        .read_enrollment_row(&machine.parse().unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(
+        row,
+        switchboard_credentials_store::StoredEnrollmentRow::Active { generation: 2, sealed, .. }
+            if sealed == marker_secret
+    ));
+    creds.close().await.unwrap();
+
+    // Physically scrubbed from machine_local.sqlite and its WAL file.
+    let main_bytes = std::fs::read(&path).unwrap();
+    assert!(
+        !main_bytes
+            .windows(marker_secret.len())
+            .any(|window| window == marker_secret.as_slice()),
+        "legacy enrollment ciphertext must be physically scrubbed from machine_local.sqlite"
+    );
+    let wal_path = root.path().join("machine_local.sqlite-wal");
+    if wal_path.exists() {
+        let wal_bytes = std::fs::read(&wal_path).unwrap();
+        assert!(
+            !wal_bytes
+                .windows(marker_secret.len())
+                .any(|window| window == marker_secret.as_slice()),
+            "legacy enrollment ciphertext must be physically scrubbed from machine_local.sqlite-wal"
+        );
+    }
 }
 
 async fn rollback_journal_database(path: &std::path::Path) -> sqlx::SqliteConnection {
@@ -159,18 +253,8 @@ async fn first_open_retries_wal_promotion_after_another_connection_releases_its_
     reading.rollback().await.unwrap();
 
     let (first, second) = tokio::join!(first, MachineLocalStore::open(&path));
-    let mut first = first.unwrap();
-    let mut second = second.unwrap();
-    let (left, right) = tokio::join!(
-        first.load_or_create_machine_id(IDENTITY_TIME),
-        second.load_or_create_machine_id(IDENTITY_TIME + 1),
-    );
-    assert_eq!(left.unwrap(), right.unwrap());
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM machine_identity")
-        .fetch_one(&mut first.connection)
-        .await
-        .unwrap();
-    assert_eq!(rows, 1);
+    first.unwrap().close().await.unwrap();
+    second.unwrap().close().await.unwrap();
 }
 
 #[tokio::test]
@@ -195,4 +279,132 @@ async fn an_exclusive_database_exhausts_the_open_budget_and_returns_sqlite_busy(
             if error.code().as_deref() == Some("5")
     ));
     exclusive.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_scrub_fails_closed_when_wal_checkpoint_is_busy_and_retries_on_next_open() {
+    use sqlx::{
+        Connection, SqliteConnection,
+        migrate::Migrator,
+        sqlite::{SqliteConnectOptions, SqliteJournalMode},
+    };
+    use std::borrow::Cow;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = root.path().join(MACHINE_LOCAL_DATABASE);
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    let mut old_connection = SqliteConnection::connect_with(&options).await.unwrap();
+    let pre_drop = Migrator {
+        migrations: Cow::Owned(
+            super::MIGRATOR
+                .iter()
+                .filter(|migration| migration.version < 20261204000001)
+                .cloned()
+                .collect(),
+        ),
+        ..Migrator::DEFAULT
+    };
+    pre_drop.run(&mut old_connection).await.unwrap();
+    let machine = "019a0000-0000-7000-8000-000000000099";
+    let org_id = "019a0000-0000-7000-8000-000000000100";
+    let enrollment_id = "019a0000-0000-7000-8000-000000000101";
+    let enrollment_json = serde_json::json!({
+        "state": "active",
+        "organizationId": org_id,
+        "deployment": "https://switchboard.example",
+        "enrollmentId": enrollment_id,
+    })
+    .to_string();
+    let mut marker_secret = vec![1u8];
+    marker_secret.extend_from_slice(b"BUSY-WAL-SCRUB-RETRY-MARKER-55443322");
+    sqlx::query(
+        "INSERT INTO machine_identity (
+            machine_id, enrollment_generation, enrollment_json, enrollment_sealed, created_at, updated_at
+         ) VALUES (?, 3, ?, ?, ?, ?)",
+    )
+    .bind(machine)
+    .bind(&enrollment_json)
+    .bind(&marker_secret)
+    .bind(IDENTITY_TIME)
+    .bind(IDENTITY_TIME)
+    .execute(&mut old_connection)
+    .await
+    .unwrap();
+
+    old_connection.close().await.unwrap();
+
+    // Hold a live WAL read snapshot on a separate connection so PRAGMA wal_checkpoint(TRUNCATE)
+    // returns busy = 1 after the DROP TABLE migration commits.
+    let mut pinned_reader = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(false)
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    sqlx::query("BEGIN DEFERRED")
+        .execute(&mut pinned_reader)
+        .await
+        .unwrap();
+    let _: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master")
+        .fetch_one(&mut pinned_reader)
+        .await
+        .unwrap();
+
+    let Err(err) = MachineLocalStore::open(&path).await else {
+        panic!("open must fail closed when WAL checkpoint truncate is busy");
+    };
+    assert!(
+        matches!(
+            err,
+            crate::MachineLocalStoreError::Database(sqlx::Error::Protocol(_))
+        ),
+        "expected protocol error from busy WAL checkpoint, got: {err:?}"
+    );
+
+    // Durable scrub-pending marker (PRAGMA user_version = 1) must be persisted.
+    sqlx::query("ROLLBACK")
+        .execute(&mut pinned_reader)
+        .await
+        .unwrap();
+    let pending_marker: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut pinned_reader)
+        .await
+        .unwrap();
+    assert_eq!(pending_marker, 1);
+    pinned_reader.close().await.unwrap();
+
+    // Once the blocking reader closes, the next open retries the scrub, clears user_version,
+    // and leaves zero legacy ciphertext bytes on disk.
+    let mut upgraded = MachineLocalStore::open(&path).await.unwrap();
+    let cleared_marker: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut upgraded.connection)
+        .await
+        .unwrap();
+    assert_eq!(cleared_marker, 0);
+    assert_all_seven_migrations_without_secrets(&mut upgraded).await;
+    upgraded.close().await.unwrap();
+
+    let main_bytes = std::fs::read(&path).unwrap();
+    assert!(
+        !main_bytes
+            .windows(marker_secret.len())
+            .any(|window| window == marker_secret.as_slice()),
+        "legacy ciphertext must be physically scrubbed from machine_local.sqlite after retry"
+    );
+    let wal_path = root.path().join("machine_local.sqlite-wal");
+    if let Ok(wal_bytes) = std::fs::read(&wal_path) {
+        assert!(
+            !wal_bytes
+                .windows(marker_secret.len())
+                .any(|window| window == marker_secret.as_slice()),
+            "legacy ciphertext must be physically scrubbed from machine_local.sqlite-wal after retry"
+        );
+    }
 }

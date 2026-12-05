@@ -272,7 +272,17 @@ async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_
     )
     .unwrap();
     let sealer = SessionSecretSealer::load(&custody).await.unwrap();
-    let rotated = sealer.open(&context, binding.sealed_secret()).unwrap();
+    let mut credentials =
+        switchboard_credentials_store::CredentialsStore::open_in_directory(host_root.path())
+            .await
+            .unwrap();
+    let stored_cred = credentials
+        .lookup_session_credential_by_central_id(&binding.central_session_id)
+        .await
+        .unwrap()
+        .expect("rotated session credential must exist in credentials.sqlite");
+    let rotated = sealer.open(&context, stored_cred.sealed_secret()).unwrap();
+    credentials.close().await.unwrap();
     assert!(rotated.expose_secret() != old_secret.expose_secret());
     assert_ne!(
         read_secret_hash(&central, &central_session_id).await,

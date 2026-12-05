@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT attachment_generation FROM session_credentials WHERE central_session_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "attachment_generation",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "attachment_generation"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "73a12aad18c14659fde151c20b346422a1821eef6cfc20c612a378c848699aa8"
+}

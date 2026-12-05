@@ -10,7 +10,7 @@ pub use codex_router_secret_store::data_key_custody::{
     KeychainAccess, KeychainAccessError, KeychainDataKeyCustody,
 };
 use router_clock::RuntimeClock;
-use switchboard_machine_core_store::MACHINE_LOCAL_DATABASE;
+use switchboard_credentials_store::CREDENTIALS_DATABASE;
 use switchboard_machine_enrollment::{
     BindingGeneration, ConditionalWrite, CredentialStore as _, EnrollmentBinding,
     EnrollmentContext, EnrollmentId, MachineId, OrganizationId, RefreshCredential, SecretValue,
@@ -42,7 +42,7 @@ pub async fn open_fixture_store(
     clock: Arc<dyn RuntimeClock + Send + Sync>,
 ) -> MachineEnrollmentStore {
     MachineEnrollmentStore::open(
-        &root.join(MACHINE_LOCAL_DATABASE),
+        &root.join(CREDENTIALS_DATABASE),
         KeychainDataKeyCustody::with_keychain(root.join("secrets"), Arc::new(FixtureKeychain)),
         machine_id,
         clock,

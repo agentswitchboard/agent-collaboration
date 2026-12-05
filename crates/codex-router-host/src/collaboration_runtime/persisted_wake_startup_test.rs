@@ -409,7 +409,30 @@ async fn register_and_persist(
             &SessionSecret::copy_from(secret.expose_secret()).unwrap(),
         )
         .unwrap();
-    let binding = ProviderSessionBinding::new(central_session_id.clone(), sealed).unwrap();
+    let binding = ProviderSessionBinding::new(central_session_id.clone());
+    let mut credentials = switchboard_credentials_store::CredentialsStore::open_in_directory(root)
+        .await
+        .unwrap();
+    let credential_write = switchboard_credentials_store::SessionCredentialWrite::new(
+        central_session_id.clone(),
+        attachment.machine_id.clone(),
+        attachment.organization_id.as_str().to_owned(),
+        attachment.enrollment_id.as_str().to_owned(),
+        attachment.workspace_id.clone(),
+        switchboard_credentials_store::StoredCredentialHarness::Claude,
+        String::from(session.target.endpoint.service_id.clone()),
+        String::from(session.target.endpoint.endpoint_id.clone()),
+        String::from(session.target.session_id.clone())
+            .try_into()
+            .unwrap(),
+        sealed,
+    )
+    .unwrap();
+    credentials
+        .save_session_credential(&credential_write, session.updated_at_ms)
+        .await
+        .unwrap();
+    credentials.close().await.unwrap();
     let path = root.join("provider-operations.sqlite");
     let mut store = ProviderOperationStore::open(&path).await.unwrap();
     store

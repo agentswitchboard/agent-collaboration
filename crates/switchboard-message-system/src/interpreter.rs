@@ -9,8 +9,8 @@ use futures_util::{FutureExt as _, StreamExt as _, future::BoxFuture, stream::Fu
 use router_clock::RuntimeClock;
 use state_machine_core::{EventTag as _, StateMachine as _, StateTag as _};
 use switchboard_central_link::link_policy::LinkStatus;
+use switchboard_credentials_store::{CREDENTIALS_DATABASE, load_or_create_machine_id_with_clock};
 use switchboard_link_lease::LeaseWorkerExit;
-use switchboard_machine_core_store::{MACHINE_LOCAL_DATABASE, load_or_create_machine_id};
 use switchboard_machine_enrollment::{
     CredentialStore as _, EnrollmentContext, EnrollmentEnd, EnrollmentKey, EnrollmentMetadata,
     MachineId, SignInDeployment,
@@ -378,13 +378,17 @@ impl Interpreter {
         if self.enrollment.is_none() {
             let root = &self.inputs.roots.state;
             let clock = &self.inputs.clock;
-            let Ok(machine_id) =
-                load_or_create_machine_id(root, clock.utc_now().timestamp_millis()).await
+            let Ok(machine_id) = load_or_create_machine_id_with_clock(
+                root,
+                clock.as_ref(),
+                clock.utc_now().timestamp_millis(),
+            )
+            .await
             else {
                 return Metadata::ReadFailed;
             };
             let Ok(store) = MachineEnrollmentStore::open(
-                &root.join(MACHINE_LOCAL_DATABASE),
+                &root.join(CREDENTIALS_DATABASE),
                 switchboard_machine_enrollment_store::KeychainDataKeyCustody::production(
                     self.inputs.roots.secrets.clone(),
                 ),

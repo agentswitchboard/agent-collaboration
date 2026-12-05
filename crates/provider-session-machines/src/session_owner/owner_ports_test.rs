@@ -951,3 +951,50 @@ fn t4_restore_batches_replay_settings_and_idle_only_after_activation() {
         OwnerEvent::RoutedTool(RoutedTool::Replay { run, item }),
     );
 }
+
+#[test]
+fn refused_running_fast_change_preserves_keep_fast_off_hold_until_confirmed() {
+    let mut state = fresh();
+    let run = restore_live(&mut state, 1);
+    state.cell.keep_fast_off = true;
+    state.ports.settings_catalogue = Some(fast_catalogue(false));
+    let setting = OwnerSetting {
+        change: RunAttempt {
+            generation: run.generation,
+            attempt: SettingApplication(uuid(11)),
+        },
+        kind: ProviderSettingKind::Fast,
+    };
+    let effects = command(
+        &mut state,
+        SessionOwnerCommand::Set {
+            input: InputId::generate(),
+            setting,
+            value: SettingValueId("on".to_owned()),
+            expected_model: None,
+        },
+    );
+    assert!(
+        state.cell.keep_fast_off,
+        "starting a fast change must not clear keep_fast_off before confirmation"
+    );
+    let auth = authorization(&effects);
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Taken(auth.clone())),
+    );
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::SettingFinished {
+            authorization: auth,
+            observation: SettingObservation::Refused {
+                current: Some(SettingValueId("off".to_owned())),
+                catalogue: Some((*fast_catalogue(false)).clone().into_record()),
+            },
+        }),
+    );
+    assert!(
+        state.cell.keep_fast_off,
+        "a refused fast change must keep keep_fast_off intact"
+    );
+}

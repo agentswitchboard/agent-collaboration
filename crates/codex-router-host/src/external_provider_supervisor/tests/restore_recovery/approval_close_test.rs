@@ -242,12 +242,18 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     }
     assert!(core.link_bridge.current_router_run().is_some());
 
+    let credentials = Arc::new(tokio::sync::Mutex::new(
+        switchboard_credentials_store::CredentialsStore::open_in_directory(host_root.path())
+            .await
+            .expect("credentials store"),
+    ));
     supervisor.require_central_start_authority(
         mac.system.central_calls(),
         KeychainDataKeyCustody::with_keychain(
             enrolled.root().join("secrets"),
             Arc::new(CloseFixtureKeychain),
         ),
+        credentials,
         host_root.path(),
     );
 

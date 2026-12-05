@@ -179,7 +179,9 @@ impl Ledger {
                 program: match session.launch.agent_program {
                     HarnessKind::Codex => Program::Codex,
                     HarnessKind::Claude => Program::Claude,
-                    HarnessKind::Cursor => panic!("histories launch only Codex and Claude"),
+                    HarnessKind::Cursor | HarnessKind::Antigravity => {
+                        panic!("histories launch only Codex and Claude")
+                    }
                 },
                 secret,
                 confirmed: session.binding == SecretBindingState::Confirmed,

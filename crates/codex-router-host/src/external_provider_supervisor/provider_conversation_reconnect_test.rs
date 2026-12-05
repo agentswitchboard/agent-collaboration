@@ -409,7 +409,17 @@ async fn provisionally_launched_start_sends_one_initial_on_replacement_after_bef
         assert!(store.session_record(&target).await.unwrap().is_some());
         binding
     };
-    assert!(!binding.sealed_secret().is_empty());
+    let mut credentials =
+        switchboard_credentials_store::CredentialsStore::open_in_directory(host_root.path())
+            .await
+            .unwrap();
+    let stored_cred = credentials
+        .lookup_session_credential_by_central_id(&binding.central_session_id)
+        .await
+        .unwrap()
+        .expect("registered session credential must exist in credentials.sqlite");
+    assert!(!stored_cred.sealed_secret().is_empty());
+    credentials.close().await.unwrap();
     assert!(host.supervisor.owner_session_snapshot(&target).is_some());
     assert_eq!(
         central_store.read(session_records()).await.unwrap().rows,

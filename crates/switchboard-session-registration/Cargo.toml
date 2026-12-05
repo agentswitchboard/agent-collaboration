@@ -17,6 +17,7 @@ fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.
 router-clock.workspace = true
 serde.workspace = true
 switchboard-approval-custody.workspace = true
+switchboard-credentials-store.workspace = true
 switchboard-message-system.workspace = true
 switchboard-session-store.workspace = true
 tokio.workspace = true

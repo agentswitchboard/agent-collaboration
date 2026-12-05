@@ -2,8 +2,8 @@
 use std::{ffi::OsString, future::Future, io::Write, path::PathBuf};
 
 use clap::Parser;
-use switchboard_machine_core_store::{
-    EnrollmentMetadataReadError, MachineIdentityError, MachineLocalStoreError,
+use switchboard_credentials_store::{
+    CredentialsStoreError, EnrollmentMetadataReadError, MachineIdentityError,
 };
 use switchboard_machine_enrollment::{
     ApprovedEnrollmentSaveFailure, CredentialStore, CredentialStoreError, DeviceInstructions,
@@ -94,7 +94,7 @@ pub enum EnrollCommandError {
     #[error("The Mac's local identity could not be opened.")]
     MachineIdentity(#[source] MachineIdentityError),
     #[error("The enrollment store could not be opened.")]
-    StoreOpen(#[source] MachineLocalStoreError),
+    StoreOpen(#[source] CredentialsStoreError),
     #[error(
         "Enrollment was saved. The enrollment store could not close. Run enrollment status before trying again."
     )]

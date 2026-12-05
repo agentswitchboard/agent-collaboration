@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use switchboard_machine_core_store::{MACHINE_LOCAL_DATABASE, load_or_create_machine_id};
+use switchboard_credentials_store::{CREDENTIALS_DATABASE, load_or_create_machine_id};
 use switchboard_machine_enrollment::MachineId;
 
 use crate::enrollment_command::EnrollCommandError;
@@ -53,14 +53,14 @@ impl<'root> ValidatedEnrollmentRoot<'root> {
 
     pub(super) fn database_path(&self) -> Result<PathBuf, EnrollCommandError> {
         self.validate_directory()?;
-        let database = self.directory.join(MACHINE_LOCAL_DATABASE);
+        let database = self.directory.join(CREDENTIALS_DATABASE);
         // This guard catches accidental aliases in the account's private 0700
         // root. It cannot pin a pathname against replacement between this
         // check and SQLite opening it by an actor who can write in the root.
         for suffix in ["", "-wal", "-shm"] {
             let leaf = self
                 .directory
-                .join(format!("{MACHINE_LOCAL_DATABASE}{suffix}"));
+                .join(format!("{CREDENTIALS_DATABASE}{suffix}"));
             match fs::symlink_metadata(&leaf) {
                 Ok(metadata) if metadata.is_file() => {
                     #[cfg(debug_assertions)]

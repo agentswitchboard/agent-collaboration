@@ -33,7 +33,7 @@ async fn missing_sqlite_close_acknowledgement_preserves_connection_error_after_n
     };
     assert!(matches!(
         first.as_ref(),
-        MachineLocalStoreError::Database(sqlx::Error::WorkerCrashed)
+        CredentialsStoreError::Database(sqlx::Error::WorkerCrashed)
     ));
     assert!(Arc::ptr_eq(&first, &second));
 }

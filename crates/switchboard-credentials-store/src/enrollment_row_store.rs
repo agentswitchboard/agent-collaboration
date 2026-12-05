@@ -1,11 +1,11 @@
-//! Immediate SQLite operations on the existing machine identity row.
+//! Immediate SQLite operations on the machine identity row in `credentials.sqlite`.
 
 use sqlite_storage_maintenance::{CommitStageError, SignaledTransaction, TransactionStart};
 use sqlx::SqliteConnection;
 use workspace_ids::MachineId;
 
 use crate::{
-    EnrollmentMetadataQueryError, EnrollmentRowCorruption, MachineLocalStore, StoredEnrollmentRow,
+    CredentialsStore, EnrollmentMetadataQueryError, EnrollmentRowCorruption, StoredEnrollmentRow,
     StoredEnrollmentRowMetadata,
     enrollment_metadata_read::{fetch_enrollment_metadata, parse_machine_id},
 };
@@ -41,7 +41,7 @@ pub enum EnrollmentRowWrite<Abort> {
     Aborted(Abort),
 }
 
-impl MachineLocalStore {
+impl CredentialsStore {
     /// Reads a coherent SQLite snapshot without reserving the writer.
     pub async fn read_enrollment_row(
         &mut self,
@@ -81,9 +81,6 @@ impl MachineLocalStore {
     }
 
     /// Updates only the named machine at the supplied generation.
-    ///
-    /// The decision must finish synchronously. It may validate stored metadata
-    /// or propose a replacement, with all external work finished before entry.
     pub async fn write_enrollment_row<Abort>(
         &mut self,
         machine_id: &MachineId,
@@ -167,18 +164,18 @@ async fn apply_enrollment_transition<Abort>(
         .map_err(|_| EnrollmentRowStoreError::InvalidTransition)?;
     let machine_id = machine_id.as_str();
     let result = sqlx::query!(
-            "UPDATE machine_identity
-                SET enrollment_generation = ?, enrollment_json = ?, enrollment_sealed = ?, updated_at = ?
-                WHERE machine_id = ? AND enrollment_generation = ?",
-            generation,
-            json,
-            sealed,
-            now_ms,
-            machine_id,
-            expected,
-        )
-        .execute(&mut *transaction)
-        .await?;
+        "UPDATE machine_identity
+            SET enrollment_generation = ?, enrollment_json = ?, enrollment_sealed = ?, updated_at = ?
+            WHERE machine_id = ? AND enrollment_generation = ?",
+        generation,
+        json,
+        sealed,
+        now_ms,
+        machine_id,
+        expected,
+    )
+    .execute(&mut *transaction)
+    .await?;
     if result.rows_affected() != 1 {
         return Err(EnrollmentRowStoreError::InvalidTransition);
     }

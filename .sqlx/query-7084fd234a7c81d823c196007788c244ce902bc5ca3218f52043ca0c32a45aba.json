@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT target_service_id,target_endpoint_id,target_session_id,\n                    registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_secret_sealed,central_settlement_json\n             FROM provider_session_records\n             WHERE registration_phase IN ('launched','registered')\n             ORDER BY updated_at_ms,target_session_id",
+  "query": "SELECT target_service_id,target_endpoint_id,target_session_id,\n                    registration_phase,registration_attachment_json,registration_launch_json,\n                    central_session_id,central_settlement_json\n             FROM provider_session_records\n             WHERE registration_phase IN ('launched','registered')\n             ORDER BY updated_at_ms,target_session_id",
   "describe": {
     "columns": [
       {
@@ -81,19 +81,8 @@
         }
       },
       {
-        "name": "central_secret_sealed",
-        "ordinal": 7,
-        "type_info": "Blob",
-        "origin": {
-          "Table": {
-            "table": "provider_session_records",
-            "name": "central_secret_sealed"
-          }
-        }
-      },
-      {
         "name": "central_settlement_json",
-        "ordinal": 8,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -114,9 +103,8 @@
       true,
       true,
       true,
-      true,
       true
     ]
   },
-  "hash": "e315537bb46a590c0871311129733915cd553218e4c497ce5054771574eadba1"
+  "hash": "7084fd234a7c81d823c196007788c244ce902bc5ca3218f52043ca0c32a45aba"
 }

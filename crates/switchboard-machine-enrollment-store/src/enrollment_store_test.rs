@@ -7,7 +7,7 @@ use std::{
 };
 
 use sqlx::{Connection, SqliteConnection};
-use switchboard_machine_core_store::EnrollmentRowCorruption;
+use switchboard_credentials_store::EnrollmentRowCorruption;
 use switchboard_machine_enrollment::{InvalidReason, StoreDurability};
 
 use super::enrollment_worker::{TestWriteFault, TestWriteFaults};

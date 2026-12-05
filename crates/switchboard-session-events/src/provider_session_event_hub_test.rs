@@ -60,9 +60,7 @@ async fn cached_history_requires_the_current_managed_enrollment() {
         "019abcde-f001-7a23-8b45-6789abcdef29"
             .parse()
             .expect("Central id"),
-        vec![11, 22, 33],
-    )
-    .expect("sealed bytes");
+    );
     store
         .save_provider_registration(&record.target, &attachment, &binding, 11)
         .await

@@ -1,0 +1,182 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT central_session_id, machine_id, organization_id, enrollment_id,\n                workspace_id, agent_program, endpoint_service_id, endpoint_id,\n                agent_session_id, secret_sealed, attachment_generation, secret_generation,\n                created_at, updated_at\n         FROM session_credentials\n         WHERE central_session_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "central_session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "central_session_id"
+          }
+        }
+      },
+      {
+        "name": "machine_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "organization_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "organization_id"
+          }
+        }
+      },
+      {
+        "name": "enrollment_id",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "enrollment_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "agent_program",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "agent_program"
+          }
+        }
+      },
+      {
+        "name": "endpoint_service_id",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "endpoint_service_id"
+          }
+        }
+      },
+      {
+        "name": "endpoint_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "endpoint_id"
+          }
+        }
+      },
+      {
+        "name": "agent_session_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "agent_session_id"
+          }
+        }
+      },
+      {
+        "name": "secret_sealed",
+        "ordinal": 9,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "secret_sealed"
+          }
+        }
+      },
+      {
+        "name": "attachment_generation",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "attachment_generation"
+          }
+        }
+      },
+      {
+        "name": "secret_generation",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "secret_generation"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "session_credentials",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "284acbce0914a1d9e48820987823a415e8f1da746c0428e4e039bd8192296927"
+}

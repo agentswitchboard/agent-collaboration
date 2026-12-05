@@ -41,10 +41,10 @@ pub struct ConversationCreateInput {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// Off unless the caller says auto; the Router never turns fast on.
-    /// Claude and Cursor only.
+    /// Harness-defined fast option text validated against what the harness advertises.
+    /// Absent defaults to off/standard when the harness offers a fast option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fast: Option<crate::protocol::FastSetting>,
+    pub fast: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -407,7 +407,7 @@ impl ConversationClient {
             Self::CodexAcp(acp) => {
                 let (created_by, approver) = codex_create_actors(&input)?;
                 codex_mode_accepted(&input.endpoint, input.mode.as_deref())?;
-                codex_fast_accepted(input.fast)?;
+                codex_fast_accepted(input.fast.as_deref())?;
                 if acp.endpoint() != &input.endpoint {
                     return Err(ConversationClientError::InvalidInput(
                         "Codex ACP endpoint changed",
@@ -671,11 +671,9 @@ fn codex_mode_accepted(
     }
 }
 
-/// Fast is an agent's own option; Codex has none, so any fast choice, auto
-/// included, is refused before anything starts (D1 R10).
-fn codex_fast_accepted(
-    fast: Option<crate::protocol::FastSetting>,
-) -> Result<(), ConversationClientError> {
+/// Fast is an agent's own option; Codex has none, so any fast choice is
+/// refused before anything starts (D1 R10).
+fn codex_fast_accepted(fast: Option<&str>) -> Result<(), ConversationClientError> {
     match fast {
         None => Ok(()),
         Some(_) => Err(ConversationClientError::InvalidInput(

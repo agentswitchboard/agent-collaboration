@@ -4,6 +4,9 @@ use provider_session_machines::{ProviderSettingKind, harness_lifecycle::AUTO_PER
 
 use super::ExternalProviderSupervisor;
 use crate::provider_operation_settlement::effective_settings;
+use collaboration_contracts::{
+    SettingsAuthorityRole, SettingsTransportAuthority, authorize_running_session_setting,
+};
 use collaboration_protocol::{
     ProviderIdentity, ProviderSettingName, ProviderSettingsAcceptRequest, ProviderSettingsFailure,
     ProviderSettingsFailureKind, ProviderSettingsMappingStatus, ProviderSettingsResult,
@@ -19,10 +22,12 @@ use switchboard_session_store::ProviderSessionRecord;
 pub(super) async fn set(
     supervisor: &ExternalProviderSupervisor,
     request: ProviderSettingsSetRequest,
+    transport: SettingsTransportAuthority,
 ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
     match apply(
         supervisor,
         request,
+        transport,
         session_event_model::SettingApplicationIntent::ExplicitChange,
         None,
     )
@@ -55,49 +60,28 @@ impl From<ProviderSettingsFailure> for SettingControlFailure {
 pub(super) async fn apply(
     supervisor: &ExternalProviderSupervisor,
     request: ProviderSettingsSetRequest,
+    transport: SettingsTransportAuthority,
     intent: session_event_model::SettingApplicationIntent,
     expected_model: Option<String>,
 ) -> Result<ProviderSettingsResult, SettingControlFailure> {
-    let record = authorized_session(supervisor, &request.target, &request.actor).await?;
-    // One check for every caller, before anything reaches the agent (D1 R7).
-    if request.setting == ProviderSettingName::Fast
-        && !matches!(request.value.as_str(), "off" | "auto")
-    {
+    let (record, _role) = authorize_session_settings(
+        supervisor,
+        transport,
+        &request.target,
+        &request.actor,
+        Some((request.setting, &request.value)),
+    )
+    .await?;
+    if request.value.trim().is_empty() {
         return Err(ProviderSettingsFailure {
             kind: ProviderSettingsFailureKind::InvalidSetting,
             stage: None,
             target: Some(request.target.clone()),
-            message: "fast accepts off or auto".into(),
-            setting: Some(ProviderSettingName::Fast),
-            value: Some(request.value.clone()),
-            advertised: vec!["off".into(), "auto".into()],
-        }
-        .into());
-    }
-    if request.setting == ProviderSettingName::Mode
-        && supervisor
-            .provider_kind_for(&request.target.endpoint)
-            .is_some_and(|provider| {
-                super::provider_full_access_guard::is_full_access_mode(provider, &request.value)
-            })
-    {
-        return Err(ProviderSettingsFailure {
-            kind: ProviderSettingsFailureKind::InvalidSetting,
-            stage: None,
-            target: Some(request.target.clone()),
-            message: super::provider_full_access_guard::FULL_ACCESS_REFUSAL.into(),
-            setting: Some(ProviderSettingName::Mode),
+            message: "setting value must be nonempty".into(),
+            setting: Some(request.setting),
             value: Some(request.value.clone()),
             advertised: Vec::new(),
         }
-        .into());
-    }
-    if request.value.trim().is_empty() {
-        return Err(failure(
-            ProviderSettingsFailureKind::InvalidSetting,
-            &request.target,
-            "setting value must be nonempty",
-        )
         .into());
     }
     use provider_session_machines::{
@@ -270,9 +254,7 @@ pub(super) async fn apply(
         RemoteEffect::Unknown => {
             return Err(setting_outcome_unknown(&request.target, kind, request.value).into());
         }
-        RemoteEffect::None
-            if !(request.setting == ProviderSettingName::Fast && request.value == "auto") =>
-        {
+        RemoteEffect::None => {
             return Err(failure(
                 ProviderSettingsFailureKind::ProviderRejected,
                 &request.target,
@@ -280,7 +262,7 @@ pub(super) async fn apply(
             )
             .into());
         }
-        _ => {}
+        RemoteEffect::Applied => {}
     }
     let observed = snapshot_settings(&owner.snapshots().borrow());
     Ok(result(request.target, record, observed))
@@ -292,8 +274,11 @@ pub(super) async fn apply(
 pub(super) async fn accept(
     supervisor: &ExternalProviderSupervisor,
     request: ProviderSettingsAcceptRequest,
+    transport: SettingsTransportAuthority,
 ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
-    let record = authorized_session(supervisor, &request.target, &request.actor).await?;
+    let (record, _role) =
+        authorize_session_settings(supervisor, transport, &request.target, &request.actor, None)
+            .await?;
     use provider_session_machines::{
         session_lifecycle_machine::SessionLifecycle, session_owner::SessionOwnerCommand,
     };
@@ -330,11 +315,13 @@ pub(super) async fn accept(
     clippy::result_large_err,
     reason = "The typed failure retains the full published operation payload."
 )]
-async fn authorized_session(
+async fn authorize_session_settings(
     supervisor: &ExternalProviderSupervisor,
+    transport: SettingsTransportAuthority,
     target: &SessionRef,
     actor: &ProviderIdentity,
-) -> Result<ProviderSessionRecord, ProviderSettingsFailure> {
+    setting: Option<(ProviderSettingName, &str)>,
+) -> Result<(ProviderSessionRecord, SettingsAuthorityRole), ProviderSettingsFailure> {
     let record = supervisor
         .inner
         .store
@@ -356,14 +343,17 @@ async fn authorized_session(
                 "provider Session is unknown",
             )
         })?;
-    if actor != &record.created_by && actor != &record.approver {
-        return Err(failure(
-            ProviderSettingsFailureKind::WrongActor,
-            target,
-            "only the creator or Approver may change Session settings",
-        ));
-    }
-    Ok(record)
+    let role = authorize_running_session_setting(
+        transport,
+        supervisor.owner_human_id(),
+        supervisor.provider_kind_for(&target.endpoint),
+        target,
+        &record.created_by,
+        &record.approver,
+        actor,
+        setting,
+    )?;
+    Ok((record, role))
 }
 
 fn result(
@@ -420,6 +410,14 @@ pub(crate) fn failure(
 }
 
 impl ExternalProviderSupervisor {
+    pub(crate) fn set_owner_human_id(&self, owner: message_board::HumanId) {
+        let _ = self.inner.owner_human_id.set(owner);
+    }
+
+    pub(crate) fn owner_human_id(&self) -> Option<&message_board::HumanId> {
+        self.inner.owner_human_id.get()
+    }
+
     pub(crate) async fn apply_setting_command(
         &self,
         request: ProviderSettingsSetRequest,
@@ -428,30 +426,34 @@ impl ExternalProviderSupervisor {
     ) -> Result<(), collaboration_contracts::CommandFailure> {
         use collaboration_contracts::CommandFailure;
 
-        apply(self, request, intent, expected_model)
-            .await
-            .map(|_| ())
-            .map_err(|error| match error {
-                SettingControlFailure::ContextChanged(_) => CommandFailure::SettingsContextChanged,
-                SettingControlFailure::Unresolved(_) => CommandFailure::SettingsUnresolved,
-                SettingControlFailure::Provider(error) => match error.kind {
-                    collaboration_protocol::ProviderSettingsFailureKind::WrongActor => {
-                        CommandFailure::UnauthorizedActor
+        apply(
+            self,
+            request,
+            SettingsTransportAuthority::OwnerSocket,
+            intent,
+            expected_model,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| match error {
+            SettingControlFailure::ContextChanged(_) => CommandFailure::SettingsContextChanged,
+            SettingControlFailure::Unresolved(_) => CommandFailure::SettingsUnresolved,
+            SettingControlFailure::Provider(error) => match error.kind {
+                collaboration_protocol::ProviderSettingsFailureKind::WrongActor => {
+                    CommandFailure::UnauthorizedActor
+                }
+                collaboration_protocol::ProviderSettingsFailureKind::NotFound => {
+                    CommandFailure::SessionNotFound
+                }
+                collaboration_protocol::ProviderSettingsFailureKind::Busy => CommandFailure::Busy,
+                collaboration_protocol::ProviderSettingsFailureKind::InvalidSetting => {
+                    CommandFailure::InvalidSetting {
+                        advertised: error.advertised,
                     }
-                    collaboration_protocol::ProviderSettingsFailureKind::NotFound => {
-                        CommandFailure::SessionNotFound
-                    }
-                    collaboration_protocol::ProviderSettingsFailureKind::Busy => {
-                        CommandFailure::Busy
-                    }
-                    collaboration_protocol::ProviderSettingsFailureKind::InvalidSetting => {
-                        CommandFailure::InvalidSetting {
-                            advertised: error.advertised,
-                        }
-                    }
-                    _ => CommandFailure::ProviderFailure,
-                },
-            })
+                }
+                _ => CommandFailure::ProviderFailure,
+            },
+        })
     }
 }
 
@@ -477,7 +479,9 @@ pub(crate) fn snapshot_settings(
         model: current(ProviderSettingKind::Model),
         effort: current(ProviderSettingKind::Effort),
         fast: current(ProviderSettingKind::Fast).map(|value| {
-            if matches!(value.as_str(), "false" | "off") {
+            if provider_session_machines::provider_settings_catalog::is_fast_off_select_value(
+                &value,
+            ) {
                 provider_session_machines::FastObserved::Off
             } else {
                 provider_session_machines::FastObserved::On

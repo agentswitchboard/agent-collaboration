@@ -156,9 +156,18 @@ pub(super) async fn start_message_services(
         .start(clock.clone(), directory.clone(), events)
         .await;
     if let Some(supervisor) = &inventories.provider_supervisor {
+        let credentials_store = Arc::new(tokio::sync::Mutex::new(
+            switchboard_credentials_store::CredentialsStore::open_in_directory_with_clock(
+                &router_root,
+                clock.as_ref(),
+            )
+            .await
+            .map_err(io::Error::other)?,
+        ));
         supervisor.require_central_start_authority(
             system.central_calls(),
             key_custody,
+            credentials_store,
             &router_root,
         );
         if let Some(approvals) = composed_approvals {

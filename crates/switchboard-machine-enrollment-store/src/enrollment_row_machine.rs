@@ -4,7 +4,7 @@
 use state_machine_core::{
     EventTag, RefusalTag, StateMachine, StateMachineResult, StateTag, Transition, TransitionError,
 };
-use switchboard_machine_core_store::{
+use switchboard_credentials_store::{
     EnrollmentRowChange, EnrollmentRowCorruption, StoredEnrollmentRow,
 };
 use switchboard_machine_enrollment::{

@@ -1,8 +1,7 @@
-//! machine_local.sqlite: the Router core's own Mac state (owner, 2026-11-15,
-//! record:210: "no providers database is different from our core database").
-//! It holds the machine identity, outbox and inbox. Provider
-//! operations stay in provider-operations.sqlite. Stock sqlx-sqlite with its
-//! own migrations; every write goes through one signalled transaction.
+//! machine_local.sqlite: the Router core's own Mac state for outbox, inbox,
+//! and schedule attempts. Machine identity and encrypted credentials live in
+//! `credentials.sqlite`, and provider operations stay in `provider-operations.sqlite`.
+//! Stock sqlx-sqlite with its own migrations; every write goes through one signalled transaction.
 use sqlite_storage_maintenance::{
     CommitSignal, SignaledTransaction, TransactionStart, configure_new_database_options,
     prepare_existing_database, sqlite_total_changes,
@@ -32,6 +31,8 @@ pub enum MachineLocalStoreError {
     Migration(#[from] MigrateError),
     #[error("machine-local storage maintenance failed")]
     StorageMaintenance(#[from] sqlite_storage_maintenance::SqliteStorageMaintenanceError),
+    #[error("legacy machine identity rescue into credentials.sqlite failed")]
+    LegacyCredentialMigration(#[from] switchboard_credentials_store::CredentialsStoreError),
 }
 
 pub struct MachineLocalStore {
@@ -62,9 +63,32 @@ impl MachineLocalStore {
         )?;
         let mut connection = connect_machine_database(&options, on_first_busy).await?;
         prepare_existing_database(&mut connection, path).await?;
+        let had_legacy_machine_identity = sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'machine_identity' LIMIT 1",
+        )
+        .fetch_optional(&mut connection)
+        .await?
+        .is_some();
+        let scrub_pending_before: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut connection)
+            .await?;
+        if had_legacy_machine_identity {
+            sqlx::query("PRAGMA secure_delete = ON")
+                .execute(&mut connection)
+                .await?;
+            switchboard_credentials_store::rescue_legacy_machine_identity_from_path(path).await?;
+        }
         let mut transaction = connection.begin_with("BEGIN IMMEDIATE").await?;
         MIGRATOR.run_direct(None, &mut *transaction, false).await?;
+        if had_legacy_machine_identity {
+            sqlx::query("PRAGMA user_version = 1")
+                .execute(&mut *transaction)
+                .await?;
+        }
         transaction.commit().await?;
+        if had_legacy_machine_identity || scrub_pending_before == 1 {
+            scrub_dropped_credential_pages(&mut connection).await?;
+        }
         Ok(Self {
             connection,
             commits: CommitSignal::new(),
@@ -129,6 +153,33 @@ fn is_sqlite_busy(error: &sqlx::Error) -> bool {
     error
         .as_database_error()
         .is_some_and(|error| error.code().as_deref() == Some("5"))
+}
+
+async fn scrub_dropped_credential_pages(
+    connection: &mut SqliteConnection,
+) -> Result<(), sqlx::Error> {
+    verify_wal_checkpoint_truncate(connection).await?;
+    sqlx::query("VACUUM").execute(&mut *connection).await?;
+    verify_wal_checkpoint_truncate(connection).await?;
+    sqlx::query("PRAGMA user_version = 0")
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
+async fn verify_wal_checkpoint_truncate(
+    connection: &mut SqliteConnection,
+) -> Result<(), sqlx::Error> {
+    let (busy, log, checkpointed): (i64, i64, i64) =
+        sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+            .fetch_one(&mut *connection)
+            .await?;
+    if busy != 0 || log != checkpointed {
+        return Err(sqlx::Error::Protocol(format!(
+            "legacy credential WAL checkpoint did not complete (busy={busy}, log={log}, checkpointed={checkpointed})"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

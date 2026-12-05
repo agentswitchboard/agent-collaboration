@@ -787,3 +787,134 @@ fn t2_correlated_provider_started_turn_is_applied_and_eligible_without_another_s
     );
     assert_eq!(state.snapshot().turn, SessionTurn::Idle);
 }
+
+#[test]
+fn t3_unadvertised_fast_auto_emits_setting_kept_while_advertised_auto_refusal_emits_remote_none() {
+    use crate::{
+        ProviderConfigOption, ProviderConfigValue, ProviderSettingChoice, ProviderSettingKind,
+        ProviderSettingsCatalog, ProviderSettingsCatalogRecord,
+        session_setting_machine::SettingApplication,
+    };
+
+    // Case 1: Unadvertised "auto" on a boolean fast catalogue clears keep_fast_off locally
+    // and emits SettingKept (never overloading RemoteEffect::None).
+    let mut state = fresh();
+    let run = restore_live(&mut state, 1);
+    state.cell.keep_fast_off = true;
+    state.ports.settings_catalogue = Some(Arc::new(ProviderSettingsCatalog::from_record(
+        ProviderSettingsCatalogRecord {
+            config_options: vec![ProviderConfigOption {
+                id: "fast".into(),
+                name: "Fast".into(),
+                category: Some(ProviderSettingKind::Fast),
+                current_value: ProviderConfigValue::Boolean(false),
+                choices: Vec::new(),
+            }],
+            ..Default::default()
+        },
+    )));
+    let kept_setting = OwnerSetting {
+        change: RunAttempt {
+            generation: run.generation,
+            attempt: SettingApplication(uuid(21)),
+        },
+        kind: ProviderSettingKind::Fast,
+    };
+    let effects = command(
+        &mut state,
+        SessionOwnerCommand::Set {
+            input: InputId::generate(),
+            setting: kept_setting,
+            value: SettingValueId("auto".to_owned()),
+            expected_model: None,
+        },
+    );
+    assert!(
+        !state.cell.keep_fast_off,
+        "local no-op fast=auto must clear keep_fast_off"
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, OwnerEffect::Authorize { .. })),
+        "unadvertised fast=auto must not dispatch to the harness"
+    );
+    assert!(
+        effects.contains(&OwnerEffect::Reply(SessionOwnerReply::SettingKept {
+            setting: kept_setting,
+        })),
+        "unadvertised fast=auto must emit SettingKept, got: {effects:?}"
+    );
+
+    // Case 2: Advertised Select choice "auto" dispatches to the harness and emits
+    // SettingFinished { remote: RemoteEffect::None } when the harness refuses it.
+    let select_catalogue = Arc::new(ProviderSettingsCatalog::from_record(
+        ProviderSettingsCatalogRecord {
+            config_options: vec![ProviderConfigOption {
+                id: "fast".into(),
+                name: "Fast".into(),
+                category: Some(ProviderSettingKind::Fast),
+                current_value: ProviderConfigValue::Select("standard".into()),
+                choices: vec![
+                    ProviderSettingChoice {
+                        value: "standard".into(),
+                        label: "Standard".into(),
+                    },
+                    ProviderSettingChoice {
+                        value: "auto".into(),
+                        label: "Auto".into(),
+                    },
+                ],
+            }],
+            ..Default::default()
+        },
+    ));
+    state.cell.keep_fast_off = true;
+    state.ports.settings_catalogue = Some(select_catalogue.clone());
+    let refused_setting = OwnerSetting {
+        change: RunAttempt {
+            generation: run.generation,
+            attempt: SettingApplication(uuid(22)),
+        },
+        kind: ProviderSettingKind::Fast,
+    };
+    let dispatch_effects = command(
+        &mut state,
+        SessionOwnerCommand::Set {
+            input: InputId::generate(),
+            setting: refused_setting,
+            value: SettingValueId("auto".to_owned()),
+            expected_model: None,
+        },
+    );
+    let auth = authorization(&dispatch_effects);
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::Taken(auth.clone())),
+    );
+    let refused_effects = apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::SettingFinished {
+            authorization: auth,
+            observation: SettingObservation::Refused {
+                current: Some(SettingValueId("standard".to_owned())),
+                catalogue: Some((*select_catalogue).clone().into_record()),
+            },
+        }),
+    );
+    assert!(
+        state.cell.keep_fast_off,
+        "refused advertised fast=auto must preserve keep_fast_off"
+    );
+    assert!(
+        refused_effects.iter().any(|effect| matches!(
+            effect,
+            OwnerEffect::Reply(SessionOwnerReply::SettingFinished {
+                setting,
+                remote: RemoteEffect::None,
+                ..
+            }) if *setting == refused_setting
+        )),
+        "refused advertised fast=auto must emit RemoteEffect::None so Host rejects it, got: {refused_effects:?}"
+    );
+}

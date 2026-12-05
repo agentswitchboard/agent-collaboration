@@ -1,10 +1,9 @@
-//! Durable registration on the provider session row. Only the launch phase
-//! retains Register inputs, and only the registered phase holds a secret.
+//! Durable non-secret registration metadata on the provider session row.
+//! Encrypted session secrets live exclusively in `credentials.sqlite`.
 
 use crate::ProviderOperationStoreError;
 use collaboration_protocol::{ProviderKind, SessionRef};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::fmt;
 use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
 
 #[path = "provider_registration_facts.rs"]
@@ -46,38 +45,15 @@ pub struct ProviderRegistrationLaunch {
     pub creator: ProviderRegistrationCreator,
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProviderSessionBinding {
     pub central_session_id: CentralSessionId,
-    sealed_secret: Vec<u8>,
 }
 
 impl ProviderSessionBinding {
-    pub fn new(
-        central_session_id: CentralSessionId,
-        sealed_secret: Vec<u8>,
-    ) -> Result<Self, ProviderOperationStoreError> {
-        if sealed_secret.is_empty() {
-            return Err(ProviderOperationStoreError::InvalidRecord);
-        }
-        Ok(Self {
-            central_session_id,
-            sealed_secret,
-        })
-    }
-
     #[must_use]
-    pub fn sealed_secret(&self) -> &[u8] {
-        &self.sealed_secret
-    }
-}
-
-impl fmt::Debug for ProviderSessionBinding {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ProviderSessionBinding")
-            .field("central_session_id", &self.central_session_id)
-            .finish_non_exhaustive()
+    pub fn new(central_session_id: CentralSessionId) -> Self {
+        Self { central_session_id }
     }
 }
 
@@ -117,7 +93,6 @@ pub(crate) struct StoredProviderRegistration {
     pub(crate) registration_attachment_json: Option<String>,
     pub(crate) registration_launch_json: Option<String>,
     pub(crate) central_session_id: Option<String>,
-    pub(crate) central_secret_sealed: Option<Vec<u8>>,
     pub(crate) central_settlement_json: Option<String>,
 }
 
@@ -147,11 +122,10 @@ impl StoredProviderRegistration {
             self.registration_attachment_json.as_deref(),
             self.registration_launch_json.as_deref(),
             self.central_session_id,
-            self.central_secret_sealed,
             self.central_settlement_json.as_deref(),
         ) {
-            (None, None, None, None, None, None) => Ok(ProviderRegistrationState::Legacy),
-            (Some("launched"), Some(attachment), Some(launch), None, None, None) => {
+            (None, None, None, None, None) => Ok(ProviderRegistrationState::Legacy),
+            (Some("launched"), Some(attachment), Some(launch), None, None) => {
                 let launch: ProviderRegistrationLaunch = decode_json(launch)?;
                 launch.validate_target(target)?;
                 Ok(ProviderRegistrationState::Launched {
@@ -159,19 +133,19 @@ impl StoredProviderRegistration {
                     launch,
                 })
             }
-            (Some("registered"), Some(attachment), None, Some(central_id), Some(secret), None) => {
+            (Some("registered"), Some(attachment), None, Some(central_id), None) => {
                 Ok(ProviderRegistrationState::Registered {
                     attachment: decode_json(attachment)?,
-                    binding: ProviderSessionBinding::new(decode_central_id(central_id)?, secret)?,
+                    binding: ProviderSessionBinding::new(decode_central_id(central_id)?),
                 })
             }
-            (Some("ended"), Some(attachment), None, None, None, None) => {
+            (Some("ended"), Some(attachment), None, None, None) => {
                 Ok(ProviderRegistrationState::Ended {
                     attachment: decode_json(attachment)?,
                     ending: ProviderSessionEnding::Unbound,
                 })
             }
-            (Some("ended"), Some(attachment), None, Some(central_id), None, None) => {
+            (Some("ended"), Some(attachment), None, Some(central_id), None) => {
                 Ok(ProviderRegistrationState::Ended {
                     attachment: decode_json(attachment)?,
                     ending: ProviderSessionEnding::EnrollmentEnded {
@@ -179,7 +153,7 @@ impl StoredProviderRegistration {
                     },
                 })
             }
-            (Some("ended"), Some(attachment), None, Some(central_id), None, Some(settlement)) => {
+            (Some("ended"), Some(attachment), None, Some(central_id), Some(settlement)) => {
                 Ok(ProviderRegistrationState::Ended {
                     attachment: decode_json(attachment)?,
                     ending: ProviderSessionEnding::Settled {
@@ -220,6 +194,7 @@ impl ProviderRegistrationLaunch {
             (&self.agent_program, provider),
             (StoredHarness::Claude, Some(ProviderKind::ClaudeCode))
                 | (StoredHarness::Cursor, Some(ProviderKind::Cursor))
+                | (StoredHarness::Antigravity, Some(ProviderKind::Antigravity))
         ) {
             Ok(())
         } else {
