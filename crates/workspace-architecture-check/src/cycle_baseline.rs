@@ -276,4 +276,5 @@ impl fmt::Display for RatchetViolation {
 impl std::error::Error for RatchetViolation {}
 
 #[cfg(test)]
+#[path = "cycle_baseline_test.rs"]
 mod tests;

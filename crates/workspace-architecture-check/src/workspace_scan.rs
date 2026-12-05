@@ -219,4 +219,5 @@ fn run_command(root: &Path, arguments: &[&str]) -> Result<String, ArchitectureEr
 }
 
 #[cfg(test)]
+#[path = "workspace_scan_test.rs"]
 mod tests;

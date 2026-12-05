@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use workspace_architecture_check::{ArchitectureError, CycleBaseline, scan_workspace_for_packages};
 
 #[test]
-#[ignore = "needs cargo-modules 0.28; run by CI static job"]
+#[ignore = "needs cargo-modules 0.28.0; run by CI job Variants, Native Guard and Cycles"]
 fn module_cycles_do_not_grow() -> Result<(), Box<dyn Error>> {
     // Root/baseline overrides let the exact gate scan an origin/main snapshot
     // and permanent negative-control fixtures without altering workspace code.

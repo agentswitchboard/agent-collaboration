@@ -1,70 +1,78 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  type CiPlan,
   deriveCiPlanFromInputs,
   evaluatePrecheck,
   isPureDocPath,
-  isTsToolingOnlyPath,
-  isWorkspaceVersionOnlyCargoLockBump,
-  isWorkspaceVersionOnlyCargoTomlBump,
   type WorkspaceMetadata,
 } from "./select-ci-plan.ts";
+import { buildVerificationInputIndex } from "./verification-input-index.ts";
+import type { LockfileChange, WorkspaceManifestChange } from "./workspace-version-change.ts";
 
 const repositoryRoot = "/workspace";
 
+interface FixturePackage {
+  readonly name: string;
+  readonly dir: string;
+  readonly dependencies?: readonly string[];
+  readonly devDependencies?: readonly string[];
+}
+
+const packages: readonly FixturePackage[] = [
+  { name: "collaboration-central-core", dir: "crates/collaboration-central-core" },
+  {
+    name: "collaboration-central-cloudflare",
+    dir: "crates/collaboration-central-cloudflare",
+    dependencies: ["collaboration-central-core"],
+  },
+  {
+    name: "collaboration-central-tokio",
+    dir: "crates/collaboration-central-tokio",
+    dependencies: ["collaboration-central-core", "fleet-store-sqlx"],
+    devDependencies: ["central-link-client"],
+  },
+  { name: "fleet-store-sqlx", dir: "crates/fleet-store-sqlx" },
+  { name: "central-link-client", dir: "crates/central-link-client" },
+  {
+    name: "codex-router-cli",
+    dir: "crates/codex-router-cli",
+    dependencies: ["agent-session-inventory"],
+  },
+  { name: "agent-session-inventory", dir: "crates/agent-session-inventory" },
+  {
+    name: "codex-router-quota-reset-test-harness",
+    dir: "crates/codex-router-quota-reset-test-harness",
+    dependencies: ["codex-router-cli"],
+  },
+  { name: "agent-collaboration-tui", dir: "crates/agent-collaboration-tui" },
+  {
+    name: "agent-collaboration",
+    dir: "crates/agent-collaboration",
+    dependencies: ["agent-session-inventory"],
+  },
+  { name: "acp-client-runtime", dir: "crates/acp-client-runtime" },
+  {
+    name: "acp-provider-adapters",
+    dir: "crates/acp-provider-adapters",
+    devDependencies: ["node-test-fixture"],
+  },
+  { name: "node-test-fixture", dir: "crates/node-test-fixture" },
+  { name: "workspace-architecture-check", dir: "crates/workspace-architecture-check" },
+];
+
 const metadata: WorkspaceMetadata = {
-  workspace_members: [
-    "core-id",
-    "worker-id",
-    "cli-id",
-    "session-id",
-    "quota-harness-id",
-    "tui-id",
-    "external-dep-test-id",
-  ],
+  workspace_members: packages.map((pkg) => `${pkg.name}-id`),
   packages: [
-    {
-      id: "core-id",
-      name: "collaboration-central-core",
-      manifest_path: "/workspace/crates/collaboration-central-core/Cargo.toml",
-      dependencies: [],
-    },
-    {
-      id: "worker-id",
-      name: "collaboration-central-cloudflare",
-      manifest_path: "/workspace/crates/collaboration-central-cloudflare/Cargo.toml",
-      dependencies: [{ name: "collaboration-central-core" }],
-    },
-    {
-      id: "cli-id",
-      name: "codex-router-cli",
-      manifest_path: "/workspace/crates/codex-router-cli/Cargo.toml",
-      dependencies: [{ name: "agent-session-inventory" }],
-    },
-    {
-      id: "session-id",
-      name: "agent-session-inventory",
-      manifest_path: "/workspace/crates/agent-session-inventory/Cargo.toml",
-      dependencies: [],
-    },
-    {
-      id: "quota-harness-id",
-      name: "codex-router-quota-reset-test-harness",
-      manifest_path: "/workspace/crates/codex-router-quota-reset-test-harness/Cargo.toml",
-      dependencies: [{ name: "codex-router-cli" }],
-    },
-    {
-      id: "tui-id",
-      name: "agent-collaboration-tui",
-      manifest_path: "/workspace/crates/agent-collaboration-tui/Cargo.toml",
-      dependencies: [],
-    },
-    {
-      id: "external-dep-test-id",
-      name: "agent-collaboration",
-      manifest_path: "/workspace/crates/agent-collaboration/Cargo.toml",
-      dependencies: [{ name: "agent-session-inventory" }],
-    },
+    ...packages.map((pkg) => ({
+      id: `${pkg.name}-id`,
+      name: pkg.name,
+      manifest_path: `${repositoryRoot}/${pkg.dir}/Cargo.toml`,
+      dependencies: [
+        ...(pkg.dependencies ?? []).map((name) => ({ name, kind: null })),
+        ...(pkg.devDependencies ?? []).map((name) => ({ name, kind: "dev" as const })),
+      ],
+    })),
     {
       id: "serde-ext",
       name: "serde",
@@ -74,181 +82,316 @@ const metadata: WorkspaceMetadata = {
   ],
 };
 
-test("precheck identifies pure documentation and skill changes without needing Cargo", (): void => {
-  assert.equal(isPureDocPath("docs/specs/foo.md"), true);
-  assert.equal(isPureDocPath("agent-skills/agent-collaboration/SKILL.md"), true);
-  assert.equal(isPureDocPath("README.md"), true);
-  assert.equal(isPureDocPath("verification/tooling/check.ts"), false);
+// Repository contents the verification index scans: who launches which fixture.
+const repositoryFiles: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(packages.map((pkg) => [`${pkg.dir}/Cargo.toml`, "[package]\n"])),
+  ".github/workflows/ci.yml": [
+    "run: node verification/tooling/check-tui-input-ownership.ts",
+    "run: node verification/tooling/prepare-sqlx.ts --check",
+  ].join("\n"),
+  "verification/tooling/check-tui-input-ownership.ts": 'import "./rust-source-mask.ts";\n',
+  "verification/tooling/rust-source-mask.ts": "export {};\n",
+  "verification/tooling/prepare-sqlx.ts": "export {};\n",
+  "verification/tooling/proof.test.ts": "export {};\n",
+  "verification/fixtures/permission-mode-agent.ts": 'import "../exact-json.ts";\n',
+  "verification/fixtures/native-claude-background-agent.ts": "export {};\n",
+  "verification/fixtures/orphan-agent.ts": "export {};\n",
+  "verification/fixtures/orphan-agent.test.ts": "export {};\n",
+  "verification/exact-json.ts": "export {};\n",
+  "verification/receipt.ts": "export {};\n",
+  "verification/targets/workerd-central.test.ts": 'import "../receipt.ts";\n',
+  "crates/acp-client-runtime/tests/integration/owner_permission_modes.rs":
+    'const AGENT: &str = "/../../verification/fixtures/permission-mode-agent.ts";\n',
+  "crates/acp-provider-adapters/tests/integration/permission_mode_admission.rs":
+    'node_test_fixture::fixture_program("permission-mode-agent.ts");\n',
+  "crates/node-test-fixture/src/lib.rs": '.join("../../verification/fixtures")\n',
+  "crates/codex-router-quota-reset-test-harness/tests/e2e/claude_terminal_lifecycle/mod.rs":
+    'root.join("verification/fixtures/native-claude-background-agent.ts");\n',
+  // A file that names a fixture under a different tree is not a launch.
+  "crates/agent-collaboration-tui/src/lib.rs": "// scripts/verification/fixtures/orphan-agent.ts\n",
+};
 
-  assert.deepEqual(
-    evaluatePrecheck("pull_request", [
-      "docs/specs/foo.md",
-      "agent-skills/agent-collaboration/SKILL.md",
-    ]),
-    { needsCargo: false, docsOnly: true, tsOnly: false, workerToolingTouched: false },
-  );
+const verificationInputs = buildVerificationInputIndex({
+  trackedPaths: Object.keys(repositoryFiles),
+  readText: (path) => repositoryFiles[path],
 });
 
-test("non-Rust TypeScript tooling edits are not misclassified as docs-only", (): void => {
-  assert.equal(isTsToolingOnlyPath("verification/tooling/select-ci-plan.test.ts"), true);
-  assert.equal(isTsToolingOnlyPath("review/src/main.ts"), true);
-  assert.equal(isTsToolingOnlyPath("providers/claude-acp/package.json"), false);
-  assert.equal(isTsToolingOnlyPath("verification/targets/worker.test.ts"), false);
-
-  assert.deepEqual(
-    evaluatePrecheck("pull_request", ["review/src/index.ts", "verification/tooling/proof.test.ts"]),
-    { needsCargo: false, docsOnly: false, tsOnly: true, workerToolingTouched: false },
-  );
-});
-
-test("scoped leaf Mac crate edits skip Worker, Quota, and unrelated crates safely", (): void => {
-  const plan = deriveCiPlanFromInputs({
-    eventName: "pull_request",
-    changedPaths: ["crates/agent-collaboration-tui/src/lib.rs"],
+function plan(
+  changedPaths: readonly string[],
+  manifests: {
+    readonly workspaceManifest?: WorkspaceManifestChange;
+    readonly lockfile?: LockfileChange;
+    readonly eventName?: string;
+  } = {},
+): CiPlan {
+  return deriveCiPlanFromInputs({
+    eventName: manifests.eventName ?? "pull_request",
+    changedPaths,
     metadata,
     repositoryRoot,
-    cargoTomlVersionOnlyBump: false,
-    cargoLockVersionOnlyBump: false,
+    workspaceManifest: manifests.workspaceManifest ?? { kind: "unchanged" },
+    lockfile: manifests.lockfile ?? { kind: "unchanged" },
+    verificationInputs,
   });
+}
 
-  assert.equal(plan.mode, "scoped");
-  assert.equal(plan.runRust, true);
-  assert.equal(plan.runWorker, false);
-  assert.equal(plan.runQuota, false);
-  assert.equal(plan.runE2e, false);
-  assert.equal(plan.needsKeychainFeature, false);
-  assert.deepEqual(plan.cyclePackages, ["agent-collaboration-tui"]);
-  assert.deepEqual(plan.testPackages, ["agent-collaboration-tui"]);
-  assert.deepEqual(plan.testShards, [1, 2]);
+test("documentation-only changes need neither Cargo nor any job beyond the gate", (): void => {
+  assert.equal(isPureDocPath("docs/specs/foo.md"), true);
+  assert.equal(isPureDocPath("README.md"), true);
+  assert.equal(isPureDocPath("verification/tooling/check.ts"), false);
+  assert.deepEqual(
+    evaluatePrecheck(
+      "pull_request",
+      ["docs/specs/foo.md", "agent-skills/agent-collaboration/SKILL.md"],
+      verificationInputs,
+    ),
+    { needsCargo: false, docsOnly: true, tsOnly: false },
+  );
+  assert.equal(plan(["docs/specs/foo.md"]).mode, "docs");
+});
+
+test("isolated TypeScript tooling with no Rust consumer or CI guard stays TypeScript-only", (): void => {
+  const changed = ["review/src/index.ts", "verification/tooling/proof.test.ts"];
+  assert.deepEqual(evaluatePrecheck("pull_request", changed, verificationInputs), {
+    needsCargo: false,
+    docsOnly: false,
+    tsOnly: true,
+  });
+  const tsPlan = plan(changed);
+  assert.equal(tsPlan.mode, "ts_only");
+  assert.equal(tsPlan.runRust, false);
+  assert.equal(tsPlan.runTests, false);
+  // A TS-only fixture test is not a Rust launch target.
+  assert.equal(plan(["verification/fixtures/orphan-agent.test.ts"]).mode, "ts_only");
+});
+
+test("a fixture edit or deletion runs the Rust crates that launch it, by path or by name", (): void => {
+  for (const fixturePlan of [
+    plan(["verification/fixtures/permission-mode-agent.ts"]),
+    plan(["verification/fixtures/permission-mode-agent.ts", "docs/notes.md"]),
+  ]) {
+    assert.equal(fixturePlan.mode, "scoped");
+    assert.equal(fixturePlan.runRust, true);
+    assert.equal(fixturePlan.runTests, true);
+    assert.deepEqual(fixturePlan.testPackages, ["acp-client-runtime", "acp-provider-adapters"]);
+  }
+
+  // Deleted from the tree: the unchanged Rust launcher still names it.
+  const deletedFixture = buildVerificationInputIndex({
+    trackedPaths: Object.keys(repositoryFiles).filter(
+      (path) => path !== "verification/fixtures/native-claude-background-agent.ts",
+    ),
+    readText: (path) => repositoryFiles[path],
+  });
+  const deletedPlan = deriveCiPlanFromInputs({
+    eventName: "pull_request",
+    changedPaths: ["verification/fixtures/native-claude-background-agent.ts"],
+    metadata,
+    repositoryRoot,
+    workspaceManifest: { kind: "unchanged" },
+    lockfile: { kind: "unchanged" },
+    verificationInputs: deletedFixture,
+  });
+  assert.equal(deletedPlan.mode, "scoped");
+  assert.equal(deletedPlan.runQuota, true);
+  assert.equal(deletedPlan.runRust, true);
+  assert.deepEqual(deletedPlan.cyclePackages, ["codex-router-quota-reset-test-harness"]);
+});
+
+test("a module imported by a fixture reaches that fixture's Rust consumers", (): void => {
+  const importedPlan = plan(["verification/exact-json.ts"]);
+  assert.equal(importedPlan.mode, "scoped");
+  assert.deepEqual(importedPlan.testPackages, ["acp-client-runtime", "acp-provider-adapters"]);
+});
+
+test("a fixture that no Rust code can be shown to launch fails closed to a full run", (): void => {
+  const orphanPlan = plan(["verification/fixtures/orphan-agent.ts"]);
+  assert.equal(orphanPlan.mode, "full");
+  assert.equal(orphanPlan.runRust, true);
+  assert.equal(orphanPlan.runWorker, true);
+});
+
+test("CI guard scripts and the modules they import run the Rust jobs that execute them", (): void => {
+  for (const guard of [
+    "verification/tooling/check-tui-input-ownership.ts",
+    "verification/tooling/rust-source-mask.ts",
+    "verification/tooling/prepare-sqlx.ts",
+  ]) {
+    assert.equal(evaluatePrecheck("pull_request", [guard], verificationInputs).needsCargo, true);
+    const guardPlan = plan([guard]);
+    assert.equal(guardPlan.mode, "scoped", guard);
+    assert.equal(guardPlan.runRust, true, guard);
+    assert.equal(guardPlan.runTests, false, guard);
+    assert.equal(guardPlan.runWorker, false, guard);
+  }
+});
+
+test("offline SQLx metadata runs SQLx checks, Worker conformance and the quota stage together", (): void => {
+  const sqlxPlan = plan([".sqlx/query-0123.json"]);
+  assert.equal(sqlxPlan.mode, "scoped");
+  assert.equal(sqlxPlan.runRust, true);
+  assert.equal(sqlxPlan.runWorker, true);
+  assert.deepEqual(sqlxPlan.workerTriggers, ["worker_tooling"]);
+  assert.equal(sqlxPlan.runQuota, true);
+});
+
+test("Worker TypeScript targets and their imports run the Worker jobs", (): void => {
+  const targetPlan = plan(["verification/receipt.ts"]);
+  assert.equal(targetPlan.mode, "scoped");
+  assert.equal(targetPlan.runWorker, true);
+  assert.deepEqual(targetPlan.workerTriggers, ["worker_tooling"]);
+});
+
+test("scoped leaf Mac crate edits skip Worker, Quota, and unrelated crates", (): void => {
+  const leafPlan = plan(["crates/agent-collaboration-tui/src/lib.rs"]);
+  assert.equal(leafPlan.mode, "scoped");
+  assert.equal(leafPlan.runRust, true);
+  assert.equal(leafPlan.runWorker, false);
+  assert.equal(leafPlan.runQuota, false);
+  assert.equal(leafPlan.runE2e, false);
+  assert.equal(leafPlan.needsKeychainFeature, false);
+  assert.deepEqual(leafPlan.cyclePackages, ["agent-collaboration-tui"]);
+  assert.deepEqual(leafPlan.testPackages, ["agent-collaboration-tui"]);
+  assert.equal(leafPlan.maxTestShards, 2);
 });
 
 test("shared crate edits propagate to transitive reverse dependents without touching Worker", (): void => {
-  const plan = deriveCiPlanFromInputs({
-    eventName: "pull_request",
-    changedPaths: ["crates/agent-session-inventory/src/lib.rs"],
-    metadata,
-    repositoryRoot,
-    cargoTomlVersionOnlyBump: false,
-    cargoLockVersionOnlyBump: false,
-  });
-
-  assert.equal(plan.mode, "scoped");
-  assert.equal(plan.runWorker, false);
-  assert.equal(plan.runQuota, true);
-  assert.equal(plan.runE2e, true);
-  assert.equal(plan.needsKeychainFeature, true);
-  assert.deepEqual(plan.cyclePackages, ["agent-session-inventory"]);
-  assert.deepEqual(plan.testPackages, [
+  const sharedPlan = plan(["crates/agent-session-inventory/src/lib.rs"]);
+  assert.equal(sharedPlan.runWorker, false);
+  assert.equal(sharedPlan.runQuota, true);
+  assert.equal(sharedPlan.runE2e, true);
+  assert.equal(sharedPlan.needsKeychainFeature, true);
+  assert.deepEqual(sharedPlan.testPackages, [
     "agent-collaboration",
     "agent-session-inventory",
     "codex-router-cli",
   ]);
 });
 
-test("Central Worker dependency closure triggers Worker conformance while main always runs full", (): void => {
-  const workerPr = deriveCiPlanFromInputs({
-    eventName: "pull_request",
-    changedPaths: ["crates/collaboration-central-core/src/lib.rs"],
-    metadata,
-    repositoryRoot,
-    cargoTomlVersionOnlyBump: false,
-    cargoLockVersionOnlyBump: false,
-  });
-  assert.equal(workerPr.runWorker, true);
-  assert.deepEqual(workerPr.cyclePackages, ["collaboration-central-core"]);
-  assert.deepEqual(workerPr.testPackages, [
+test("Worker bundle dependencies run Worker conformance while main always runs full", (): void => {
+  const workerPlan = plan(["crates/collaboration-central-core/src/lib.rs"]);
+  assert.equal(workerPlan.runWorker, true);
+  assert.ok(workerPlan.workerTriggers.includes("worker_bundle_dependency"));
+  assert.deepEqual(workerPlan.testPackages, [
     "collaboration-central-cloudflare",
     "collaboration-central-core",
+    "collaboration-central-tokio",
   ]);
 
-  const mainPush = deriveCiPlanFromInputs({
-    eventName: "push",
-    changedPaths: ["docs/readme.md"],
-    metadata,
-    repositoryRoot,
-    cargoTomlVersionOnlyBump: false,
-    cargoLockVersionOnlyBump: false,
-  });
+  const mainPush = plan(["docs/readme.md"], { eventName: "push" });
   assert.equal(mainPush.mode, "full");
   assert.equal(mainPush.runWorker, true);
-  assert.deepEqual(mainPush.testShards, [1, 2]);
+  assert.equal(mainPush.maxTestShards, 2);
 });
 
-test("workspace package version-only bump in Cargo.toml and Cargo.lock avoids global Worker fan-out", (): void => {
-  const baseToml = `[workspace.package]\nversion = "0.1.180"\n[workspace.dependencies]\nserde = "1.0"\n`;
-  const headVersionOnly = `[workspace.package]\nversion = "0.1.181"\n[workspace.dependencies]\nserde = "1.0"\n`;
-  const headDepBump = `[workspace.package]\nversion = "0.1.181"\n[workspace.dependencies]\nserde = "1.0.1"\n`;
+test("native Central host production inputs run both hosts' proofs; its test-only files do not", (): void => {
+  const alarmOwner = plan(["crates/collaboration-central-tokio/src/workspace_alarm_owner.rs"]);
+  assert.equal(alarmOwner.runWorker, true);
+  assert.deepEqual(alarmOwner.workerTriggers, ["native_central_host_parity"]);
+  assert.ok(plan(["crates/collaboration-central-tokio/src/test_support.rs"]).runWorker);
+  assert.ok(plan(["crates/collaboration-central-tokio/Cargo.toml"]).runWorker);
+  // A native-only production dependency of the host changes its behavior too.
+  assert.deepEqual(plan(["crates/fleet-store-sqlx/src/lib.rs"]).workerTriggers, [
+    "native_central_host_parity",
+  ]);
 
-  assert.equal(isWorkspaceVersionOnlyCargoTomlBump(baseToml, headVersionOnly), true);
-  assert.equal(isWorkspaceVersionOnlyCargoTomlBump(baseToml, headDepBump), false);
-
-  const members = new Set(["codex-router-cli"]);
-  const baseLock = `[[package]]\nname = "codex-router-cli"\nversion = "0.1.180"\n[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
-  const headLockVersion = `[[package]]\nname = "codex-router-cli"\nversion = "0.1.181"\n[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
-  const headLockExternal = `[[package]]\nname = "codex-router-cli"\nversion = "0.1.181"\n[[package]]\nname = "serde"\nversion = "1.0.1"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n`;
-
-  assert.equal(isWorkspaceVersionOnlyCargoLockBump(baseLock, headLockVersion, members), true);
-  assert.equal(isWorkspaceVersionOnlyCargoLockBump(baseLock, headLockExternal, members), false);
-
-  const versionBumpPlan = deriveCiPlanFromInputs({
-    eventName: "pull_request",
-    changedPaths: ["Cargo.toml", "Cargo.lock"],
-    metadata,
-    repositoryRoot,
-    cargoTomlVersionOnlyBump: true,
-    cargoLockVersionOnlyBump: true,
-  });
-  assert.equal(versionBumpPlan.mode, "scoped");
-  assert.equal(versionBumpPlan.runWorker, false);
-  assert.equal(versionBumpPlan.runE2e, true);
-  assert.equal(versionBumpPlan.needsKeychainFeature, true);
+  const testOnly = plan([
+    "crates/collaboration-central-tokio/tests/integration/workspace_link/fixture.rs",
+  ]);
+  assert.equal(testOnly.mode, "scoped");
+  assert.equal(testOnly.runWorker, false);
+  assert.deepEqual(testOnly.testPackages, ["collaboration-central-tokio"]);
+  // A dev-only dependency of the host is not part of its production behavior.
+  assert.equal(plan(["crates/central-link-client/src/lib.rs"]).runWorker, false);
 });
 
-test("unknown unmapped Rust paths fail closed to full validation", (): void => {
-  const unmapped = deriveCiPlanFromInputs({
-    eventName: "pull_request",
-    changedPaths: ["crates/deleted-legacy-crate/src/lib.rs"],
-    metadata,
-    repositoryRoot,
-    cargoTomlVersionOnlyBump: false,
-    cargoLockVersionOnlyBump: false,
+test("a workspace version bump checks the release targets alongside any other obligation", (): void => {
+  const bump = { workspaceManifest: { kind: "version_only", headVersion: "0.1.182" } } as const;
+  const lockBump: LockfileChange = {
+    kind: "local_versions_only",
+    changedMemberVersions: new Map([
+      ["codex-router-cli", "0.1.182"],
+      ["agent-collaboration", "0.1.182"],
+    ]),
+  };
+
+  const isolated = plan(["Cargo.toml", "Cargo.lock"], { ...bump, lockfile: lockBump });
+  assert.equal(isolated.mode, "scoped");
+  assert.equal(isolated.runWorker, false);
+  assert.equal(isolated.runE2e, true);
+  assert.equal(isolated.runQuota, true);
+  assert.equal(isolated.needsKeychainFeature, true);
+  assert.deepEqual(isolated.cyclePackages, ["agent-collaboration", "codex-router-cli"]);
+
+  const withArchitecture = plan(
+    ["Cargo.toml", "Cargo.lock", "crates/workspace-architecture-check/src/lib.rs"],
+    { ...bump, lockfile: lockBump },
+  );
+  assert.deepEqual(withArchitecture.cyclePackages, [
+    "agent-collaboration",
+    "codex-router-cli",
+    "workspace-architecture-check",
+  ]);
+  assert.ok(withArchitecture.testPackages.includes("codex-router-cli"));
+  assert.equal(withArchitecture.needsKeychainFeature, true);
+
+  const withWorkerTooling = plan(
+    ["Cargo.toml", "Cargo.lock", "scripts/tooling/run-central-workerd.mjs"],
+    { ...bump, lockfile: lockBump },
+  );
+  assert.equal(withWorkerTooling.runWorker, true);
+  assert.deepEqual(withWorkerTooling.cyclePackages, ["agent-collaboration", "codex-router-cli"]);
+  assert.equal(withWorkerTooling.runE2e, true);
+});
+
+test("lockfile changes must each be explained by a manifest change, or the run is full", (): void => {
+  const cliOwnBump: LockfileChange = {
+    kind: "local_versions_only",
+    changedMemberVersions: new Map([["agent-collaboration-tui", "0.2.0"]]),
+  };
+  // The member's own manifest explains its new lock version.
+  const explained = plan(["Cargo.lock", "crates/agent-collaboration-tui/Cargo.toml"], {
+    lockfile: cliOwnBump,
   });
+  assert.equal(explained.mode, "scoped");
+  assert.deepEqual(explained.cyclePackages, ["agent-collaboration-tui"]);
+
+  // A standalone lock edit with no manifest change behind it.
+  assert.equal(plan(["Cargo.lock"], { lockfile: cliOwnBump }).mode, "full");
+  // A version that differs from the bumped workspace version is unexplained.
+  assert.equal(
+    plan(["Cargo.toml", "Cargo.lock"], {
+      workspaceManifest: { kind: "version_only", headVersion: "0.1.182" },
+      lockfile: {
+        kind: "local_versions_only",
+        changedMemberVersions: new Map([["codex-router-cli", "0.1.999"]]),
+      },
+    }).mode,
+    "full",
+  );
+  assert.equal(plan(["Cargo.lock"], { lockfile: { kind: "other" } }).mode, "full");
+  assert.equal(plan(["Cargo.toml"], { workspaceManifest: { kind: "other" } }).mode, "full");
+});
+
+test("unknown unmapped paths fail closed to full validation", (): void => {
+  const unmapped = plan(["crates/deleted-legacy-crate/src/lib.rs"]);
   assert.equal(unmapped.mode, "full");
   assert.equal(unmapped.runWorker, true);
+  assert.equal(plan(["scripts/tooling/new-release-helper.sh"]).mode, "full");
 });
 
-test("quota TUI support and worker tooling changes trigger their matching stages without unmapped full fallback", (): void => {
-  const tuiSupportPrecheck = evaluatePrecheck("pull_request", [
-    "scripts/verification/tui/src/app.ts",
-  ]);
-  assert.equal(tuiSupportPrecheck.needsCargo, true);
-  assert.equal(tuiSupportPrecheck.tsOnly, false);
+test("quota TUI support and Worker tooling run their stages without a full fallback", (): void => {
+  const tuiSupport = plan(["scripts/verification/tui/src/app.ts"]);
+  assert.equal(tuiSupport.mode, "scoped");
+  assert.equal(tuiSupport.runRust, true);
+  assert.equal(tuiSupport.runQuota, true);
+  assert.equal(tuiSupport.runWorker, false);
+  assert.equal(tuiSupport.runTests, false);
 
-  const tuiSupportPlan = deriveCiPlanFromInputs({
-    eventName: "pull_request",
-    changedPaths: ["scripts/verification/tui/src/app.ts"],
-    metadata,
-    repositoryRoot,
-    cargoTomlVersionOnlyBump: false,
-    cargoLockVersionOnlyBump: false,
-  });
-  assert.equal(tuiSupportPlan.mode, "scoped");
-  assert.equal(tuiSupportPlan.runRust, true);
-  assert.equal(tuiSupportPlan.runQuota, true);
-  assert.equal(tuiSupportPlan.runWorker, false);
-  assert.equal(tuiSupportPlan.runTests, false);
-
-  const workerScriptPlan = deriveCiPlanFromInputs({
-    eventName: "pull_request",
-    changedPaths: ["scripts/tooling/central-sql-limit-worker.mjs"],
-    metadata,
-    repositoryRoot,
-    cargoTomlVersionOnlyBump: false,
-    cargoLockVersionOnlyBump: false,
-  });
-  assert.equal(workerScriptPlan.mode, "scoped");
-  assert.equal(workerScriptPlan.runRust, true);
-  assert.equal(workerScriptPlan.runWorker, true);
-  assert.equal(workerScriptPlan.runQuota, false);
-  assert.equal(workerScriptPlan.runTests, false);
+  const workerScript = plan(["scripts/tooling/central-sql-limit-worker.mjs"]);
+  assert.equal(workerScript.mode, "scoped");
+  assert.equal(workerScript.runRust, true);
+  assert.equal(workerScript.runWorker, true);
+  assert.equal(workerScript.runQuota, false);
+  assert.equal(workerScript.runTests, false);
 });

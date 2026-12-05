@@ -20,12 +20,17 @@ env:
   CI_RUST_CACHE_PREFIX: v1-rust
   CI_RUST_CACHE_COMMAND: bash scripts/tooling/ci-rust-cache-command.sh {0}
   RUST_TOOLCHAIN: 1.98.1
+  # Tests whose real Host and importer roots run in checks E2E.
+  WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e))'
+  CUTOVER_TEST_FILTER: 'package(=codex-router-cli) & binary(=e2e)'
 
 # Wave-scheduled DAG capped at <= 6 concurrent runners per run:
 #   Phase 0: plan (path precheck + Cargo workspace graph closure on PRs)
 #   Wave 1: checks (TS, static Rust, SQLx, conditional E2E), variants-arch,
-#           test-builder (nextest archive only), wasm-builder (4 bundles + lints)
-#   Wave 2: test-shards (2 or 3 count partitions), worker-shards (2 partitions)
+#           test-builder (nextest archive + non-empty shard selection),
+#           wasm-builder (4 bundles + lints)
+#   Wave 2: test-shards (1 to 3 non-empty slices; none for compile-only
+#           selections), worker-shards (2 partitions)
 #   Gate:   ci-gate (single required-check target for main ruleset)
 #   Prune:  prune-caches (main pushes only, after writers and gate finish)
 jobs:
@@ -45,8 +50,7 @@ jobs:
       needs_keychain_feature: ${{ steps.plan.outputs.needs_keychain_feature }}
       cycle_packages: ${{ steps.plan.outputs.cycle_packages }}
       test_packages_args: ${{ steps.plan.outputs.test_packages_args }}
-      test_shards: ${{ steps.plan.outputs.test_shards }}
-      test_shard_count: ${{ steps.plan.outputs.test_shard_count }}
+      max_test_shards: ${{ steps.plan.outputs.max_test_shards }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@v5
@@ -439,6 +443,10 @@ jobs:
     outputs:
       archive_name: ${{ steps.archive.outputs.archive_name }}
       archive_sha256: ${{ steps.archive.outputs.archive_sha256 }}
+      has_runnable_tests: ${{ steps.shards.outputs.has_runnable_tests }}
+      test_shards: ${{ steps.shards.outputs.test_shards }}
+      test_shard_count: ${{ steps.shards.outputs.test_shard_count }}
+      cutover_shard: ${{ steps.shards.outputs.cutover_shard }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -557,11 +565,25 @@ jobs:
             echo "archive_sha256=$archive_sha256"
           } >> "$GITHUB_OUTPUT"
           df -h /
+      # Lists the built binaries under the shard filter: only non-empty slices
+      # run, compile-only selections run none, and an unexpected empty suite,
+      # an empty full run or an empty cutover selection fails here.
+      - name: Select non-empty test shards
+        id: shards
+        env:
+          CI_MODE: ${{ needs.plan.outputs.mode }}
+          MAX_TEST_SHARDS: ${{ needs.plan.outputs.max_test_shards }}
+          TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
+          NEEDS_KEYCHAIN_FEATURE: ${{ needs.plan.outputs.needs_keychain_feature }}
+        run: node verification/tooling/select-test-shards.ts
       - name: Upload workspace test archive for Wave 2 shards
+        if: steps.shards.outputs.has_runnable_tests == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.TEST_ARCHIVE_NAME }}
           path: ${{ runner.temp }}/workspace-tests.tar.zst
+          # Consumers download by this producer's attempt. After a day the
+          # artifact expires; rerun the whole workflow, not only failed jobs.
           retention-days: 1
           # The archive is already zstd-compressed.
           compression-level: 0
@@ -576,22 +598,20 @@ jobs:
           key: ${{ steps.rust_tools.outputs.cache-primary-key }}
 
   test-shards:
-    name: Test Rust workspace (${{ matrix.shard }}/${{ needs.plan.outputs.test_shard_count }})
+    name: Test Rust workspace (${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }})
     needs: [plan, test-builder]
-    if: always() && needs.plan.result == 'success' && needs.test-builder.result == 'success' && needs.plan.outputs.run_tests == 'true'
+    if: always() && needs.plan.result == 'success' && needs.test-builder.result == 'success' && needs.plan.outputs.run_tests == 'true' && needs.test-builder.outputs.has_runnable_tests == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJson(needs.plan.outputs.test_shards) }}
+        shard: ${{ fromJson(needs.test-builder.outputs.test_shards) }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      # Tests whose real Host and importer roots run in checks E2E.
-      WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e))'
     steps:
       - name: Free runner disk space
         background: true
@@ -682,10 +702,10 @@ jobs:
         run: |
           # Exercise private fixture setup under the ordinary Unix mask.
           umask 022
-          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$WORKSPACE_TEST_FILTER" --partition "count:${{ matrix.shard }}/${{ needs.plan.outputs.test_shard_count }}"
+          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$WORKSPACE_TEST_FILTER" --partition "slice:${{ matrix.shard }}/${{ needs.test-builder.outputs.test_shard_count }}"
       - name: Test isolated default Router port cutover
-        if: matrix.shard == 2 && needs.plan.outputs.needs_keychain_feature == 'true'
-        run: cargo nextest run --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E 'package(=codex-router-cli) & binary(=e2e)' --run-ignored only --no-capture
+        if: matrix.shard == needs.test-builder.outputs.cutover_shard && needs.plan.outputs.needs_keychain_feature == 'true'
+        run: cargo nextest run --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$CUTOVER_TEST_FILTER" --run-ignored only --no-capture
 
   wasm-builder:
     name: Build Central Worker WASM bundles
@@ -802,6 +822,7 @@ jobs:
         with:
           name: ${{ env.WORKER_ARTIFACT_NAME }}
           path: ${{ runner.temp }}/worker-artifacts
+          # As for the workspace archive: past one day, rerun the whole workflow.
           retention-days: 1
           compression-level: 0
       - name: Save pinned Worker build tool
@@ -901,6 +922,9 @@ jobs:
           RUN_RUST: ${{ needs.plan.outputs.run_rust }}
           RUN_TESTS: ${{ needs.plan.outputs.run_tests }}
           RUN_WORKER: ${{ needs.plan.outputs.run_worker }}
+          RUN_QUOTA: ${{ needs.plan.outputs.run_quota }}
+          RUN_E2E: ${{ needs.plan.outputs.run_e2e }}
+          HAS_RUNNABLE_TESTS: ${{ needs.test-builder.outputs.has_runnable_tests }}
           CHECKS_RESULT: ${{ needs.checks.result }}
           VARIANTS_ARCH_RESULT: ${{ needs.variants-arch.result }}
           TEST_BUILDER_RESULT: ${{ needs.test-builder.result }}
@@ -909,36 +933,70 @@ jobs:
           WORKER_SHARDS_RESULT: ${{ needs.worker-shards.result }}
         run: |
           set -euo pipefail
-          if [[ "$PLAN_RESULT" != "success" ]]; then
-            echo "Select CI plan did not succeed: $PLAN_RESULT" >&2
+          fail() {
+            echo "$1" >&2
             exit 1
+          }
+          [[ "$PLAN_RESULT" == "success" ]] || fail "Select CI plan did not succeed: '$PLAN_RESULT'"
+          case "$MODE" in
+            docs|ts_only|scoped|full) ;;
+            *) fail "Select CI plan returned an invalid mode: '$MODE'" ;;
+          esac
+          for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
+            value="${!flag}"
+            [[ "$value" == "true" || "$value" == "false" ]] || fail "Select CI plan returned $flag='$value'"
+          done
+          # Each Rust obligation runs inside a job that run_rust starts.
+          for flag in RUN_TESTS RUN_WORKER RUN_QUOTA; do
+            if [[ "${!flag}" == "true" && "$RUN_RUST" != "true" ]]; then
+              fail "Select CI plan set $flag without RUN_RUST"
+            fi
+          done
+          expected_run_ts=true
+          [[ "$MODE" != "docs" ]] || expected_run_ts=false
+          [[ "$RUN_TS" == "$expected_run_ts" ]] || fail "A $MODE plan must set RUN_TS=$expected_run_ts"
+          if [[ "$MODE" == "full" ]]; then
+            for flag in RUN_TS RUN_RUST RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
+              [[ "${!flag}" == "true" ]] || fail "A full plan must set $flag"
+            done
+          elif [[ "$MODE" == "docs" || "$MODE" == "ts_only" ]]; then
+            for flag in RUN_RUST RUN_TESTS RUN_WORKER RUN_QUOTA RUN_E2E; do
+              [[ "${!flag}" == "false" ]] || fail "A $MODE plan must not set $flag"
+            done
           fi
           check_job() {
             local name="$1"
             local required="$2"
             local result="$3"
             if [[ "$required" == "true" ]]; then
-              if [[ "$result" != "success" ]]; then
-                echo "Required job $name ended with '$result' (expected 'success')" >&2
-                exit 1
-              fi
+              [[ "$result" == "success" ]] || fail "Required job $name ended with '$result' (expected 'success')"
             elif [[ "$result" != "skipped" && "$result" != "success" ]]; then
-              echo "Skipped job $name ended with '$result'" >&2
-              exit 1
+              fail "Skipped job $name ended with '$result'"
             fi
           }
+          # Same predicate as the checks job's own condition.
           require_checks=false
-          if [[ "$RUN_TS" == "true" || "$RUN_RUST" == "true" ]]; then
+          if [[ "$RUN_TS" == "true" || "$RUN_RUST" == "true" || "$RUN_E2E" == "true" ]]; then
             require_checks=true
           fi
           check_job "checks" "$require_checks" "$CHECKS_RESULT"
           check_job "variants-arch" "$RUN_RUST" "$VARIANTS_ARCH_RESULT"
           check_job "test-builder" "$RUN_TESTS" "$TEST_BUILDER_RESULT"
-          check_job "test-shards" "$RUN_TESTS" "$TEST_SHARDS_RESULT"
+          require_test_shards=false
+          if [[ "$RUN_TESTS" == "true" ]]; then
+            case "$HAS_RUNNABLE_TESTS" in
+              true) require_test_shards=true ;;
+              false)
+                [[ "$TEST_SHARDS_RESULT" == "skipped" ]] || fail "test-shards ran with no runnable tests: '$TEST_SHARDS_RESULT'"
+                ;;
+              *) fail "Build workspace tests returned has_runnable_tests='$HAS_RUNNABLE_TESTS'" ;;
+            esac
+          fi
+          check_job "test-shards" "$require_test_shards" "$TEST_SHARDS_RESULT"
           check_job "wasm-builder" "$RUN_WORKER" "$WASM_BUILDER_RESULT"
           check_job "worker-shards" "$RUN_WORKER" "$WORKER_SHARDS_RESULT"
-          printf 'CI Gate passed (mode=%s, run_ts=%s, run_rust=%s, run_tests=%s, run_worker=%s)\n' \
-            "$MODE" "$RUN_TS" "$RUN_RUST" "$RUN_TESTS" "$RUN_WORKER"
+          printf 'CI Gate passed (mode=%s, run_ts=%s, run_rust=%s, run_tests=%s, has_runnable_tests=%s, run_worker=%s, run_quota=%s, run_e2e=%s)\n' \
+            "$MODE" "$RUN_TS" "$RUN_RUST" "$RUN_TESTS" "${HAS_RUNNABLE_TESTS:-n/a}" "$RUN_WORKER" "$RUN_QUOTA" "$RUN_E2E"
 
   prune-caches:
     name: Prune superseded main caches

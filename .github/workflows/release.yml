@@ -28,7 +28,6 @@ env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
   RUST_TOOLCHAIN: 1.98.1
   RELEASE_RUST_CACHE_PREFIX: v1-rust
-  RELEASE_RUST_CACHE_COMMAND: bash release-source/scripts/tooling/ci-rust-cache-command.sh {0}
   # Keychain approvals belong to a code identity; a fixed identifier and team keep
   # one identity across releases. Debug builds use "<identifier>.debug".
   DEVELOPER_ID_TEAM: 974QD84WVC
@@ -129,11 +128,35 @@ jobs:
         run: |
           printf 'Cache save allowed: %s\n' "$CACHE_SAVE_ALLOWED"
 
+      # rust-cache runs compiler probes from the job workspace but Cargo
+      # metadata from release-source, so a relative wrapper path cannot serve
+      # both. The tagged checkout may also predate the wrapper. Write the
+      # wrapper here, owned by this workflow, at one absolute path.
+      - name: Install Rust cache command wrapper
+        id: cache_command
+        shell: bash
+        run: |
+          set -euo pipefail
+          wrapper="$RUNNER_TEMP/ci-rust-cache-command.sh"
+          cat > "$wrapper" <<'WRAPPER'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          # rust-cache hashes the active compiler and every toolchain in this list.
+          # Only the toolchain this workflow selects belongs in that list.
+          if [[ "$#" == 4 && "$1" == rustup && "$2" == toolchain && "$3" == list && "$4" == --quiet ]]; then
+            printf '%s\n' "${RUST_TOOLCHAIN:?the release workflow must select a Rust toolchain}"
+          else
+            exec "$@"
+          fi
+          WRAPPER
+          chmod 755 "$wrapper"
+          echo "cmd_format=$wrapper {0}" >> "$GITHUB_OUTPUT"
+
       - name: Cache release dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: ${{ env.RELEASE_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.RELEASE_RUST_CACHE_COMMAND }}
+          cmd-format: ${{ steps.cache_command.outputs.cmd_format }}
           workspaces: release-source -> target
           shared-key: release-arm64-macos15
           # Runs on main (real releases and dry runs) save it for the next

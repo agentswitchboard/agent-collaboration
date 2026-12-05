@@ -1,0 +1,157 @@
+import { isQuotaInputPath } from "./select-quota-stage.ts";
+import type { VerificationInputIndex } from "./verification-input-index.ts";
+
+export interface CiPrecheck {
+  readonly needsCargo: boolean;
+  readonly docsOnly: boolean;
+  readonly tsOnly: boolean;
+}
+
+/** What one changed path obliges CI to run. Obligations combine; none stops another. */
+export type ChangedPathObligations =
+  | { readonly kind: "documentation" }
+  | { readonly kind: "full"; readonly reason: string }
+  | { readonly kind: "workspace_manifest" }
+  | {
+      readonly kind: "obligations";
+      /** Paths inside Rust packages whose owning crate must be checked: the path itself, or the Rust-side consumers of a verification file. */
+      readonly rustPaths: readonly string[];
+      readonly worker: boolean;
+      readonly quota: boolean;
+      readonly ciGuard: boolean;
+    };
+
+const docDirectories = ["docs", "agent-skills", ".agents/skills", ".claude", "tmp"] as const;
+const docFiles = new Set(["LICENSE"]);
+// SQLx checked query macros read the offline descriptions the quota harness compiles.
+const quotaSupportDirectories = ["scripts/verification/tui", ".sqlx"] as const;
+const tsOnlyDirectories = [
+  "review",
+  "scripts/verification",
+  "scripts/tests",
+  "verification",
+] as const;
+const workerToolingDirectories = [".sqlx"] as const;
+const workerToolingFiles = new Set([
+  "scripts/tooling/central-sql-limit-worker.mjs",
+  "scripts/tooling/measure-central-workerd-sql.mjs",
+  "scripts/tooling/run-central-workerd.mjs",
+]);
+const globalFullDirectories = [
+  ".github/actions/install-ci-tools",
+  ".cargo",
+  "providers/claude-acp",
+  "protocol-schemas",
+  "architecture",
+] as const;
+const globalFullFiles = new Set([
+  ".github/workflows/ci.yml",
+  ".config/nextest.toml",
+  "rust-toolchain",
+  "rust-toolchain.toml",
+  "rustfmt.toml",
+  "clippy.toml",
+  "deny.toml",
+  "verification/package.json",
+  "verification/pnpm-lock.yaml",
+  "verification/tsconfig.json",
+  "scripts/tooling/bootstrap-tools.sh",
+  "scripts/tooling/tool-versions.tsv",
+  "scripts/tooling/ci-rust-cache-command.sh",
+  // The CI planner and its modules select every other job.
+  "verification/tooling/ci-path-obligations.ts",
+  "verification/tooling/select-ci-plan.ts",
+  "verification/tooling/select-quota-stage.ts",
+  "verification/tooling/select-test-shards.ts",
+  "verification/tooling/verification-input-index.ts",
+  "verification/tooling/workspace-version-change.ts",
+]);
+const verificationFixtureDirectory = "verification/fixtures/";
+
+function underAnyDirectory(path: string, directories: readonly string[]): boolean {
+  return directories.some((directory) => path === directory || path.startsWith(`${directory}/`));
+}
+
+export function isPureDocPath(path: string): boolean {
+  return docFiles.has(path) || underAnyDirectory(path, docDirectories) || /^[^/]+\.md$/i.test(path);
+}
+
+export function isWorkerToolingPath(path: string): boolean {
+  return (
+    workerToolingFiles.has(path) ||
+    underAnyDirectory(path, workerToolingDirectories) ||
+    /^verification\/tooling\/.*central.*\.(?:ts|mts|mjs|json)$/.test(path) ||
+    /^verification\/tooling\/.*workerd.*\.(?:ts|mts|mjs|json)$/.test(path)
+  );
+}
+
+export function isQuotaSupportPath(path: string): boolean {
+  return isQuotaInputPath(path, { directories: quotaSupportDirectories, files: [] });
+}
+
+export function isGlobalFullPath(path: string): boolean {
+  return globalFullFiles.has(path) || underAnyDirectory(path, globalFullDirectories);
+}
+
+export function classifyChangedPath(
+  path: string,
+  index: VerificationInputIndex,
+): ChangedPathObligations {
+  if (isPureDocPath(path)) return { kind: "documentation" };
+  if (isGlobalFullPath(path)) return { kind: "full", reason: `global input ${path}` };
+  if (path === "Cargo.toml" || path === "Cargo.lock") return { kind: "workspace_manifest" };
+
+  let worker = isWorkerToolingPath(path) || index.isWorkerTargetInput(path);
+  let quota = isQuotaSupportPath(path);
+  const ciGuard = index.isCiGuardInput(path);
+  const rustPaths: string[] = [];
+
+  if (path.startsWith("verification/")) {
+    for (const consumer of index.consumersOf(path)) {
+      if (index.owningPackageDirectory(consumer) !== undefined) rustPaths.push(consumer);
+      if (isQuotaSupportPath(consumer)) quota = true;
+      if (isWorkerToolingPath(consumer)) worker = true;
+    }
+    const launchableFixture =
+      path.startsWith(verificationFixtureDirectory) && !path.endsWith(".test.ts");
+    if (launchableFixture && rustPaths.length === 0 && !quota && !worker) {
+      return { kind: "full", reason: `fixture ${path} has no attributable Rust consumer` };
+    }
+  } else if (index.owningPackageDirectory(path) !== undefined) {
+    rustPaths.push(path);
+  }
+
+  const hasObligation = rustPaths.length > 0 || worker || quota || ciGuard;
+  if (!hasObligation && !underAnyDirectory(path, tsOnlyDirectories)) {
+    return { kind: "full", reason: `unmapped path ${path}` };
+  }
+  return { kind: "obligations", rustPaths: rustPaths.sort(), worker, quota, ciGuard };
+}
+
+function isTsOnlyObligation(obligations: ChangedPathObligations): boolean {
+  return (
+    obligations.kind === "obligations" &&
+    obligations.rustPaths.length === 0 &&
+    !obligations.worker &&
+    !obligations.quota &&
+    !obligations.ciGuard
+  );
+}
+
+export function evaluatePrecheck(
+  eventName: string,
+  changedPaths: readonly string[],
+  index: VerificationInputIndex,
+): CiPrecheck {
+  if (eventName !== "pull_request" || changedPaths.length === 0) {
+    return { needsCargo: true, docsOnly: false, tsOnly: false };
+  }
+  const classified = changedPaths.map((path) => classifyChangedPath(path, index));
+  if (classified.every((entry) => entry.kind === "documentation")) {
+    return { needsCargo: false, docsOnly: true, tsOnly: false };
+  }
+  const tsOnly = classified.every(
+    (entry) => entry.kind === "documentation" || isTsOnlyObligation(entry),
+  );
+  return { needsCargo: !tsOnly, docsOnly: false, tsOnly };
+}
