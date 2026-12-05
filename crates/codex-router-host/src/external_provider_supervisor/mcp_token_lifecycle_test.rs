@@ -69,7 +69,7 @@ rl.on('line', (line) => {
           sessionId: `peer-session-${seq}`,
           modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan' }] },
         }
-      : behavior === 'fail-restore-activation'
+      : (behavior === 'fail-restore-activation' || behavior === 'partial-settings-then-crash')
         ? {
             sessionId: `peer-session-${seq}`,
             modes: {
@@ -83,7 +83,15 @@ rl.on('line', (line) => {
         : { sessionId: `peer-session-${seq}` };
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
   } else if (msg.method === 'session/set_mode') {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
+    if (behavior === 'partial-settings-then-crash') {
+      process.stdout.write(JSON.stringify({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32000, message: 'simulated mode apply failure' },
+      }) + '\n');
+    } else {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
+    }
   } else if (msg.method === 'session/load') {
     const mcpServers = msg.params.mcpServers ?? [];
     fs.appendFileSync(capturePath, JSON.stringify({
@@ -107,7 +115,7 @@ rl.on('line', (line) => {
       }) + '\n');
     }
   } else if (msg.method === 'session/prompt') {
-    if (behavior === 'crash-on-prompt') {
+    if (behavior === 'crash-on-prompt' || behavior === 'partial-settings-then-crash') {
       process.exit(1);
     }
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\n');
@@ -498,3 +506,6 @@ async fn stdio_mcp_sessions_receive_0600_token_file_and_unlink_on_shutdown() {
 
 #[path = "mcp_token_lifecycle_failure_test.rs"]
 mod failure_revocation_tests;
+
+#[path = "mcp_token_partial_settings_test.rs"]
+mod partial_settings_tests;
