@@ -685,7 +685,7 @@ jobs:
           cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$WORKSPACE_TEST_FILTER" --partition "count:${{ matrix.shard }}/${{ needs.plan.outputs.test_shard_count }}"
       - name: Test isolated default Router port cutover
         if: matrix.shard == 2 && needs.plan.outputs.needs_keychain_feature == 'true'
-        run: cargo nextest run --locked --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E 'package(=codex-router-cli) & binary(=e2e)' --run-ignored only --no-capture
+        run: cargo nextest run --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E 'package(=codex-router-cli) & binary(=e2e)' --run-ignored only --no-capture
 
   wasm-builder:
     name: Build Central Worker WASM bundles
@@ -873,7 +873,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo nextest run --locked --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "count:${{ matrix.partition }}/2" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
+          cargo nextest run --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "count:${{ matrix.partition }}/2" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
           if grep -Eq '^[[:space:]]*LEAK[[:space:]]' "$RUNNER_TEMP/central-worker-nextest.log"; then
             echo "Worker child lifecycle leak detected" >&2
             exit 1
