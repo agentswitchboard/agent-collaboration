@@ -143,7 +143,8 @@ expect_plan_failure "$fixture_root/rust-unknown-family.json" 'Unexpected rust-ca
 # Release workflow caches: several main keys, none saved by this run, are left alone.
 jq '. + [
   {id:400,key:"v0-rust-release-arm64-background-Darwin-arm64-aaaaaaaa-11111111",ref:"refs/heads/main",createdAt:"2026-10-20T01:00:00Z",sizeInBytes:10},
-  {id:401,key:"v0-rust-release-arm64-background-Darwin-arm64-aaaaaaaa-22222222",ref:"refs/heads/main",createdAt:"2026-10-27T01:00:01Z",sizeInBytes:20}
+  {id:401,key:"v0-rust-release-arm64-background-Darwin-arm64-aaaaaaaa-22222222",ref:"refs/heads/main",createdAt:"2026-10-27T01:00:01Z",sizeInBytes:20},
+  {id:402,key:"v1-rust-release-arm64-macos15-Darwin-arm64-bbbbbbbb-11111111",ref:"refs/heads/main",createdAt:"2026-10-27T01:00:01Z",sizeInBytes:30}
 ]' "$fixture_root/inventory.json" > "$fixture_root/with-release.json"
 if ! bash "$prune_script" --plan "$writers_started_at" < "$fixture_root/with-release.json" |
   jq -e '([.[].delete[].id] | sort) == [100,101,102,103,104,105,106] and all(.[]; .family | contains("rust-release-") | not)' > /dev/null; then
@@ -253,4 +254,16 @@ if GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=example/r
   exit 1
 fi
 [[ "$(wc -l < "$GH_CALLS" | tr -d ' ')" == 1 ]]
-printf 'Main cache pruning: 36 checks passed\n'
+: > "$GH_CALLS"
+printf '%s\n' '{"createdAt":"2026-10-26T01:00:00Z","jobs":[
+  {"name":"Prune superseded main caches","startedAt":"2026-10-27T02:00:00Z","conclusion":null},
+  {"name":"Checks, SQLx and E2E","startedAt":"2026-10-27T01:00:01Z","conclusion":"success"},
+  {"name":"Build workspace tests","startedAt":"2026-10-27T01:00:02Z","conclusion":"success"},
+  {"name":"Build Central Worker WASM bundles","startedAt":"2026-10-27T01:00:03Z","conclusion":"skipped"}
+]}' > "$fixture_root/consolidated-jobs.json"
+GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=example/repo \
+  GH_JOB_FIXTURE="$fixture_root/consolidated-jobs.json" bash "$prune_script" --apply > /dev/null
+awk '$1 == "cache" && $2 == "delete" {print $3}' "$GH_CALLS" | jq -s -e 'sort == [100,101,102,103,104,105,106]' > /dev/null
+[[ "$(wc -l < "$GH_CALLS" | tr -d ' ')" == 10 ]]
+
+printf 'Main cache pruning: 38 checks passed\n'

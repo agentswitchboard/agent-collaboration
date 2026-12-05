@@ -21,8 +21,10 @@ if [[ "$prune_mode" == --apply ]]; then
   cache_jobs="$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
     --attempt "$GITHUB_RUN_ATTEMPT" --json jobs)"
   writers_started_at="$(printf '%s\n' "$cache_jobs" | jq -er '
-    [.jobs[] | select(.name == "Static validation" or (.name | startswith("Test Rust workspace ("))
-      or .name == "Rust local end-to-end" or (.name | startswith("Central Worker build and local workerd conformance (")))
+    [.jobs[] | select(.name == "Checks, SQLx and E2E" or .name == "Build workspace tests"
+      or .name == "Build Central Worker WASM bundles" or .name == "Static validation"
+      or (.name | startswith("Test Rust workspace (")) or .name == "Rust local end-to-end"
+      or (.name | startswith("Central Worker build and local workerd conformance (")))
       | select(.conclusion != "skipped" and .startedAt != null and .startedAt != "0001-01-01T00:00:00Z")
       | .startedAt] | min // error("No cache writer start time")')"
   cache_inventory="$(gh cache list --repo "$GITHUB_REPOSITORY" \
@@ -49,7 +51,7 @@ cache_plan="$(printf '%s\n' "$cache_inventory" | jq -e --arg since "$writers_sta
     | .whole + "." + (((.fraction // "") + "000000000")[0:9]) + "Z";
   def family($key):
     if $key | test("^v[0-9]+-rust-") then
-      if $key | test("^v0-rust-release-arm64-background-Darwin-arm64-[0-9a-f]{8}-[0-9a-f]{8}$") then null
+      if $key | test("^v[01]-rust-release-[A-Za-z0-9-]+-Darwin-arm64-[0-9a-f]{8}-[0-9a-f]{8}$") then null
       else
         # Group by family to find replacements for retired v0 entries.
         ($key | capture("^v[01]-rust-(?<ci_family>(static|test|e2e|wasm)-Linux-x64)-[0-9a-f]{8}-[0-9a-f]{8}$")

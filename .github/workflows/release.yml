@@ -26,6 +26,9 @@ concurrency:
 env:
   RELEASE_DRY_RUN: ${{ inputs.dry_run }}
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RUST_TOOLCHAIN: 1.98.1
+  RELEASE_RUST_CACHE_PREFIX: v1-rust
+  RELEASE_RUST_CACHE_COMMAND: bash release-source/scripts/tooling/ci-rust-cache-command.sh {0}
   # Keychain approvals belong to a code identity; a fixed identifier and team keep
   # one identity across releases. Debug builds use "<identifier>.debug".
   DEVELOPER_ID_TEAM: 974QD84WVC
@@ -62,7 +65,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
         with:
-          toolchain: 1.98.1
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
 
       - name: Validate release metadata and architecture
         id: metadata
@@ -129,8 +132,10 @@ jobs:
       - name: Cache release dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          prefix-key: ${{ env.RELEASE_RUST_CACHE_PREFIX }}
+          cmd-format: ${{ env.RELEASE_RUST_CACHE_COMMAND }}
           workspaces: release-source -> target
-          shared-key: release-arm64-background
+          shared-key: release-arm64-macos15
           # Runs on main (real releases and dry runs) save it for the next
           # release; runs on other branches only restore.
           save-if: ${{ github.ref == 'refs/heads/main' }}

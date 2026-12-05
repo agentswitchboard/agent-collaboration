@@ -47,6 +47,14 @@ pub struct WorkspaceScan {
 }
 
 pub fn scan_workspace(root: &Path, jobs: NonZeroUsize) -> Result<WorkspaceScan, ArchitectureError> {
+    scan_workspace_for_packages(root, jobs, None)
+}
+
+pub fn scan_workspace_for_packages(
+    root: &Path,
+    jobs: NonZeroUsize,
+    selected_packages: Option<&BTreeSet<String>>,
+) -> Result<WorkspaceScan, ArchitectureError> {
     let start = Instant::now();
     let version = run_command(root, &["modules", "--version"])?;
     if version.trim() != "cargo-modules 0.28.0" {
@@ -58,7 +66,7 @@ pub fn scan_workspace(root: &Path, jobs: NonZeroUsize) -> Result<WorkspaceScan, 
             context: "decode cargo metadata",
             source,
         })?;
-    let targets = workspace_targets(metadata);
+    let targets = workspace_targets_for(metadata, selected_packages)?;
     let mut packages = PackageGraphs::new();
     // Scoped batches bound the number of cargo-modules children without shared
     // mutable queues. Every worker is joined, including when one scan fails.
@@ -96,10 +104,39 @@ pub fn scan_workspace(root: &Path, jobs: NonZeroUsize) -> Result<WorkspaceScan, 
     })
 }
 
+#[cfg(test)]
 fn workspace_targets(metadata: WorkspaceMetadata) -> Vec<PackageTarget> {
+    collect_targets(metadata, None).0
+}
+
+fn workspace_targets_for(
+    metadata: WorkspaceMetadata,
+    selected_packages: Option<&BTreeSet<String>>,
+) -> Result<Vec<PackageTarget>, ArchitectureError> {
+    let (targets, member_names) = collect_targets(metadata, selected_packages);
+    if let Some(selected) = selected_packages {
+        let missing: Vec<_> = selected.difference(&member_names).cloned().collect();
+        if !missing.is_empty() {
+            return Err(ArchitectureError::UnknownPackages(missing.join(", ")));
+        }
+    }
+    Ok(targets)
+}
+
+fn collect_targets(
+    metadata: WorkspaceMetadata,
+    selected_packages: Option<&BTreeSet<String>>,
+) -> (Vec<PackageTarget>, BTreeSet<String>) {
     let mut targets = Vec::new();
+    let mut member_names = BTreeSet::new();
     for package in metadata.packages {
         if !metadata.workspace_members.contains(&package.id) {
+            continue;
+        }
+        member_names.insert(package.name.clone());
+        if let Some(selected) = selected_packages
+            && !selected.contains(&package.name)
+        {
             continue;
         }
         let has_library = package.targets.iter().any(is_library);
@@ -121,7 +158,7 @@ fn workspace_targets(metadata: WorkspaceMetadata) -> Vec<PackageTarget> {
     targets.sort_by(|left, right| {
         (&left.package_name, &left.crate_name).cmp(&(&right.package_name, &right.crate_name))
     });
-    targets
+    (targets, member_names)
 }
 
 fn is_library(target: &MetadataTarget) -> bool {

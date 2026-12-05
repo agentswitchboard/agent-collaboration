@@ -19,32 +19,83 @@ env:
   # Keep the CI cache separate from keys fed by the runner's preinstalled Rust.
   CI_RUST_CACHE_PREFIX: v1-rust
   CI_RUST_CACHE_COMMAND: bash scripts/tooling/ci-rust-cache-command.sh {0}
+  RUST_TOOLCHAIN: 1.98.1
 
-# Static checks, Worker conformance, workspace tests and E2E each report
-# their result. Light static checks overlap serial Cargo work; feature-specific
-# E2E binaries keep their own runner instead of competing with workspace tests.
-#
-# Every job installs all rust-toolchain.toml components up front: otherwise
-# parallel background cargo steps race rustup's on-demand component download.
-#
-# rust-cache keys on the toolchain and Cargo.lock with prefix fallback, so a
-# workflow edit or a dependency bump reuses the previous build. The optimized
-# macOS idle-transport regression runs in the release workflow.
+# Wave-scheduled DAG capped at <= 6 concurrent runners per run:
+#   Phase 0: plan (path precheck + Cargo workspace graph closure on PRs)
+#   Wave 1: checks (TS, static Rust, SQLx, conditional E2E), variants-arch,
+#           test-builder (nextest archive only), wasm-builder (4 bundles + lints)
+#   Wave 2: test-shards (2 or 3 count partitions), worker-shards (2 partitions)
+#   Gate:   ci-gate (single required-check target for main ruleset)
+#   Prune:  prune-caches (main pushes only, after writers and gate finish)
 jobs:
-  static:
-    name: Static validation
+  plan:
+    name: Select CI plan
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      docs_only: ${{ steps.plan.outputs.docs_only }}
+      run_ts: ${{ steps.plan.outputs.run_ts }}
+      run_rust: ${{ steps.plan.outputs.run_rust }}
+      run_worker: ${{ steps.plan.outputs.run_worker }}
+      run_quota: ${{ steps.plan.outputs.run_quota }}
+      run_e2e: ${{ steps.plan.outputs.run_e2e }}
+      run_tests: ${{ steps.plan.outputs.run_tests }}
+      needs_keychain_feature: ${{ steps.plan.outputs.needs_keychain_feature }}
+      cycle_packages: ${{ steps.plan.outputs.cycle_packages }}
+      test_packages_args: ${{ steps.plan.outputs.test_packages_args }}
+      test_shards: ${{ steps.plan.outputs.test_shards }}
+      test_shard_count: ${{ steps.plan.outputs.test_shard_count }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Install CI planner dependencies
+        run: pnpm --dir verification install --frozen-lockfile
+      - name: Evaluate path precheck
+        id: precheck
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_HEAD: ${{ github.sha }}
+        run: node verification/tooling/select-ci-plan.ts --precheck
+      - name: Install minimal Rust toolchain for Cargo graph planning
+        if: steps.precheck.outputs.needs_cargo == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          profile: minimal
+      - name: Compute Cargo graph CI plan
+        id: plan
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_HEAD: ${{ github.sha }}
+        run: node verification/tooling/select-ci-plan.ts --plan
+
+  checks:
+    name: Checks, SQLx and E2E
+    needs: plan
+    if: needs.plan.outputs.run_ts == 'true' || needs.plan.outputs.run_rust == 'true' || needs.plan.outputs.run_e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
-      RUST_TOOLCHAIN: 1.98.1
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "4"
     steps:
       - uses: actions/checkout@v5
-      # Workspace Clippy and native/wasm builds share target/ and outgrow
-      # runner disk. Remove preinstalled SDKs unused here.
       - name: Free runner disk space
+        if: needs.plan.outputs.run_rust == 'true'
         background: true
         shell: bash
         run: |
@@ -52,12 +103,15 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
           sudo docker image prune --all --force > /dev/null
           df -h /
-      - uses: dtolnay/rust-toolchain@stable
+      - if: needs.plan.outputs.run_rust == 'true'
+        uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # This job owns writes to shared-key: static on main pushes.
+      - if: needs.plan.outputs.run_rust == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
           cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
@@ -65,6 +119,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore pinned Rust tools
         id: rust_tools
+        if: needs.plan.outputs.run_rust == 'true'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -73,9 +128,19 @@ jobs:
             tmp/rust-tools/bin/cargo-audit
           key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
       - name: Verify and install pinned Rust tools
+        if: needs.plan.outputs.run_rust == 'true'
         uses: ./.github/actions/install-ci-tools
         with:
           cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
+      - name: Restore pinned SQLx tool
+        id: sqlx_tools
+        if: needs.plan.outputs.run_rust == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/sqlx
+            tmp/rust-tools/bin/cargo-sqlx
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-sqlx-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', 'rust-toolchain.toml') }}
       - uses: actions/setup-node@v4
         with:
           node-version-file: verification/package.json
@@ -88,8 +153,8 @@ jobs:
           pnpm --dir verification run check
           pnpm --dir verification run lint
           pnpm --dir verification run format:check
-      # Finish both Node suites before Rust background work so TUI's process
-      # qualification can keep its existing 10 s test deadline.
+      # Finish Node suites before Rust background work so TUI's process
+      # qualification keeps its 10 s test deadline without CPU contention.
       - name: Test TypeScript tooling, fixtures and observations
         id: verification_tests
         run: |
@@ -98,6 +163,7 @@ jobs:
           sudo install -d -m 1777 /private/tmp
           pnpm --dir verification test
       - name: Check embedded Claude ACP metadata package
+        if: needs.plan.outputs.run_rust == 'true'
         run: |
           pnpm --dir providers/claude-acp install --frozen-lockfile
           pnpm --dir providers/claude-acp check
@@ -113,12 +179,14 @@ jobs:
           pnpm --dir review run format:check
           pnpm --dir review test
       # Complete verification on its declared Node before switching to TUI's.
-      - uses: actions/setup-node@v5
+      - if: needs.plan.outputs.run_rust == 'true'
+        uses: actions/setup-node@v5
         with:
           node-version: '26.13.0'
           package-manager-cache: false
       - name: Check Quota and Sessions verification TypeScript
         id: tui_verification
+        if: needs.plan.outputs.run_rust == 'true'
         run: |
           pnpm --dir scripts/verification/tui install --frozen-lockfile
           pnpm --dir scripts/verification/tui typecheck
@@ -130,13 +198,16 @@ jobs:
       - name: Test cargo debug signing runner
         run: bash scripts/tests/test_cargo_debug_signing_runner.sh
       - name: Wait for runner disk cleanup
+        if: needs.plan.outputs.run_rust == 'true'
         wait-all:
       - name: Check Rust formatting
         id: format
+        if: needs.plan.outputs.run_rust == 'true'
         background: true
         run: cargo fmt --all -- --check
       - name: Early warning for shipping test-support closure (Linux host, Apple Silicon target)
         id: shipping_support_early_warning
+        if: needs.plan.outputs.run_rust == 'true'
         background: true
         run: |
           set -euo pipefail
@@ -147,36 +218,92 @@ jobs:
           fi
       - name: Enforce dependency policy
         id: dependency_policy
+        if: needs.plan.outputs.run_rust == 'true'
         background: true
         run: cargo deny check
       - name: Audit dependency vulnerabilities
         id: dependency_audit
+        if: needs.plan.outputs.run_rust == 'true'
         background: true
         run: cargo audit
       - name: Enforce Rust file size limit
         id: rust_file_size
+        if: needs.plan.outputs.run_rust == 'true'
         background: true
         run: node verification/tooling/check-rust-file-size.ts
-      # Keep compiling checks serial within this runner. Metadata, module
-      # analysis and binary variants have separate runners below.
       - name: Lint Rust workspace
         id: rust_lint
+        if: needs.plan.outputs.run_rust == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Lint the non-default sign-in launcher
+        if: needs.plan.outputs.run_rust == 'true'
         run: cargo clippy --locked -p codex-router-debug-hosts --features signin-test-support --all-targets -- -D warnings
       - name: Challenge TUI terminal input ownership
+        if: needs.plan.outputs.run_rust == 'true'
         run: node verification/tooling/check-tui-input-ownership.ts
       - name: Check the shared asynchronous core on native and wasm
+        if: needs.plan.outputs.run_rust == 'true'
         run: |
           cargo check --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine
           cargo check --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown
           cargo clippy --locked -p collaboration-central-core -p fleet-runtime-ports -p fleet-contracts -p fleet-runtime -p fleet-storage-schema -p fleet-workspace-access -p fleet-engine --target wasm32-unknown-unknown --lib -- -D warnings
-      - name: Measure pinned tool cache footprint
-        run: du -sb tmp/rust-tools
-      - name: Wait for checks
+      - name: Check SQLx query metadata against native migrations
+        id: sqlite_metadata
+        if: needs.plan.outputs.run_rust == 'true'
+        run: |
+          scripts/tooling/bootstrap-tools.sh sqlx
+          node verification/tooling/prepare-sqlx.ts --check
+      - name: Save pinned SQLx tool
+        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlx_tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/sqlx
+            tmp/rust-tools/bin/cargo-sqlx
+          key: ${{ steps.sqlx_tools.outputs.cache-primary-key }}
+      - name: Wait for background static checks
+        if: needs.plan.outputs.run_rust == 'true'
         wait-all:
+      - name: Prepare E2E runtime roots and build local entry points
+        if: needs.plan.outputs.run_e2e == 'true'
+        env:
+          TMPDIR: /tmp
+          CODEX_ROUTER_E2E_HOST_BINARY: ${{ github.workspace }}/target/debug/board-debug-runtime
+          CODEX_ROUTER_E2E_PARENT: /tmp/router-board-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          mkdir -m 700 "$CODEX_ROUTER_E2E_PARENT"
+          cargo build --locked -p agent-collaboration --all-features --bins
+          cargo build --locked -p codex-router-debug-hosts --features runtime-test-support --bin board-debug-runtime
+          cargo build --locked -p codex-router-debug-hosts --features signin-test-support --bin central_sign_in_launcher
+          cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --color never --status-level all --final-status-level all --no-run
+      - name: Run deterministic local process journeys
+        if: needs.plan.outputs.run_e2e == 'true'
+        env:
+          TMPDIR: /tmp
+          CODEX_ROUTER_E2E_HOST_BINARY: ${{ github.workspace }}/target/debug/board-debug-runtime
+          CODEX_ROUTER_E2E_PARENT: /tmp/router-board-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -o pipefail
+          cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all 2>&1 | tee -a "$CODEX_ROUTER_E2E_PARENT/nextest.log"
+          # This integration target rebuilds sibling debug-host bins without runtime-test-support.
+          # Run it after all journeys that consume the prebuilt board-debug-runtime.
+          cargo nextest run --locked --profile ci -p codex-router-debug-hosts --features signin-test-support --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all 2>&1 | tee "$CODEX_ROUTER_E2E_PARENT/signin-launcher.log"
+          if grep -Eq '^[[:space:]]*LEAK[[:space:]]' "$CODEX_ROUTER_E2E_PARENT/nextest.log" "$CODEX_ROUTER_E2E_PARENT/signin-launcher.log"; then
+            echo "End-to-end child lifecycle leak detected" >&2
+            exit 1
+          fi
+      - name: Retain failed E2E process evidence
+        if: failure() && needs.plan.outputs.run_e2e == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-local-e2e-failures
+          path: /tmp/router-board-e2e-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: ignore
+      - name: Measure pinned tool cache footprint
+        if: needs.plan.outputs.run_rust == 'true'
+        run: du -sb tmp/rust-tools
       - name: Save pinned Rust tools
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_tools.outputs.cache-hit != 'true'
+        if: needs.plan.outputs.run_rust == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_tools.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -185,15 +312,14 @@ jobs:
             tmp/rust-tools/bin/cargo-audit
           key: ${{ steps.rust_tools.outputs.cache-primary-key }}
 
-  # Run 42796598374 spent 40m14s in static validation: SQLite/Turso
-  # metadata took 14m19s and binary variants another 13m43s in sequence.
-  # Separate runners preserve every command without Cargo lock/CPU contention.
-  architecture:
-    name: Workspace module cycles
+  variants-arch:
+    name: Variants, Native Guard and Cycles
+    needs: plan
+    if: needs.plan.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
-      RUST_TOOLCHAIN: 1.98.1
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
@@ -212,7 +338,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      # Static checks remain the only writer for this dependency cache.
+      # Checks job owns writes to shared-key: static.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
@@ -237,143 +363,88 @@ jobs:
         with:
           tool: cargo-modules@0.28.0
           fallback: cargo-binstall
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Install TypeScript guard dependencies
+        run: pnpm --dir verification install --frozen-lockfile
       - name: Wait for runner disk cleanup
         wait-all:
-      - name: Ratchet workspace module cycles
-        id: module_cycles
-        run: cargo nextest run -p workspace-architecture-check --run-ignored only
-
-  metadata:
-    name: SQLx metadata validation
-    runs-on: ubuntu-latest
-    env:
-      CARGO_TERM_COLOR: always
-      RUST_TOOLCHAIN: 1.98.1
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@v5
-      - name: Free runner disk space
-        background: true
+      - name: Fetch dependencies for all targets
+        run: cargo fetch --locked
+      - name: Keep Specta out of production dependency graphs
         shell: bash
         run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
-          sudo docker image prune --all --force > /dev/null
-          df -h /
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: clippy,rustfmt,rust-src
-          targets: wasm32-unknown-unknown
-      # Static checks remain the only writer for this dependency cache.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: static
-          save-if: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '26.13.0'
-          package-manager-cache: false
-      - name: Restore pinned SQLx tool
-        id: sqlx_tools
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/sqlx
-            tmp/rust-tools/bin/cargo-sqlx
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-sqlx-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', 'rust-toolchain.toml') }}
-      - name: Wait for runner disk cleanup
-        wait-all:
-      - name: Check SQLx query metadata against native migrations
-        id: sqlite_metadata
-        run: |
-          scripts/tooling/bootstrap-tools.sh sqlx
-          node verification/tooling/prepare-sqlx.ts --check
-      - name: Save pinned SQLx tool
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.sqlx_tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/sqlx
-            tmp/rust-tools/bin/cargo-sqlx
-          key: ${{ steps.sqlx_tools.outputs.cache-primary-key }}
-
-  variants:
-    name: Rust binary variants and install shape
-    runs-on: ubuntu-latest
-    env:
-      CARGO_TERM_COLOR: always
-      RUST_TOOLCHAIN: 1.98.1
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@v5
-      - name: Free runner disk space
-        background: true
-        shell: bash
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
-          sudo docker image prune --all --force > /dev/null
-          df -h /
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: clippy,rustfmt,rust-src
-          targets: wasm32-unknown-unknown
-      # Static checks remain the only writer for this dependency cache.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: static
-          save-if: false
-      - name: Wait for runner disk cleanup
-        wait-all:
-      - name: Build codex-router variants and quota-reset harness
+          set -eu
+          check_graph() {
+            graph=$(cargo tree --locked --offline --prefix none -e normal,build "$@")
+            if printf '%s\n' "$graph" | grep -E '^specta(-[^ ]+)? v'; then
+              echo "Specta is present in the production graph for $*" >&2
+              return 1
+            fi
+          }
+          check_graph --target aarch64-apple-darwin -p codex-router-cli -p agent-collaboration
+          check_graph -p collaboration-central-tokio --no-default-features
+          check_graph --target wasm32-unknown-unknown -p collaboration-central-cloudflare --no-default-features
+          check_graph --target wasm32-unknown-unknown -p collaboration-central-cloudflare --no-default-features --features link
+      - name: Check central engine native property-test dependency offline
+        run: cargo check --locked --offline -p central-engine-model --tests
+      - name: Verify workspace crate layer boundaries
+        run: cargo nextest run --locked --offline -p workspace-architecture-check
+      - name: Ratchet full workspace module cycles
+        if: needs.plan.outputs.mode == 'full'
+        run: cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
+      - name: Ratchet edited crate module cycles
+        if: needs.plan.outputs.mode == 'scoped' && needs.plan.outputs.cycle_packages != ''
+        env:
+          ARCHITECTURE_PACKAGES: ${{ needs.plan.outputs.cycle_packages }}
+        run: cargo nextest run --locked --offline -p workspace-architecture-check --run-ignored only
+      - name: Build codex-router variants and verify install shape
         run: |
           cargo build -p codex-router-cli --bin codex-router
           cargo build -p codex-router-cli --all-features --bin codex-router
           install_root="${RUNNER_TEMP}/codex-router-cli-all-features-install"
-          # Keep installation-shape assertions on the dev build. The release
-          # workflow owns optimized production builds, signing and packaging.
           cargo install --debug --target-dir target --path crates/codex-router-cli --all-features --root "${install_root}"
           test -x "${install_root}/bin/codex-router"
           test "$(find "${install_root}/bin" -maxdepth 1 -type f | wc -l | tr -d ' ')" = "1"
-          cargo build -p codex-router-quota-reset-test-harness --bin codex-router-quota-reset-test-harness
           df -h /
+      - name: Reject fixture SQL from the native Central production graph
+        run: node verification/tooling/check-central-native-artifacts.ts "$RUNNER_TEMP"
+      - if: needs.plan.outputs.run_quota == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: '26.13.0'
+          package-manager-cache: false
+      - name: Install native quota adapter test dependencies
+        if: needs.plan.outputs.run_quota == 'true'
+        run: |
+          pnpm --dir scripts/verification/tui install --frozen-lockfile
+          node -e 'const fs=require("node:fs");const crypto=require("node:crypto");const runtime=fs.realpathSync(process.execPath);fs.appendFileSync(process.env.GITHUB_ENV,"QUOTA_STORYBOARD_NODE="+runtime+"\nQUOTA_STORYBOARD_NODE_SHA256="+crypto.createHash("sha256").update(fs.readFileSync(runtime)).digest("hex")+"\n");'
+      - name: Build and test quota-reset terminal integration
+        if: needs.plan.outputs.run_quota == 'true'
+        run: |
+          cargo build -p codex-router-quota-reset-test-harness --bin codex-router-quota-reset-test-harness
+          cargo nextest run --profile ci --status-level all --final-status-level all -p codex-router-quota-reset-test-harness
 
-  # The workspace tests are CPU-bound on one 4-vCPU runner. Four count
-  # partitions reduce the measured 16m build plus 20m first-half critical path.
-  # Shard 1 builds every test binary once, uploads a nextest archive, then runs
-  # its partition. Other shards set up in parallel and reuse that archive.
-  test:
-    name: Test Rust workspace (${{ matrix.shard }}/4)
+  test-builder:
+    name: Build workspace tests
+    needs: plan
+    if: needs.plan.outputs.run_tests == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 360
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
+    timeout-minutes: 120
+    outputs:
+      archive_name: ${{ steps.archive.outputs.archive_name }}
+      archive_sha256: ${{ steps.archive.outputs.archive_sha256 }}
     env:
       CARGO_TERM_COLOR: always
-      RUST_TOOLCHAIN: 1.98.1
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      # Re-run attempts upload their own archive instead of reusing a stale one.
       TEST_ARCHIVE_NAME: workspace-test-archive-${{ github.run_attempt }}
-      # Tests whose real Host and importer roots run in e2e.
-      WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e))'
     steps:
-      # The steps below build the workspace under several package selections and
-      # feature sets, which together outgrow the runner's free disk. Remove
-      # preinstalled SDKs this job never uses.
       - name: Free runner disk space
         background: true
         shell: bash
@@ -384,7 +455,154 @@ jobs:
           df -h /
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Install TypeScript fixture dependencies
+        run: |
+          pnpm --dir verification install --frozen-lockfile
+          pnpm --dir providers/claude-acp install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy,rustfmt,rust-src
+      # Pure producer owns writes to shared-key: test on main pushes and exits once archive uploads.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
+          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
+          shared-key: test
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Fetch dependencies for offline workspace checks
+        run: cargo fetch --locked
+      - name: Restore pinned Rust tools
+        id: rust_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
+      - name: Verify and install pinned Rust tools
+        uses: ./.github/actions/install-ci-tools
+        with:
+          cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
+      - name: Wait for runner disk cleanup
+        wait-all:
+      - name: Check affected TypeScript wire contracts and command authority doctests
+        env:
+          CI_MODE: ${{ needs.plan.outputs.mode }}
+          TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          has_package() {
+            [[ "$CI_MODE" == "full" ]] || [[ " $TEST_PACKAGES_ARGS " == *" -p $1 "* ]]
+          }
+          if has_package "fleet-contracts"; then
+            cargo check --locked --offline -p fleet-contracts --features wire-export
+          fi
+          if has_package "collaboration-central-core"; then
+            for wire_test in \
+              signin_wire_export_test::central_signin_types_match_generated_serde_wire \
+              signin_wire_export_test::canonical_signin_fixtures_typecheck_in_typescript \
+              signin_wire_export_test::invalid_signin_fixtures_fail_at_marked_specimens \
+              signin_wire_export_test::signin_wire_numbers_accept_only_safe_integers \
+              signin_wire_export_test::signin_schema_parity_test::provisioning_wire_contracts \
+              person_request::signed_claims::tests::signed_claims_decode_only_exact_nonnegative_timestamps_and_positive_revisions; do
+              cargo nextest run --locked --offline -p collaboration-central-core --features wire-export \
+                --lib --no-tests fail -E "test(=$wire_test)"
+            done
+          fi
+          if has_package "approval-request-protocol"; then
+            cargo nextest run --locked --offline -p approval-request-protocol --features wire-export --test integration --no-tests fail -E "test(=typescript_export::approval_typescript_contains_expected_roots_and_matches_generation)"
+          fi
+          if has_package "central-link-protocol"; then
+            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire)"
+            cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire)"
+          fi
+          if has_package "fleet-actor-identity"; then
+            cargo test --locked -p fleet-actor-identity --doc
+          fi
+          if has_package "fleet-mail"; then
+            cargo test --locked -p fleet-mail --doc AdmittedReceipt
+          fi
+          if has_package "fleet-signin"; then
+            cargo test --locked -p fleet-signin --doc
+          fi
+      - name: Build and archive workspace test binaries
+        id: archive
+        env:
+          TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
+          NEEDS_KEYCHAIN_FEATURE: ${{ needs.plan.outputs.needs_keychain_feature }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r -a package_args <<< "$TEST_PACKAGES_ARGS"
+          extra_features=()
+          if [[ "$NEEDS_KEYCHAIN_FEATURE" == "true" ]]; then
+            extra_features=(--features codex-router-cli/keychain-test-support)
+          fi
+          cargo nextest archive --locked "${package_args[@]}" "${extra_features[@]}" --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
+          ls -lh "$RUNNER_TEMP/workspace-tests.tar.zst"
+          archive_sha256="$(sha256sum "$RUNNER_TEMP/workspace-tests.tar.zst" | awk '{print $1}')"
+          {
+            echo "archive_name=$TEST_ARCHIVE_NAME"
+            echo "archive_sha256=$archive_sha256"
+          } >> "$GITHUB_OUTPUT"
+          df -h /
+      - name: Upload workspace test archive for Wave 2 shards
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.TEST_ARCHIVE_NAME }}
+          path: ${{ runner.temp }}/workspace-tests.tar.zst
+          retention-days: 1
+          # The archive is already zstd-compressed.
+          compression-level: 0
+      - name: Save pinned Rust tools
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ steps.rust_tools.outputs.cache-primary-key }}
+
+  test-shards:
+    name: Test Rust workspace (${{ matrix.shard }}/${{ needs.plan.outputs.test_shard_count }})
+    needs: [plan, test-builder]
+    if: always() && needs.plan.result == 'success' && needs.test-builder.result == 'success' && needs.plan.outputs.run_tests == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.test_shards) }}
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      # Tests whose real Host and importer roots run in checks E2E.
+      WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e))'
+    steps:
+      - name: Free runner disk space
+        background: true
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/powershell /usr/local/share/chromium /opt/microsoft /opt/google
+          sudo docker image prune --all --force > /dev/null
+          df -h /
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
       - uses: actions/setup-node@v4
         with:
           node-version-file: verification/package.json
@@ -422,49 +640,15 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
-      # Shard 1 builds the workspace tests and shard 2 the quota-reset harness;
-      # only shard 1 saves the shared dependency cache.
+      # Restore Cargo registry/target helpers cleanly; test-builder owns saves.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
           cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
           shared-key: test
-          save-if: ${{ matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      # The dependency-structure tests use offline Cargo metadata for all
-      # targets, so fetch target-specific packages even on this Linux runner.
-      - name: Fetch dependencies for all targets
-        run: cargo fetch --locked
-      - name: Keep Specta out of production dependency graphs
-        if: matrix.shard == 1
-        shell: bash
-        run: |
-          set -eu
-          check_graph() {
-            graph=$(cargo tree --locked --offline --prefix none -e normal,build "$@")
-            if printf '%s\n' "$graph" | grep -E '^specta(-[^ ]+)? v'; then
-              echo "Specta is present in the production graph for $*" >&2
-              return 1
-            fi
-          }
-          check_graph --target aarch64-apple-darwin -p codex-router-cli -p agent-collaboration
-          check_graph -p collaboration-central-tokio --no-default-features
-          check_graph --target wasm32-unknown-unknown -p collaboration-central-cloudflare --no-default-features
-          check_graph --target wasm32-unknown-unknown -p collaboration-central-cloudflare --no-default-features --features link
-      - name: Check the central engine native property-test dependency offline
-        if: matrix.shard == 1
-        run: cargo check --locked --offline -p central-engine-model --tests
-      - name: Select quota-reset stage
-        id: quota_scope
-        if: matrix.shard == 2 && github.event_name == 'pull_request'
-        env:
-          QUOTA_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
-          # Use the tested merge tree so paths match metadata after base-branch moves.
-          QUOTA_DIFF_HEAD: ${{ github.sha }}
-        run: node verification/tooling/select-quota-stage.ts
-      - name: Report skipped quota-reset stage
-        if: matrix.shard == 2 && github.event_name == 'pull_request' && steps.quota_scope.outputs.changed == 'false'
-        run: |
-          printf 'quota-reset stage skipped: no quota changes\n' | tee -a "$GITHUB_STEP_SUMMARY"
+          save-if: false
+      - name: Ensure Cargo dependencies are cached locally
+        run: cargo fetch --locked --offline || cargo fetch --locked
       - name: Restore pinned Rust tools
         id: rust_tools
         uses: actions/cache/restore@v4
@@ -478,236 +662,46 @@ jobs:
         uses: ./.github/actions/install-ci-tools
         with:
           cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
+      - name: Download workspace test archive
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.test-builder.outputs.archive_name }}
+          path: ${{ runner.temp }}
       - name: Wait for runner disk cleanup
         wait-all:
-      - name: Check Central Sign-in TypeScript wire contracts
-        if: matrix.shard == 1
-        shell: bash
+      - name: Verify and unpack workspace test archive
+        env:
+          ARCHIVE_SHA256: ${{ needs.test-builder.outputs.archive_sha256 }}
         run: |
-          set -eu
-          cargo check --locked --offline -p fleet-contracts --features wire-export
-          for wire_test in \
-            signin_wire_export_test::central_signin_types_match_generated_serde_wire \
-            signin_wire_export_test::canonical_signin_fixtures_typecheck_in_typescript \
-            signin_wire_export_test::invalid_signin_fixtures_fail_at_marked_specimens \
-            signin_wire_export_test::signin_wire_numbers_accept_only_safe_integers \
-            signin_wire_export_test::signin_schema_parity_test::provisioning_wire_contracts \
-            person_request::signed_claims::tests::signed_claims_decode_only_exact_nonnegative_timestamps_and_positive_revisions; do
-            cargo nextest run --locked --offline -p collaboration-central-core --features wire-export \
-              --lib --no-tests fail -E "test(=$wire_test)"
-          done
-      - name: Check approval request TypeScript wire contracts
-        if: matrix.shard == 1
-        run: cargo nextest run --locked --offline -p approval-request-protocol --features wire-export --test integration --no-tests fail -E "test(=typescript_export::approval_typescript_contains_expected_roots_and_matches_generation)"
-      - name: Check Mac call capabilities TypeScript wire contract
-        if: matrix.shard == 1
-        run: cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=mac_call_capabilities::typescript_tests::mac_capabilities_typescript_matches_the_serde_wire)"
-      - name: Check Direct Message TypeScript wire contracts
-        if: matrix.shard == 1
-        run: cargo nextest run --locked --offline -p central-link-protocol --features wire-export --lib --no-tests fail -E "test(=link_delivery::message_settlement_typescript_test::message_settlement_typescript_matches_the_serde_wire)"
-      - name: Check session, receipt and approval command authority types
-        if: matrix.shard == 1
-        run: |
-          cargo test --locked -p fleet-actor-identity --doc
-          cargo test --locked -p fleet-mail --doc AdmittedReceipt
-          cargo test --locked -p fleet-signin --doc
-      # Compile every test binary once and pack it as a nextest archive, so both
-      # shards run the same binaries without contending for Cargo's build lock.
-      # Keep each build selection and feature set identical to its run.
-      - name: Build test binaries
-        if: matrix.shard == 1
-        run: |
-          cargo nextest archive --locked --workspace --features codex-router-cli/keychain-test-support --exclude codex-router-quota-reset-test-harness --archive-file "$RUNNER_TEMP/workspace-tests.tar.zst"
-          ls -l "$RUNNER_TEMP/workspace-tests.tar.zst"
-          df -h /
-      - name: Share test binaries with other shards
-        if: matrix.shard == 1
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.TEST_ARCHIVE_NAME }}
-          path: ${{ runner.temp }}/workspace-tests.tar.zst
-          retention-days: 1
-          # The archive is already zstd-compressed.
-          compression-level: 0
-      - name: Test Rust workspace, first partition
-        id: workspace_tests
-        if: matrix.shard == 1
+          set -euo pipefail
+          echo "$ARCHIVE_SHA256  $RUNNER_TEMP/workspace-tests.tar.zst" | sha256sum --check
+          tar --zstd -xf "$RUNNER_TEMP/workspace-tests.tar.zst" -C "$GITHUB_WORKSPACE"
+          rm -f "$RUNNER_TEMP/workspace-tests.tar.zst"
+      - name: Run workspace test partition
         run: |
           # Exercise private fixture setup under the ordinary Unix mask.
           umask 022
-          cargo nextest run --profile ci --status-level all --final-status-level all --workspace --features codex-router-cli/keychain-test-support --exclude codex-router-quota-reset-test-harness -E "$WORKSPACE_TEST_FILTER" --partition count:1/4
-      # Only shard 2 builds and runs the quota-reset harness and the default-port
-      # cutover while shard 1 is still building. Each keeps its own package and
-      # feature selection, and both finish before the archive lands in target/.
-      - name: Build quota-reset test binaries
-        if: matrix.shard == 2 && (github.event_name != 'pull_request' || steps.quota_scope.outputs.changed == 'true')
-        run: cargo nextest run --profile ci --status-level all --final-status-level all -p codex-router-quota-reset-test-harness --no-run
-      - name: Test quota-reset terminal integration
-        id: quota_reset_terminal_integration
-        if: matrix.shard == 2 && (github.event_name != 'pull_request' || steps.quota_scope.outputs.changed == 'true')
-        run: cargo nextest run --profile ci --status-level all --final-status-level all -p codex-router-quota-reset-test-harness
+          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$WORKSPACE_TEST_FILTER" --partition "count:${{ matrix.shard }}/${{ needs.plan.outputs.test_shard_count }}"
       - name: Test isolated default Router port cutover
-        if: matrix.shard == 2
-        # Keep the same opt-in case, with a per-test elapsed status as well as
-        # its uncaptured CLI proof. The default profile adds no CI deadline.
-        run: cargo nextest run --locked --profile default --status-level all --final-status-level all -p codex-router-cli --features keychain-test-support --test e2e --run-ignored only --no-capture
-      # Other shards wait for an archive in this run, or shard 1 no longer
-      # building one in this attempt. Any attempt's archive was built from
-      # this run's commit, so a rerun of any shard alone reuses the newest one.
-      # The sleep only spaces the API polls.
-      - name: Wait for shard 1's test binaries
-        id: test_archive
-        if: matrix.shard != 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          while :; do
-            archive="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '[.artifacts[] | select((.name | startswith("workspace-test-archive-")) and (.expired | not))] | max_by(.name | ltrimstr("workspace-test-archive-") | tonumber) | .name // empty')"
-            if [ -n "$archive" ]; then
-              echo "name=$archive" >> "$GITHUB_OUTPUT"
-              break
-            fi
-            builder_status="$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --attempt "$GITHUB_RUN_ATTEMPT" --json jobs --jq '.jobs[] | select(.name == "Test Rust workspace (1/4)") | .status')"
-            if [ "$builder_status" != queued ] && [ "$builder_status" != in_progress ] && [ "$builder_status" != waiting ] && [ "$builder_status" != pending ] && [ "$builder_status" != requested ]; then
-              echo "No test archive in this run, and shard 1 is not building one in this attempt (status: ${builder_status:-not part of this attempt}). Re-run all jobs." >&2
-              exit 1
-            fi
-            sleep 20
-          done
-      - name: Download shard 1's test binaries
-        if: matrix.shard != 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARCHIVE_NAME: ${{ steps.test_archive.outputs.name }}
-        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARCHIVE_NAME" --dir "$RUNNER_TEMP"
-      # Tests start compiled binaries through compile-time CARGO_BIN_EXE paths
-      # under target/. The checkout path is the same on both runners, so unpack
-      # the archive (whose entries start with target/) in place and run from its
-      # metadata instead of letting nextest relocate it to a temporary folder.
-      - name: Unpack shard 1's test binaries into target/
-        if: matrix.shard != 1
-        run: tar --zstd -xf "$RUNNER_TEMP/workspace-tests.tar.zst" -C "$GITHUB_WORKSPACE"
-      - name: Test Rust workspace, remaining partitions
-        if: matrix.shard != 1
-        run: |
-          # Exercise private fixture setup under the ordinary Unix mask.
-          umask 022
-          cargo nextest run --profile ci --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E "$WORKSPACE_TEST_FILTER" --partition count:${{ matrix.shard }}/4
-      - name: Save pinned Rust tools
-        if: matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/cargo-nextest
-            tmp/rust-tools/bin/cargo-deny
-            tmp/rust-tools/bin/cargo-audit
-          key: ${{ steps.rust_tools.outputs.cache-primary-key }}
+        if: matrix.shard == 2 && needs.plan.outputs.needs_keychain_feature == 'true'
+        run: cargo nextest run --locked --profile default --status-level all --final-status-level all --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json -E 'package(=codex-router-cli) & binary(=e2e)' --run-ignored only --no-capture
 
-  e2e:
-    name: Rust local end-to-end
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      CARGO_TERM_COLOR: always
-      RUST_TOOLCHAIN: 1.98.1
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
-      CARGO_BUILD_JOBS: "4"
-      TMPDIR: /tmp
-      CODEX_ROUTER_E2E_HOST_BINARY: ${{ github.workspace }}/target/debug/board-debug-runtime
-      CODEX_ROUTER_E2E_PARENT: /tmp/router-board-e2e-${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: verification/package.json
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: verification/package.json
-      - name: Install TypeScript fixture dependencies
-        run: pnpm --dir verification install --frozen-lockfile
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: clippy,rustfmt,rust-src
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
-          cmd-format: ${{ env.CI_RUST_CACHE_COMMAND }}
-          shared-key: e2e
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      # The baseline spent over nine minutes rebuilding these pinned tools.
-      # Reuse the same verified cache as static/test before bootstrapping.
-      - name: Restore pinned Rust tools
-        id: rust_tools
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/cargo-nextest
-            tmp/rust-tools/bin/cargo-deny
-            tmp/rust-tools/bin/cargo-audit
-          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
-      - name: Verify and install pinned Rust tools
-        uses: ./.github/actions/install-ci-tools
-        with:
-          cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
-      - name: Prepare owned runtime roots
-        run: mkdir -m 700 "$CODEX_ROUTER_E2E_PARENT"
-      - name: Build the real local entry points
-        run: |
-          cargo build --locked -p agent-collaboration --all-features --bins
-          cargo build --locked -p codex-router-debug-hosts --features runtime-test-support --bin board-debug-runtime
-          cargo build --locked -p codex-router-debug-hosts --features signin-test-support --bin central_sign_in_launcher
-      - name: Build E2E test binaries
-        run: |
-          cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --color never --status-level all --final-status-level all --no-run
-      - name: Run the deterministic local process journeys
-        run: |
-          set -o pipefail
-          cargo nextest run --locked --profile ci --success-output final -p agent-collaboration --all-features --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all 2>&1 | tee -a "$CODEX_ROUTER_E2E_PARENT/nextest.log"
-          # This integration target rebuilds sibling debug-host bins without runtime-test-support.
-          # Run it after all journeys that consume the prebuilt board-debug-runtime.
-          cargo nextest run --locked --profile ci -p codex-router-debug-hosts --features signin-test-support --test e2e --test-threads 1 --no-fail-fast --color never --status-level all --final-status-level all 2>&1 | tee "$CODEX_ROUTER_E2E_PARENT/signin-launcher.log"
-          if grep -Eq '^[[:space:]]*LEAK[[:space:]]' "$CODEX_ROUTER_E2E_PARENT/nextest.log" "$CODEX_ROUTER_E2E_PARENT/signin-launcher.log"; then
-            echo "End-to-end child lifecycle leak detected" >&2
-            exit 1
-          fi
-      - name: Save pinned Rust tools
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            tmp/rust-tools/bin/cargo-nextest
-            tmp/rust-tools/bin/cargo-deny
-            tmp/rust-tools/bin/cargo-audit
-          key: ${{ steps.rust_tools.outputs.cache-primary-key }}
-      - name: Retain failed process evidence
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: rust-local-e2e-failures
-          path: ${{ env.CODEX_ROUTER_E2E_PARENT }}
-          if-no-files-found: ignore
-
-  wasm:
-    name: Central Worker build and local workerd conformance (${{ matrix.partition }}/2)
+  wasm-builder:
+    name: Build Central Worker WASM bundles
+    needs: plan
+    if: needs.plan.outputs.run_worker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # The storage boundary cases split across two runners by nextest partition.
-    # Both build the deployment candidate (a storage case boots its build/
-    # bundle) and the same test-support bundles, and run the same leak checks.
-    # Every other check runs once, in partition 1.
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [1, 2]
+    outputs:
+      artifact_name: ${{ steps.archive.outputs.artifact_name }}
+      tests_sha256: ${{ steps.archive.outputs.tests_sha256 }}
+      bundles_sha256: ${{ steps.archive.outputs.bundles_sha256 }}
     env:
       CARGO_TERM_COLOR: always
-      RUST_TOOLCHAIN: 1.98.1
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
+      WORKER_ARTIFACT_NAME: worker-test-archive-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -715,6 +709,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
+      # Single producer owns shared-key: wasm writes on main pushes.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: ${{ env.CI_RUST_CACHE_PREFIX }}
@@ -722,8 +717,7 @@ jobs:
           shared-key: wasm
           workspaces: |
             . -> target
-          # Both partitions restore the same key. Partition 1 owns the save.
-          save-if: ${{ matrix.partition == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v4
         with:
           node-version-file: verification/package.json
@@ -749,57 +743,140 @@ jobs:
           mkdir -p "$RUNNER_TEMP/central-node-tools"
           pnpm --dir "$RUNNER_TEMP/central-node-tools" add --save-exact --allow-build workerd miniflare@5.20261012.0-beta
           echo "$RUNNER_TEMP/central-worker-tools/bin" >> "$GITHUB_PATH"
-      - name: Check the workspace wasm shell and portable test contract
-        if: matrix.partition == 1
+      - name: Check workspace wasm shell, portable conformance, and workerd bridge
         run: |
           cargo fmt --manifest-path crates/collaboration-central-cloudflare/Cargo.toml -- --check
           cargo clippy --locked --manifest-path crates/collaboration-central-cloudflare/Cargo.toml --target wasm32-unknown-unknown --all-features -- -D warnings
           cargo check --locked -p collaboration-central-conformance --no-default-features --target wasm32-unknown-unknown
-      - name: Build the production profile and reject test controls
-        if: matrix.partition == 1
-        run: |
-          worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
-          node verification/tooling/check-central-worker-bundle.ts production
-      - name: Build the deployment candidate without test features
+          pnpm --dir verification exec oxlint --deny-warnings "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
+          pnpm --dir verification exec oxfmt --check "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
+          pnpm --dir verification exec tsc --ignoreConfig --noEmit --strict --target esnext --module nodenext --allowImportingTsExtensions --skipLibCheck --typeRoots node_modules/@types "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
+      - name: Build deployment WASM bundles once without test features
         run: |
           worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt -- --locked --no-default-features
           node verification/tooling/check-central-worker-bundle.ts production
           worker-build crates/collaboration-central-cloudflare --profile worker-release --no-opt --out-dir build-link -- --locked --no-default-features --features link
           node verification/tooling/check-central-worker-bundle.ts production --bundle-directory crates/collaboration-central-cloudflare/build-link
-      - name: Reject fixture SQL from the native Central production graph
-        if: matrix.partition == 1
-        run: |
-          node verification/tooling/check-central-native-artifacts.ts "$RUNNER_TEMP"
-      # Verification O1 on the Cloudflare host: the storage cases run inside real
-      # SQLite-backed Durable Objects under the pinned Miniflare and workerd.
+      - name: Restore pinned Rust tools
+        id: rust_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
       - name: Install pinned native integration runner
         uses: ./.github/actions/install-ci-tools
-      - name: Build the storage boundary test bundles
+        with:
+          cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
+      - name: Build the storage boundary test bundles once
         shell: bash
         run: |
-          # Every workerd test boots its own process and compiles the test wasm;
-          # at opt-level 0 that compile is most of each test's time. Only these
-          # two test-support bundles build at opt-level 1; the rest of the dev
-          # profile (debug assertions, overflow checks, line tables) is unchanged.
           CARGO_PROFILE_DEV_OPT_LEVEL=1 worker-build crates/collaboration-central-cloudflare --dev --no-opt --out-dir build-test-support -- --locked --features test-support
           CARGO_PROFILE_DEV_OPT_LEVEL=1 worker-build crates/collaboration-central-cloudflare --dev --no-opt --out-dir build-link-test-support -- --locked --no-default-features --features link,test-support
-      - name: Run the TypeScript workerd targets
-        if: matrix.partition == 1
+      - name: Run TypeScript workerd targets
         run: pnpm --dir verification run test:workerd
-      - name: Run the storage boundary cases in workerd
+      - name: Archive Worker integration tests and WASM bundles
+        id: archive
         shell: bash
         run: |
-          cargo nextest run --locked --profile worker-ci -p collaboration-central-cloudflare --features test-support --test integration --partition "count:${{ matrix.partition }}/2" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/worker-artifacts"
+          cargo nextest archive --locked -p collaboration-central-cloudflare --features test-support --test integration --archive-file "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst"
+          tar --zstd -cf "$RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" -C "$GITHUB_WORKSPACE" \
+            crates/collaboration-central-cloudflare/build \
+            crates/collaboration-central-cloudflare/build-link \
+            crates/collaboration-central-cloudflare/build-test-support \
+            crates/collaboration-central-cloudflare/build-link-test-support
+          tests_sha256="$(sha256sum "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst" | awk '{print $1}')"
+          bundles_sha256="$(sha256sum "$RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" | awk '{print $1}')"
+          {
+            echo "artifact_name=$WORKER_ARTIFACT_NAME"
+            echo "tests_sha256=$tests_sha256"
+            echo "bundles_sha256=$bundles_sha256"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload Worker bundles and test archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.WORKER_ARTIFACT_NAME }}
+          path: ${{ runner.temp }}/worker-artifacts
+          retention-days: 1
+          compression-level: 0
+      - name: Save pinned Worker build tool
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.worker_tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/central-worker-tools
+          key: ${{ steps.worker_tools.outputs.cache-primary-key }}
+
+  worker-shards:
+    name: Central Worker workerd (${{ matrix.partition }}/2)
+    needs: [plan, wasm-builder]
+    if: always() && needs.plan.result == 'success' && needs.wasm-builder.result == 'success' && needs.plan.outputs.run_worker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2]
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: verification/package.json
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: verification/package.json
+      - name: Install verification and local workerd dependencies
+        run: |
+          pnpm --dir verification install --frozen-lockfile
+          mkdir -p "$RUNNER_TEMP/central-node-tools"
+          pnpm --dir "$RUNNER_TEMP/central-node-tools" add --save-exact --allow-build workerd miniflare@5.20261012.0-beta
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          profile: minimal
+      - name: Restore pinned Rust tools
+        id: rust_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
+      - name: Install pinned native integration runner
+        uses: ./.github/actions/install-ci-tools
+        with:
+          cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
+      - name: Download prebuilt Worker tests and WASM bundles
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.wasm-builder.outputs.artifact_name }}
+          path: ${{ runner.temp }}/worker-artifacts
+      - name: Verify and unpack Worker bundles and test binaries
+        env:
+          TESTS_SHA256: ${{ needs.wasm-builder.outputs.tests_sha256 }}
+          BUNDLES_SHA256: ${{ needs.wasm-builder.outputs.bundles_sha256 }}
+        run: |
+          set -euo pipefail
+          echo "$TESTS_SHA256  $RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst" | sha256sum --check
+          echo "$BUNDLES_SHA256  $RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" | sha256sum --check
+          tar --zstd -xf "$RUNNER_TEMP/worker-artifacts/worker-tests.tar.zst" -C "$GITHUB_WORKSPACE"
+          tar --zstd -xf "$RUNNER_TEMP/worker-artifacts/worker-bundles.tar.zst" -C "$GITHUB_WORKSPACE"
+          rm -rf "$RUNNER_TEMP/worker-artifacts"
+      - name: Run storage boundary cases in workerd
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo nextest run --locked --profile worker-ci --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --partition "count:${{ matrix.partition }}/2" --color never 2>&1 | tee "$RUNNER_TEMP/central-worker-nextest.log"
           if grep -Eq '^[[:space:]]*LEAK[[:space:]]' "$RUNNER_TEMP/central-worker-nextest.log"; then
             echo "Worker child lifecycle leak detected" >&2
             exit 1
           fi
-      - name: Check the workerd bridge
-        if: matrix.partition == 1
-        run: |
-          pnpm --dir verification exec oxlint --deny-warnings "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
-          pnpm --dir verification exec oxfmt --check "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
-          pnpm --dir verification exec tsc --ignoreConfig --noEmit --strict --target esnext --module nodenext --allowImportingTsExtensions --skipLibCheck --typeRoots node_modules/@types "$GITHUB_WORKSPACE/crates/collaboration-central-cloudflare/tests/support/workerd-bridge.mts"
       - name: Reject surviving workerd processes
         if: always()
         run: |
@@ -807,19 +884,66 @@ jobs:
             echo "Worker process survived its owning test" >&2
             exit 1
           fi
-      - name: Save pinned Worker build tool
-        if: matrix.partition == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.worker_tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/central-worker-tools
-          key: ${{ steps.worker_tools.outputs.cache-primary-key }}
+
+  ci-gate:
+    name: CI Gate
+    needs: [plan, checks, variants-arch, test-builder, test-shards, wasm-builder, worker-shards]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required CI jobs for selected plan
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          RUN_TS: ${{ needs.plan.outputs.run_ts }}
+          RUN_RUST: ${{ needs.plan.outputs.run_rust }}
+          RUN_TESTS: ${{ needs.plan.outputs.run_tests }}
+          RUN_WORKER: ${{ needs.plan.outputs.run_worker }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          VARIANTS_ARCH_RESULT: ${{ needs.variants-arch.result }}
+          TEST_BUILDER_RESULT: ${{ needs.test-builder.result }}
+          TEST_SHARDS_RESULT: ${{ needs.test-shards.result }}
+          WASM_BUILDER_RESULT: ${{ needs.wasm-builder.result }}
+          WORKER_SHARDS_RESULT: ${{ needs.worker-shards.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$PLAN_RESULT" != "success" ]]; then
+            echo "Select CI plan did not succeed: $PLAN_RESULT" >&2
+            exit 1
+          fi
+          check_job() {
+            local name="$1"
+            local required="$2"
+            local result="$3"
+            if [[ "$required" == "true" ]]; then
+              if [[ "$result" != "success" ]]; then
+                echo "Required job $name ended with '$result' (expected 'success')" >&2
+                exit 1
+              fi
+            elif [[ "$result" != "skipped" && "$result" != "success" ]]; then
+              echo "Skipped job $name ended with '$result'" >&2
+              exit 1
+            fi
+          }
+          require_checks=false
+          if [[ "$RUN_TS" == "true" || "$RUN_RUST" == "true" ]]; then
+            require_checks=true
+          fi
+          check_job "checks" "$require_checks" "$CHECKS_RESULT"
+          check_job "variants-arch" "$RUN_RUST" "$VARIANTS_ARCH_RESULT"
+          check_job "test-builder" "$RUN_TESTS" "$TEST_BUILDER_RESULT"
+          check_job "test-shards" "$RUN_TESTS" "$TEST_SHARDS_RESULT"
+          check_job "wasm-builder" "$RUN_WORKER" "$WASM_BUILDER_RESULT"
+          check_job "worker-shards" "$RUN_WORKER" "$WORKER_SHARDS_RESULT"
+          printf 'CI Gate passed (mode=%s, run_ts=%s, run_rust=%s, run_tests=%s, run_worker=%s)\n' \
+            "$MODE" "$RUN_TS" "$RUN_RUST" "$RUN_TESTS" "$RUN_WORKER"
 
   prune-caches:
     name: Prune superseded main caches
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # needs waits for rust-cache post saves, including successful jobs when
-    # another validation job failed. The workflow serializes main producers.
-    needs: [static, architecture, metadata, variants, wasm, test, e2e]
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.run_rust == 'true'
+    # Waits for all main rust-cache producers and gate before pruning.
+    needs: [plan, checks, test-builder, wasm-builder, ci-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
