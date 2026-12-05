@@ -45,17 +45,19 @@ impl LiveOfferOutcome {
 }
 
 impl SocketDirectMailOffers {
-    /// Past-cutoff claims are candidates for a durable retirement check. A
-    /// wall-clock sample alone cannot prove that an offer stayed ineligible.
+    /// Past-cutoff claims (or all live claims when a durable retirement hint
+    /// has arrived) are candidates for a durable retirement check. Each
+    /// candidate carries its claimed attachment generation so an old hint can
+    /// only release a claim that is durably absent or at a stale generation.
     pub fn retirement_candidates(
         &self,
         now: Timestamp,
         retirement_observed: bool,
-    ) -> impl Iterator<Item = (&MessageId, Timestamp)> {
+    ) -> impl Iterator<Item = (&MessageId, Timestamp, Option<AttachmentGeneration>)> {
         self.claimed
             .iter()
-            .filter_map(move |(message, &(cutoff, _))| {
-                (retirement_observed || cutoff <= now).then_some((message, cutoff))
+            .filter_map(move |(message, &(cutoff, generation))| {
+                (retirement_observed || cutoff <= now).then_some((message, cutoff, generation))
             })
     }
 

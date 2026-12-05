@@ -250,7 +250,7 @@ impl CentralObject {
             let Some(mut attachment) = SocketAttachment::read(socket)? else {
                 return self.close_machine_link(socket, 1008, Some("connection identity missing"));
             };
-            if !attachment.mail_offers.has_deferred() {
+            if !retirement_observed && !attachment.mail_offers.has_deferred() {
                 return Ok(());
             }
             let checked = runtime
@@ -260,14 +260,14 @@ impl CentralObject {
                     retirement_observed,
                 )
                 .await;
-            let needs_scan = match checked {
-                Ok(needs_scan) => needs_scan,
+            let outcome = match checked {
+                Ok(outcome) => outcome,
                 Err(failure) => {
                     worker::console_warn!("central could not inspect deferred mail: {failure}");
                     return self.close_machine_link(socket, 1011, Some("central unavailable"));
                 }
             };
-            if needs_scan {
+            if outcome.released_any || outcome.scan_deferred {
                 let Some(mut current) = SocketAttachment::read(socket)? else {
                     return self.close_machine_link(
                         socket,
@@ -278,7 +278,7 @@ impl CentralObject {
                 current.mail_offers = attachment.mail_offers;
                 current.save(socket)?;
             }
-            needs_scan
+            outcome.scan_deferred
         };
         if needs_scan {
             self.send_welcome_mail(runtime, socket, true, None).await?;

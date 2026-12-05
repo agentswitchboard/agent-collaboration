@@ -84,7 +84,7 @@ mod central_timer_plans;
 mod central_timers;
 mod direct_send_requests;
 mod mail_delivery_authority;
-pub use mail_delivery_authority::PreparedMailOffer;
+pub use mail_delivery_authority::{MailRefillOutcome, PreparedMailOffer};
 mod notice_mailbox;
 mod s4a_wake_composition;
 #[cfg(feature = "test-support")]

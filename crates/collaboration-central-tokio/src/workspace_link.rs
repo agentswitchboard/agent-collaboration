@@ -263,7 +263,7 @@ async fn serve_link(
     }
     let mut retirement_observed = false;
     loop {
-        if offers.has_deferred()
+        if (offers.has_deferred() || retirement_observed)
             && !link_io::resume_deferred_mail(
                 &mut socket,
                 &writes,

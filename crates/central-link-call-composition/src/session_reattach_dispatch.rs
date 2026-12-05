@@ -292,6 +292,7 @@ where
             } => Some(MovedSessionBacklog {
                 machine_id: machine.machine_id().clone(),
                 central_session_id: central_session_id.clone(),
+                previous_machine_id: applied.previous_machine_id,
             }),
             ReattachSessionReply::Refused { .. } => None,
         };

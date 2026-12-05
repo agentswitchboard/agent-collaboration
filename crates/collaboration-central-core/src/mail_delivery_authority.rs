@@ -25,6 +25,15 @@ pub enum PreparedMailOffer {
     AuthorityLapsed(MachineLinkCloseCode),
 }
 
+/// Result of rechecking socket direct-mail claims inside the held Central turn.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MailRefillOutcome {
+    /// True when at least one obsolete or durably retired claim was released.
+    pub released_any: bool,
+    /// True when deferred direct mail should now be scanned for this socket.
+    pub scan_deferred: bool,
+}
+
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub async fn apply_delivery_receipt(
         &self,
@@ -250,22 +259,28 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
 
     /// A passed wall-clock cutoff can move back into the future. Recheck a
     /// claim at a timestamp inside its original window, so only durable
-    /// settlement or removal can make the offer lookup absent.
+    /// settlement, removal, or route/generation departure can make the claim
+    /// obsolete. An old hint cannot release a newly claimed current generation
+    /// of the same message ID.
     pub async fn refill_deferred_mail_in_held_turn(
         &self,
         attachment: &MachineConnectionAttachment,
         offers: &mut SocketDirectMailOffers,
         retirement_observed: bool,
-    ) -> Result<bool, StoreFailure> {
-        if offers.take_deferred() {
-            return Ok(true);
+    ) -> Result<MailRefillOutcome, StoreFailure> {
+        if !retirement_observed && offers.take_deferred() {
+            return Ok(MailRefillOutcome {
+                released_any: false,
+                scan_deferred: true,
+            });
         }
         let now = self.execution.now()?;
-        let elapsed = offers
+        let candidates = offers
             .retirement_candidates(now, retirement_observed)
-            .map(|(message, cutoff)| (message.clone(), cutoff))
+            .map(|(message, cutoff, generation)| (message.clone(), cutoff, generation))
             .collect::<Vec<_>>();
-        for (message, cutoff) in elapsed {
+        let mut released_any = false;
+        for (message, cutoff, claimed_generation) in candidates {
             let Some(inside_window) = cutoff.checked_sub_signed(chrono::TimeDelta::milliseconds(1))
             else {
                 continue;
@@ -279,11 +294,17 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 })
                 .await
                 .map_err(StoreFailure::from)?;
-            if queued.is_none() {
-                offers.release(&message);
+            let still_current = queued
+                .as_ref()
+                .is_some_and(|offer| offer.target_generation == claimed_generation);
+            if !still_current && offers.release_for_generation(&message, claimed_generation) {
+                released_any = true;
             }
         }
-        Ok(offers.take_deferred())
+        Ok(MailRefillOutcome {
+            released_any,
+            scan_deferred: offers.take_deferred(),
+        })
     }
 
     /// Re-observe the durable row, including after a page was listed.

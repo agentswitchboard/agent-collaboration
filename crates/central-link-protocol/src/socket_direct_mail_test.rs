@@ -134,3 +134,52 @@ fn release_for_generation_keeps_newer_claim_and_handles_legacy_none() {
     assert!(!offers.release_for_generation(&legacy_id, gen1));
     assert!(offers.release_for_generation(&legacy_id, None));
 }
+
+#[test]
+fn retirement_candidates_carry_claimed_generation_and_respect_cutoff_or_hint() {
+    let mut offers = SocketDirectMailOffers::default();
+    let before_cutoff: Timestamp = "2026-11-23T22:00:00Z".parse().unwrap();
+    let cutoff: Timestamp = "2026-11-23T22:15:00Z".parse().unwrap();
+    let gen1 = Some(AttachmentGeneration::INITIAL);
+    let gen3 = Some(AttachmentGeneration::try_from(3_u64).unwrap());
+    let moved_id = message(10);
+    let aba_id = message(11);
+    let legacy_id = message(12);
+
+    assert_eq!(offers.claim(&moved_id, cutoff, gen1), Ok(()));
+    assert_eq!(offers.claim(&aba_id, cutoff, gen1), Ok(()));
+    assert_eq!(offers.claim(&aba_id, cutoff, gen3), Ok(()));
+    assert_eq!(offers.claim(&legacy_id, cutoff, None), Ok(()));
+
+    // Without a retirement hint before cutoff, no claims are inspected.
+    assert_eq!(
+        offers.retirement_candidates(before_cutoff, false).count(),
+        0
+    );
+    assert!(!offers.has_deferred());
+
+    // With a retirement hint before cutoff (even with deferred == false),
+    // every claim is yielded with its exact claimed generation.
+    let candidates: Vec<_> = offers
+        .retirement_candidates(before_cutoff, true)
+        .map(|(id, c, g)| (id.clone(), c, g))
+        .collect();
+    assert_eq!(
+        candidates,
+        vec![
+            (moved_id.clone(), cutoff, gen1),
+            (aba_id.clone(), cutoff, gen3),
+            (legacy_id.clone(), cutoff, None),
+        ]
+    );
+
+    // Releasing only the moved g1 claim keeps the upgraded g3 and legacy None claims intact,
+    // and an old g1 retirement attempt cannot release the g3 claim for aba_id.
+    assert!(offers.release_for_generation(&moved_id, gen1));
+    assert!(!offers.release_for_generation(&aba_id, gen1));
+    let remaining: Vec<_> = offers
+        .retirement_candidates(before_cutoff, true)
+        .map(|(id, _, g)| (id.clone(), g))
+        .collect();
+    assert_eq!(remaining, vec![(aba_id, gen3), (legacy_id, None)]);
+}

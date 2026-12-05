@@ -471,5 +471,244 @@ pub async fn run_fencing_and_aba_races(fixture: &mut impl PortableSessionFixture
         .await?,
         EndFleetSessionReply::Settled { .. }
     ));
+    drop(sock_a);
+    drop(sock_b);
+    verify_moved_away_full_window_retirement(fixture, &org, &ws, &machine_a, &machine_b).await
+}
+
+/// Proves that moving a session off an open socket whose 64-slot direct-mail
+/// window is completely full retires ONLY the moved-away claims before any
+/// cutoff, receipt, or reconnect:
+/// - Keep both A and B open without receipts on A or time advance.
+/// - Fill A's 64 slots with 1 unchanged session claim + 63 departing session claims.
+/// - Move departing session S from A -> B, then move arriving session T (with a
+///   queued original DM) from B -> A.
+/// - Assert T's original queued DM delivers on A at g2 before any cutoff/reconnect.
+/// - Assert stale g1 receipt for T's DM does NOT clear T's g2 claim AND the
+///   unchanged session's valid g1 claim remains protected (proven by exact 64-slot
+///   capacity overflow + settling unchanged claim to release the 65th offer).
+async fn verify_moved_away_full_window_retirement(
+    fixture: &impl PortableSessionFixture,
+    org: &fleet_identity_protocol::OrganizationId,
+    ws: &workspace_ids::WorkspaceId,
+    machine_a: &super::MachineHandle,
+    machine_b: &super::MachineHandle,
+) -> Result<()> {
+    let mut sock_a = fixture.connect_machine(&machine_a.bearer, &[]).await?;
+    let mut sock_b = fixture.connect_machine(&machine_b.bearer, &[]).await?;
+    assert_no_pending_frames(&mut sock_a).await?;
+    assert_no_pending_frames(&mut sock_b).await?;
+
+    let u_unchanged =
+        register_ordinary(&mut sock_a, org, ws, machine_a, "retire-unchanged", 0xde00).await?;
+    let s_departing =
+        register_ordinary(&mut sock_a, org, ws, machine_a, "retire-departing", 0xde02).await?;
+    let t_arriving =
+        register_ordinary(&mut sock_b, org, ws, machine_b, "retire-arriving", 0xde04).await?;
+    let sender =
+        register_ordinary(&mut sock_b, org, ws, machine_b, "retire-sender", 0xde06).await?;
+
+    let now = utc(fixture.now_seconds())?;
+    // Slot 1/64 on A: unchanged valid claim (withheld receipt).
+    let u_dm_id = queue_direct_mail_id(
+        &mut sock_b,
+        &sender,
+        &u_unchanged.address,
+        "unchanged session valid claim on A",
+        now,
+        0xde10,
+    )
+    .await?;
+    let (u_offer, u_gen) = receive_delivery(&mut sock_a).await?;
+    assert_eq!(u_offer.message_id(), &u_dm_id);
+    assert_eq!(u_offer.target(), &u_unchanged.address);
+    assert_eq!(u_gen, Some(AttachmentGeneration::INITIAL));
+
+    // Slots 2..64/64 on A: 63 departing session claims (all receipts withheld, no deferred yet).
+    let departing_count = SOCKET_DIRECT_MAIL_LIMIT - 1;
+    let mut s_dm_ids = Vec::with_capacity(departing_count);
+    for idx in 0..departing_count {
+        let key = 0xde20 + u32::try_from(idx * 2)?;
+        let dm_id = queue_direct_mail_id(
+            &mut sock_b,
+            &sender,
+            &s_departing.address,
+            &format!("departing session claim #{idx}"),
+            now,
+            key,
+        )
+        .await?;
+        let (offer, offer_gen) = receive_delivery(&mut sock_a).await?;
+        assert_eq!(offer.message_id(), &dm_id);
+        assert_eq!(offer.target(), &s_departing.address);
+        assert_eq!(offer_gen, Some(AttachmentGeneration::INITIAL));
+        s_dm_ids.push(dm_id);
+    }
+
+    // Queue T's original DM while T is on B and withhold B's receipt so it stays queued.
+    let t_dm_id = queue_direct_mail_id(
+        &mut sock_b,
+        &sender,
+        &t_arriving.address,
+        "arriving session original queued DM",
+        now,
+        0xdf00,
+    )
+    .await?;
+    let (t_offer_b, t_gen_b) = receive_delivery(&mut sock_b).await?;
+    assert_eq!(t_offer_b.message_id(), &t_dm_id);
+    assert_eq!(t_offer_b.target(), &t_arriving.address);
+    assert_eq!(t_gen_b, Some(AttachmentGeneration::INITIAL));
+
+    // Move departing session S: A(g1) -> B(g2). Keep BOTH sockets open, zero receipts, zero clock advance!
+    let mut owner_sock = fixture
+        .connect_person(&owner_with_fresh_2fa(org, fixture.now_seconds())?, 300, 600)
+        .await?;
+    let (s_g2, _captured_b) = reattach_and_bind_capturing(
+        fixture,
+        &mut owner_sock,
+        &mut sock_b,
+        &s_departing,
+        machine_b,
+        "retire-departed-on-b",
+        0xdf10,
+    )
+    .await?;
+    assert_eq!(s_g2.generation, AttachmentGeneration::try_from(2_u64)?);
+
+    // Move arriving session T: B(g1) -> A(g2) on the ALREADY-OPEN sock_a!
+    // T's original queued DM MUST arrive immediately on sock_a before any cutoff or reconnect!
+    let mut owner_sock = fixture
+        .connect_person(&owner_with_fresh_2fa(org, fixture.now_seconds())?, 300, 600)
+        .await?;
+    let (t_g2, captured_a) = reattach_and_bind_capturing(
+        fixture,
+        &mut owner_sock,
+        &mut sock_a,
+        &t_arriving,
+        machine_a,
+        "retire-arrived-on-a",
+        0xdf20,
+    )
+    .await?;
+    let gen_g2 = AttachmentGeneration::try_from(2_u64)?;
+    assert_eq!(t_g2.generation, gen_g2);
+
+    let (t_offer_a, t_gen_a) = next_delivery_frame(captured_a, &mut sock_a)
+        .await
+        .map_err(|e| format!("arriving T original DM on sock_a after S retired: {e}"))?;
+    assert_eq!(t_offer_a.message_id(), &t_dm_id);
+    assert_eq!(t_offer_a.target(), &t_g2.address);
+    assert_eq!(t_gen_a, Some(gen_g2));
+    assert_no_pending_frames(&mut sock_a).await?;
+
+    // Stale g1 receipt for T's DM and stale g1 receipt for departed S's DM MUST be refused
+    // and MUST NOT clear T's g2 claim (or U's unchanged g1 claim).
+    assert_eq!(
+        send_receipt(
+            &mut sock_a,
+            &t_dm_id,
+            ReceiptKind::Delivered { arrived_at: now },
+            Some(AttachmentGeneration::INITIAL),
+            0xdf30,
+        )
+        .await?,
+        ReceiptResult::NoSuchMessage
+    );
+    let first_departed = s_dm_ids
+        .first()
+        .ok_or("expected at least one departed DM")?;
+    assert_eq!(
+        send_receipt(
+            &mut sock_a,
+            first_departed,
+            ReceiptKind::Delivered { arrived_at: now },
+            Some(AttachmentGeneration::INITIAL),
+            0xdf32,
+        )
+        .await?,
+        ReceiptResult::NoSuchMessage
+    );
+
+    // Fill the remaining 62 slots on A (1 unchanged u_dm_id + 1 t_dm_id(g2) + 62 = 64).
+    // If either u_dm_id or t_dm_id had been wrongly cleared, the 63rd overflow DM below
+    // would be delivered immediately instead of deferred!
+    let filler_count = SOCKET_DIRECT_MAIL_LIMIT - 2;
+    for idx in 0..filler_count {
+        let key = 0xdf40 + u32::try_from(idx * 2)?;
+        let dm_id = queue_direct_mail_id(
+            &mut sock_b,
+            &sender,
+            &t_g2.address,
+            &format!("post-retire capacity filler #{idx}"),
+            now,
+            key,
+        )
+        .await?;
+        let (offer, offer_gen) = receive_delivery(&mut sock_a).await?;
+        assert_eq!(offer.message_id(), &dm_id);
+        assert_eq!(offer.target(), &t_g2.address);
+        assert_eq!(offer_gen, Some(gen_g2));
+    }
+    let overflow_dm_id = queue_direct_mail_id(
+        &mut sock_b,
+        &sender,
+        &t_g2.address,
+        "overflow DM proving unchanged and g2 claims remain",
+        now,
+        0xdfe0,
+    )
+    .await?;
+    assert_no_pending_frames(&mut sock_a).await?;
+
+    // Settling the unchanged valid claim u_dm_id (g1) frees slot 1 and immediately delivers overflow_dm_id!
+    let (u_delivered, captured_after_u_del) = send_receipt_capturing(
+        &mut sock_a,
+        &u_dm_id,
+        ReceiptKind::Delivered { arrived_at: now },
+        Some(AttachmentGeneration::INITIAL),
+        0xdfe4,
+    )
+    .await?;
+    assert_eq!(u_delivered, ReceiptResult::Recorded);
+    let (overflow_offer, overflow_gen) =
+        next_delivery_frame(captured_after_u_del, &mut sock_a).await?;
+    assert_eq!(overflow_offer.message_id(), &overflow_dm_id);
+    assert_eq!(overflow_offer.target(), &t_g2.address);
+    assert_eq!(overflow_gen, Some(gen_g2));
+    assert_eq!(
+        send_receipt(
+            &mut sock_a,
+            &u_dm_id,
+            ReceiptKind::Seen { completed_at: now },
+            Some(AttachmentGeneration::INITIAL),
+            0xdfe6,
+        )
+        .await?,
+        ReceiptResult::Recorded
+    );
+    assert_eq!(
+        send_receipt(
+            &mut sock_a,
+            &t_dm_id,
+            ReceiptKind::Delivered { arrived_at: now },
+            Some(gen_g2),
+            0xdfe8,
+        )
+        .await?,
+        ReceiptResult::Recorded
+    );
+    assert_eq!(
+        send_receipt(
+            &mut sock_a,
+            &t_dm_id,
+            ReceiptKind::Seen { completed_at: now },
+            Some(gen_g2),
+            0xdfea,
+        )
+        .await?,
+        ReceiptResult::Recorded
+    );
+    assert_no_pending_frames(&mut sock_a).await?;
     Ok(())
 }

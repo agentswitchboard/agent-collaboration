@@ -14,11 +14,13 @@ pub type LinkCallCompletion = Pin<Box<dyn Future<Output = ()> + Send + 'static>>
 
 /// Post-commit signal identifying a moved Central session whose queued backlog
 /// should be paged onto `machine_id`'s already-connected socket without
-/// re-offering unrelated sessions on that machine.
+/// re-offering unrelated sessions on that machine, along with its prior
+/// attachment machine whose open socket must retire moved-away mail claims.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct MovedSessionBacklog {
     pub machine_id: workspace_ids::MachineId,
     pub central_session_id: workspace_ids::CentralSessionId,
+    pub previous_machine_id: Option<workspace_ids::MachineId>,
 }
 
 /// Shortcut to the post-commit carrier work and the separate run-registration continuation.

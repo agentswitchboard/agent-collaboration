@@ -189,10 +189,10 @@ pub(super) async fn resume_deferred_mail(
         })
         .await;
     match ready {
-        Some(Ok(true)) => {
+        Some(Ok(outcome)) if outcome.scan_deferred => {
             send_welcome_backlog(socket, writes, runtime, connection, offers, true, None).await
         }
-        Some(Ok(false)) => true,
+        Some(Ok(_)) => true,
         Some(Err(error)) => {
             tracing::warn!(?error, "central could not inspect deferred mail");
             writes

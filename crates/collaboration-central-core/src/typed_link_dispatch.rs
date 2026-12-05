@@ -400,8 +400,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             mail_backlog_ready,
         } = dispatcher.dispatch(&machine, request, carrier).await?;
         drop(apply_turn);
-        if let Some(machine_id) = mail_backlog_ready {
-            (self.mail_backlog_ready)(machine_id);
+        if let Some(backlog) = mail_backlog_ready {
+            if let Some(previous_machine_id) = backlog.previous_machine_id.clone() {
+                (self.mail_claim_retired)(fleet_contracts::MailClaimRetired {
+                    machine_id: previous_machine_id,
+                });
+            }
+            (self.mail_backlog_ready)(backlog);
         }
         if let Some(delivery) = committed_delivery
             && let Some(schedule) = &self.approval_delivery_completion

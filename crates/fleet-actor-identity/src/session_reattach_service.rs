@@ -32,7 +32,7 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
-use workspace_ids::{CentralSessionId, PersonId};
+use workspace_ids::{CentralSessionId, MachineId, PersonId};
 
 /// Verified inputs supplied by the signed person-link admission boundary.
 #[derive(Clone, Debug)]
@@ -44,11 +44,13 @@ pub struct OwnerReattachAuthority {
     pub valid_until_ms: UnixMillis,
 }
 
-/// The machine-link reply plus the reattached Central session ID on commit,
-/// enabling post-commit live push publication to the target machine.
+/// The machine-link reply plus the reattached Central session ID and its
+/// prior attachment machine on commit, enabling post-commit destination push
+/// publication and source-socket mail claim retirement.
 pub struct AppliedSessionReattach {
     pub reply: ReattachSessionReply,
     pub reattached_session: Option<CentralSessionId>,
+    pub previous_machine_id: Option<MachineId>,
 }
 
 impl<Transaction: OrganizationTransaction> SessionService<'_, Transaction>
@@ -219,6 +221,7 @@ where
             Ok(SessionCallOutcome::Answered(AppliedSessionReattach {
                 reply: Reply::Refused { reason },
                 reattached_session: None,
+                previous_machine_id: None,
             }))
         };
 
@@ -268,6 +271,7 @@ where
             SessionState::Ended { .. } => return refuse(Refusal::SessionEnded {}),
             SessionState::Active(session) | SessionState::Detached { session, .. } => session,
         };
+        let previous_machine_id = session.attachment.machine_id.clone();
         if session.attachment.generation != auth.expected_attachment_generation {
             return refuse(Refusal::StaleAttachmentGeneration {});
         }
@@ -314,6 +318,7 @@ where
             return Ok(SessionCallOutcome::Answered(AppliedSessionReattach {
                 reply,
                 reattached_session: None,
+                previous_machine_id: None,
             }));
         }
 
@@ -335,6 +340,7 @@ where
         Ok(SessionCallOutcome::Answered(AppliedSessionReattach {
             reply,
             reattached_session: Some(auth.central_session_id),
+            previous_machine_id: Some(previous_machine_id),
         }))
     }
 }
