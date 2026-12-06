@@ -8,7 +8,7 @@
 
 #[path = "peer.rs"]
 mod peer;
-pub(super) use peer::{captured_token_for, post_mcp_http};
+pub(super) use peer::{captured_token_for, captured_tokens_for, post_mcp_http};
 #[path = "fixture_approvals.rs"]
 mod approvals;
 #[path = "fixture_controls.rs"]

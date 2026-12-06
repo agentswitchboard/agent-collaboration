@@ -18,12 +18,12 @@ use collaboration_protocol::{
     ConversationCloseRequest, ConversationOperationWaitRequest, OperationId, PositiveSeconds,
     ProviderIdentity, SessionId, SessionRef,
 };
-use router_clock::RuntimeClock as _;
 use serde_json::{Value, json};
 use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery;
 use workspace_ids::ApprovalRequestId;
 
 use super::fixture::TwoMacRemoteCreateStack;
+use super::parent_approval_probes::redial_mac_a;
 use super::parent_approval_support::{
     ChildHolder, central_rows, coordination, notices_answered, parent_proof, text,
 };
@@ -34,8 +34,6 @@ const UNKNOWN_PARENT: &str = "019a0000-0000-7000-8000-00000000d163";
 const NOTICED_REQUEST: &str = "019a0000-0000-7000-8000-00000000d164";
 const MORE_ARRIVED: &str = "More arrived than are listed here.";
 const PAGE_HINT: &str = "following Page.next until it is null";
-/// Runtime turns given to pending I/O before the reconnect drive moves time.
-const IDLE_TURNS_BEFORE_TIME_MOVES: u32 = 256;
 
 /// Every request the parent can page through, following `next` until it is null.
 async fn list_all(stack: &TwoMacRemoteCreateStack, bearer: &str) -> Vec<String> {
@@ -251,44 +249,7 @@ async fn after_the_link_reconnects_central_offers_again_only_what_the_parent_has
     );
 
     // Act: Mac A's physical link is retired and dials again, as after a network loss.
-    let calls = stack.mac_a.mac.system.central_calls();
-    let previous = calls.registered_link().unwrap();
-    let checkpoint = stack.clock.wait_checkpoint();
-    calls.request_retirement(&previous);
-    let next_link = calls.next_registered_link(Some(&previous));
-    tokio::pin!(next_link);
-    let mut idle_turns = 0_u32;
-    let reconnected = loop {
-        tokio::select! {
-            biased;
-            resolved = &mut next_link => break resolved,
-            () = tokio::task::yield_now() => {
-                // Once the runtime has had turns to finish pending I/O, time moves to the
-                // earliest wait still outstanding since the retirement (a redial backoff of
-                // any length), never past it.
-                idle_turns += 1;
-                if idle_turns < IDLE_TURNS_BEFORE_TIME_MOVES {
-                    continue;
-                }
-                idle_turns = 0;
-                let now = stack.clock.monotonic_now();
-                if let Some(earliest) = stack
-                    .clock
-                    .wait_registrations_since(checkpoint)
-                    .into_iter()
-                    .filter(|wait| !wait.dropped && wait.deadline > now)
-                    .map(|wait| wait.deadline)
-                    .min()
-                {
-                    stack
-                        .clock
-                        .advance(earliest.saturating_duration_since(now))
-                        .unwrap();
-                }
-            }
-        }
-    };
-    assert!(matches!(reconnected, Some(Ok(ref link)) if link != &previous));
+    redial_mac_a(&stack).await;
     // Central's recovery on the new connection offered the parent's unread notice, and the
     // Mac answered it.
     notices_answered(&stack, 3).await;

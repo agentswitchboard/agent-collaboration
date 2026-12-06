@@ -20,6 +20,8 @@ mod parent_approval_cli_case;
 mod parent_approval_matrix_cases;
 #[path = "joined_remote_create_stack/parent_approval_probes.rs"]
 mod parent_approval_probes;
+#[path = "joined_remote_create_stack/parent_approval_restore_cases.rs"]
+mod parent_approval_restore_cases;
 #[path = "joined_remote_create_stack/parent_approval_support.rs"]
 mod parent_approval_support;
 #[path = "joined_remote_create_stack/parent_notice_cases.rs"]

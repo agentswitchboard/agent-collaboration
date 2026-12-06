@@ -17,6 +17,7 @@ use std::{
 use central_storage::SqlValue;
 use fleet_runtime::{HeldPause, PausePoint};
 use futures_util::FutureExt as _;
+use router_clock::RuntimeClock as _;
 use workspace_ids::ApprovalRequestId;
 
 use super::fixture::TwoMacRemoteCreateStack;
@@ -57,6 +58,51 @@ pub(super) async fn ended_at(
         panic!("ended_at is text: {row:?}");
     };
     chrono::DateTime::parse_from_rfc3339(ended).unwrap()
+}
+
+/// Runtime turns given to pending I/O before the redial drive moves time.
+const IDLE_TURNS_BEFORE_TIME_MOVES: u32 = 256;
+
+/// Retires Mac A's physical link, as after a network loss, and drives the one clock until it
+/// has dialed and registered again: once the runtime has had turns to finish pending I/O,
+/// time moves to the earliest wait still outstanding since the retirement (a redial backoff
+/// of any length), never past it.
+pub(super) async fn redial_mac_a(stack: &TwoMacRemoteCreateStack) {
+    let calls = stack.mac_a.mac.system.central_calls();
+    let previous = calls.registered_link().unwrap();
+    let checkpoint = stack.clock.wait_checkpoint();
+    calls.request_retirement(&previous);
+    let next_link = calls.next_registered_link(Some(&previous));
+    tokio::pin!(next_link);
+    let mut idle_turns = 0_u32;
+    let reconnected = loop {
+        tokio::select! {
+            biased;
+            resolved = &mut next_link => break resolved,
+            () = tokio::task::yield_now() => {
+                idle_turns += 1;
+                if idle_turns < IDLE_TURNS_BEFORE_TIME_MOVES {
+                    continue;
+                }
+                idle_turns = 0;
+                let now = stack.clock.monotonic_now();
+                if let Some(earliest) = stack
+                    .clock
+                    .wait_registrations_since(checkpoint)
+                    .into_iter()
+                    .filter(|wait| !wait.dropped && wait.deadline > now)
+                    .map(|wait| wait.deadline)
+                    .min()
+                {
+                    stack
+                        .clock
+                        .advance(earliest.saturating_duration_since(now))
+                        .unwrap();
+                }
+            }
+        }
+    };
+    assert!(matches!(reconnected, Some(Ok(ref link)) if link != &previous));
 }
 
 /// Central's parent-approval transaction, held: any call that reaches Central stops there.

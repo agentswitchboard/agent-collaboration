@@ -51,7 +51,24 @@ rl.on('line', (line) => {
     process.stdout.write(JSON.stringify({
       jsonrpc: '2.0', id: msg.id,
       result: { protocolVersion: 1, agentCapabilities: {
+        loadSession: true,
         mcpCapabilities: { http: true }, sessionCapabilities: { close: {} },
+      }},
+    }) + '\n');
+  } else if (msg.method === 'session/load') {
+    // A restore: the session's MCP servers, with the headers this run was given.
+    fs.appendFileSync(capturePath, JSON.stringify({
+      sessionId: msg.params.sessionId, mcpServers: msg.params.mcpServers ?? [],
+    }) + '\n');
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: msg.id,
+      result: { modes: {
+        currentModeId: 'acceptEdits',
+        availableModes: [
+          { id: 'plan', name: 'Plan' },
+          { id: 'acceptEdits', name: 'Accept edits' },
+          { id: 'bypassPermissions', name: 'Bypass permissions' },
+        ],
       }},
     }) + '\n');
   } else if (msg.method === 'session/new') {
@@ -91,8 +108,19 @@ impl KeychainAccess for EnrolledFixtureKey {
     }
 }
 
+/// The Hop 1 bearer the peer was given for `session_id` when it was created.
 pub(crate) fn captured_token_for(capture_path: &Path, session_id: &str) -> String {
+    captured_tokens_for(capture_path, session_id)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no captured Hop 1 bearer token for session {session_id}"))
+}
+
+/// Every Hop 1 bearer the peer was given for `session_id`, in order: at creation, then at
+/// each restore.
+pub(crate) fn captured_tokens_for(capture_path: &Path, session_id: &str) -> Vec<String> {
     let raw = std::fs::read_to_string(capture_path).unwrap();
+    let mut tokens = Vec::new();
     for line in raw.lines() {
         let value: Value = serde_json::from_str(line).unwrap();
         if value.get("sessionId").and_then(Value::as_str) == Some(session_id)
@@ -105,14 +133,14 @@ pub(crate) fn captured_token_for(capture_path: &Path, session_id: &str) -> Strin
                             && let Some(val) = header.get("value").and_then(Value::as_str)
                             && let Some(token) = val.strip_prefix("Bearer ")
                         {
-                            return token.to_owned();
+                            tokens.push(token.to_owned());
                         }
                     }
                 }
             }
         }
     }
-    panic!("no captured Hop 1 bearer token for session {session_id}");
+    tokens
 }
 
 pub(crate) async fn post_mcp_http(
@@ -180,11 +208,16 @@ pub(super) fn claude_binding(service_uuid: &str, epoch_uuid: &str) -> ProviderBi
             service_epoch: UuidIdentity::try_from(epoch_uuid.to_owned()).unwrap(),
             generation: GenerationNumber::try_from(1).unwrap(),
         },
-        capabilities: ProviderCapabilities::try_from(vec![ProviderCapability {
-            name: ProviderCapabilityName::Create,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::Advertised,
-        }])
+        capabilities: ProviderCapabilities::try_from(
+            [ProviderCapabilityName::Create, ProviderCapabilityName::Load]
+                .into_iter()
+                .map(|name| ProviderCapability {
+                    name,
+                    status: ProviderCapabilityStatus::Supported,
+                    evidence: ProviderCapabilityEvidence::Advertised,
+                })
+                .collect::<Vec<_>>(),
+        )
         .unwrap(),
     }
 }
