@@ -81,13 +81,57 @@ pub(super) async fn fired_waits_taken(stack: &TwoMacRemoteCreateStack) {
     }
 }
 
+/// Runtime turns given to the tasks that publish Mac A's status and relay its frames before
+/// the redial judges whether time may move.
+const IDLE_TURNS_BEFORE_TIME_MOVES: u32 = 256;
+
+/// What Mac A shows while its registration waits for a retry and nothing of its link is in
+/// flight: the case moves time only while all of it stays the same.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RegistrationRetryGate {
+    status: MessageSystemStatus,
+    registrations: usize,
+    connections: usize,
+    leases_begun: usize,
+}
+
+/// Mac A's gate when it reports that its registration waits for a retry (refused, or failed
+/// on the socket), no lease acquisition is in flight, and every call and heartbeat on its
+/// open socket has its answer; what a closed socket left unanswered is not in flight.
+fn registration_retry_gate(
+    stack: &TwoMacRemoteCreateStack,
+    status: MessageSystemStatus,
+) -> Option<RegistrationRetryGate> {
+    let acquired = *stack.mac_a.mac.lease_acquisitions.borrow();
+    let log = stack.mac_a.wire.log();
+    (matches!(
+        status,
+        MessageSystemStatus::RegistrationFailed | MessageSystemStatus::Fault
+    ) && acquired.begun == acquired.finished
+        && log.live_calls_answered()
+        && log.live_heartbeats_answered())
+    .then_some(RegistrationRetryGate {
+        status,
+        registrations: log.registrations(),
+        connections: log.connections(),
+        leases_begun: acquired.begun,
+    })
+}
+
 /// Retires Mac A's physical link, as after a network loss, and lets it dial and register
 /// again. Time first moves by the redial backoff, once Mac A's link is parked on that wait,
 /// no lease acquisition is in flight and the tap has relayed the old socket's end to Central.
 /// The lease, dial, welcome and registration that follow are I/O only, so time never moves
 /// under them: no handshake, welcome or call deadline is outrun. Time moves again only while
-/// Mac A itself reports that its registration waits for a retry (refused or unanswered, so
-/// nothing of it is in flight), each time to the next wait due, never past it.
+/// Mac A itself reports that its registration waits for a retry with nothing of its link in
+/// flight, each time to the next wait due, never past it.
+///
+/// A registration Mac A sent on its open socket and Central has not yet answered is
+/// Central's work in flight: Central's link either answers each call it dispatches (a
+/// refusal included) or ends the socket, and a closed socket leaves nothing in flight. So
+/// time does not move to the registration's reply deadline, which would outrun a slow
+/// commit; should Central neither answer nor close, the printed statuses end at
+/// `Registering`.
 ///
 /// A wait ending at the backoff's instant is not proof by itself: while time stands still,
 /// any other one-second wait registered meanwhile ends there too (custody's local recovery
@@ -156,20 +200,19 @@ pub(super) async fn redial_mac_a(stack: &TwoMacRemoteCreateStack) {
                     }
                     () = tokio::task::yield_now() => {}
                 }
-                let awaits_retry = matches!(
-                    status.borrow().status,
-                    MessageSystemStatus::RegistrationFailed | MessageSystemStatus::Fault
-                );
-                let acquired = *leases.borrow_and_update();
-                let log = stack.mac_a.wire.log();
-                if !(awaits_retry
-                    && acquired.begun == acquired.finished
-                    && log.calls_answered()
-                    && log.heartbeats_answered())
-                {
+                let Some(gate) = registration_retry_gate(stack, status.borrow().status) else {
+                    continue;
+                };
+                // A wait the last move made due can wake the driver into a new registration
+                // while this waits; its status and its frame reach the case through other
+                // tasks, so the gate is taken again from what they have published since.
+                fired_waits_taken(stack).await;
+                for _ in 0..IDLE_TURNS_BEFORE_TIME_MOVES {
+                    tokio::task::yield_now().await;
+                }
+                if registration_retry_gate(stack, status.borrow().status) != Some(gate) {
                     continue;
                 }
-                fired_waits_taken(stack).await;
                 let now = stack.clock.monotonic_now();
                 let next = stack
                     .clock

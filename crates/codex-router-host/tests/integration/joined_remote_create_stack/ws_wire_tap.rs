@@ -32,9 +32,11 @@ use tokio_tungstenite::{
 };
 use workspace_ids::ApprovalRequestId;
 
-/// One decoded link frame as it crossed the tap.
+/// One decoded link frame as it crossed the tap, on the relayed connection it crossed (the
+/// first is connection 1).
 #[derive(Clone, Debug)]
 struct WireFrame {
+    connection: usize,
     direction: FrameDirection,
     frame: LinkFrame,
 }
@@ -77,12 +79,20 @@ impl WireLog {
         format!("closes: {:?}; last frames: {last:#?}", self.close_causes)
     }
 
-    /// Whether every call either side made on the wire has its answer: each `CallMac` its
-    /// `MacCallReply` and each `CallCentral` its `CentralCallReply`.
-    pub(in super::super) fn calls_answered(&self) -> bool {
+    /// The frames of the latest relayed connection while it is open; none once it has closed.
+    /// What a closed socket left unanswered is never answered, so it is not in flight.
+    fn live_frames(&self) -> impl Iterator<Item = &WireFrame> {
+        let live = (self.connections > self.closed).then_some(self.connections);
+        self.frames
+            .iter()
+            .filter(move |wire| Some(wire.connection) == live)
+    }
+
+    /// Whether every call either side made on the open socket has its answer: each `CallMac`
+    /// its `MacCallReply` and each `CallCentral` its `CentralCallReply`.
+    pub(in super::super) fn live_calls_answered(&self) -> bool {
         let count = |wanted: fn(&DataFrame) -> bool| {
-            self.frames
-                .iter()
+            self.live_frames()
                 .filter(|wire| matches!(&wire.frame, LinkFrame::Data(data) if wanted(data)))
                 .count()
         };
@@ -107,12 +117,11 @@ impl WireLog {
             .count()
     }
 
-    /// Whether Central has answered every heartbeat the Mac sent, so no heartbeat is waiting
-    /// on its answer when a case moves the one clock.
-    pub(in super::super) fn heartbeats_answered(&self) -> bool {
+    /// Whether Central has answered every heartbeat the Mac sent on the open socket, so no
+    /// heartbeat is waiting on its answer when a case moves the one clock.
+    pub(in super::super) fn live_heartbeats_answered(&self) -> bool {
         let count = |direction, heartbeat: &LinkFrame| {
-            self.frames
-                .iter()
+            self.live_frames()
                 .filter(|wire| wire.direction == direction && wire.frame == *heartbeat)
                 .count()
         };
@@ -335,16 +344,20 @@ async fn relay(socket: TcpStream, upstream: String, log: Arc<watch::Sender<WireL
         let _ = router.close(None).await;
         return;
     };
-    log.send_modify(|log| log.connections += 1);
+    let mut connection = 0;
+    log.send_modify(|log| {
+        log.connections += 1;
+        connection = log.connections;
+    });
     let cause = loop {
         let relayed = tokio::select! {
             from_router = router.next() => match from_router {
-                Some(Ok(message)) => forward(&log, &mut central, message, FrameDirection::ToCentral).await,
+                Some(Ok(message)) => forward(&log, connection, &mut central, message, FrameDirection::ToCentral).await,
                 Some(Err(error)) => Err(format!("the Mac's socket failed: {error}")),
                 None => Err("the Mac's socket ended".to_owned()),
             },
             from_central = central.next() => match from_central {
-                Some(Ok(message)) => forward(&log, &mut router, message, FrameDirection::ToRouter).await,
+                Some(Ok(message)) => forward(&log, connection, &mut router, message, FrameDirection::ToRouter).await,
                 Some(Err(error)) => Err(format!("Central's socket failed: {error}")),
                 None => Err("Central's socket ended".to_owned()),
             },
@@ -365,6 +378,7 @@ async fn relay(socket: TcpStream, upstream: String, log: Arc<watch::Sender<WireL
 /// the cause once the relay should end.
 async fn forward<Socket>(
     log: &watch::Sender<WireLog>,
+    connection: usize,
     to: &mut WebSocketStream<Socket>,
     message: Message,
     direction: FrameDirection,
@@ -378,7 +392,13 @@ where
             let decoded = decode_text(text.as_str(), direction);
             let relayed = to.send(Message::Text(text)).await;
             if let Ok(frame) = decoded {
-                log.send_modify(|log| log.frames.push(WireFrame { direction, frame }));
+                log.send_modify(|log| {
+                    log.frames.push(WireFrame {
+                        connection,
+                        direction,
+                        frame,
+                    });
+                });
             }
             relayed
         }

@@ -62,9 +62,9 @@ fn link_is_quiet(
     assert_eq!(log.connections(), 1, "{name} redialled while time moved");
     acquired.begun == acquired.finished
         && acquired.finished <= dial_leases + log.renewal_requests()
-        && log.heartbeats_answered()
+        && log.live_heartbeats_answered()
         && log.renewals_answered()
-        && log.calls_answered()
+        && log.live_calls_answered()
 }
 
 /// Waits until both Macs' links are quiet, so moving time cannot outrun either. Both Routers
