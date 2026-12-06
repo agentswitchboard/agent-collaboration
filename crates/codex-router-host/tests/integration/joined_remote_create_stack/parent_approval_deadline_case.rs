@@ -42,14 +42,20 @@ type Instant = chrono::DateTime<chrono::Utc>;
 /// Whether one Mac's link is quiet in the one clock's sense: no lease acquisition is in flight
 /// (it does real store I/O), every acquisition since the drive began has put its renewal on
 /// the wire, and Central has answered every heartbeat and renewal the Mac sent.
-/// `dial_leases` counts the acquisitions that dialled rather than renewed. A redial ends the
-/// case at once.
+/// `dial_leases` counts the acquisitions that dialled rather than renewed. A closed socket or a
+/// redial ends the case at once: a heartbeat or renewal left unanswered by a closed socket is
+/// never answered, and the redial behind it waits on time that would no longer move.
 fn link_is_quiet(
     name: &str,
     acquired: LeaseAcquisitions,
     log: &WireLog,
     dial_leases: usize,
 ) -> bool {
+    assert_eq!(
+        log.closed_connections(),
+        0,
+        "{name}'s link closed while time moved"
+    );
     assert_eq!(log.connections(), 1, "{name} redialled while time moved");
     acquired.begun == acquired.finished
         && acquired.finished <= dial_leases + log.renewal_requests()
