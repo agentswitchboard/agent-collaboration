@@ -309,7 +309,10 @@ async fn after_the_link_reconnects_central_offers_again_only_what_the_parent_has
         ]
     );
 
-    // Act: Mac A's physical link is retired and dials again, as after a network loss.
+    // Act: once Central holds both notices' answers (none dies with the retired socket and is
+    // offered again), Mac A's physical link is retired and dials again, as after a network
+    // loss.
+    notices_answered(&stack, 2).await;
     redial_mac_a(&stack).await;
     // Central's recovery on the new connection offered the parent's unread notice, and the
     // Mac answered it.

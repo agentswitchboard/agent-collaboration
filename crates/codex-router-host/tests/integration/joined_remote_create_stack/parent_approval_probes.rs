@@ -60,49 +60,55 @@ pub(super) async fn ended_at(
     chrono::DateTime::parse_from_rfc3339(ended).unwrap()
 }
 
-/// Runtime turns given to pending I/O before the redial drive moves time.
-const IDLE_TURNS_BEFORE_TIME_MOVES: u32 = 256;
+/// The client's first redial backoff after a registered link closes (`central-link-client`
+/// `INITIAL_RETRY`; a registration resets it): the only time a redial has to pass.
+const FIRST_REDIAL_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Retires Mac A's physical link, as after a network loss, and drives the one clock until it
-/// has dialed and registered again: once the runtime has had turns to finish pending I/O,
-/// time moves to the earliest wait still outstanding since the retirement (a redial backoff
-/// of any length), never past it.
+/// Retires Mac A's physical link, as after a network loss, and lets it dial and register
+/// again. Time moves exactly once: by the first redial backoff, after Mac A's link is parked
+/// on that wait and no lease acquisition is in flight. The lease, dial, welcome and
+/// registration that follow are I/O only, so time never moves under them: no handshake,
+/// welcome or call deadline is outrun, and no request deadline passes during a redial.
 pub(super) async fn redial_mac_a(stack: &TwoMacRemoteCreateStack) {
     let calls = stack.mac_a.mac.system.central_calls();
     let previous = calls.registered_link().unwrap();
     let checkpoint = stack.clock.wait_checkpoint();
+    let backoff_until = stack.clock.monotonic_now().after(FIRST_REDIAL_BACKOFF);
+    let mut leases = stack.mac_a.mac.lease_acquisitions.clone();
     calls.request_retirement(&previous);
     let next_link = calls.next_registered_link(Some(&previous));
     tokio::pin!(next_link);
-    let mut idle_turns = 0_u32;
-    let reconnected = loop {
+    let mut parked_on_backoff = || {
+        let acquired = *leases.borrow_and_update();
+        acquired.begun == acquired.finished
+            && stack
+                .clock
+                .wait_registrations_since(checkpoint)
+                .iter()
+                .any(|wait| !wait.dropped && wait.deadline == backoff_until)
+    };
+    let early = loop {
+        if parked_on_backoff() {
+            break None;
+        }
         tokio::select! {
             biased;
-            resolved = &mut next_link => break resolved,
-            () = tokio::task::yield_now() => {
-                idle_turns += 1;
-                if idle_turns < IDLE_TURNS_BEFORE_TIME_MOVES {
-                    continue;
-                }
-                idle_turns = 0;
-                let now = stack.clock.monotonic_now();
-                if let Some(earliest) = stack
-                    .clock
-                    .wait_registrations_since(checkpoint)
-                    .into_iter()
-                    .filter(|wait| !wait.dropped && wait.deadline > now)
-                    .map(|wait| wait.deadline)
-                    .min()
-                {
-                    stack
-                        .clock
-                        .advance(earliest.saturating_duration_since(now))
-                        .unwrap();
-                }
-            }
+            resolved = &mut next_link => break Some(resolved),
+            () = tokio::task::yield_now() => {}
+        }
+    };
+    let reconnected = match early {
+        Some(resolved) => resolved,
+        None => {
+            stack.clock.advance(FIRST_REDIAL_BACKOFF).unwrap();
+            next_link.await
         }
     };
     assert!(matches!(reconnected, Some(Ok(ref link)) if link != &previous));
+    assert!(
+        stack.clock.monotonic_now() <= backoff_until,
+        "the redial moved time past its backoff"
+    );
 }
 
 /// Central's parent-approval transaction, held: any call that reaches Central stops there.
