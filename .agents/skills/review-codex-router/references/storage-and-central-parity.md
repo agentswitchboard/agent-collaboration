@@ -18,7 +18,7 @@ Check every migration and SQLite read/write path against `AGENTS.md` ("SQLite An
 ## 2. SQLx offline query metadata
 
 - `.cargo/config.toml` sets `SQLX_OFFLINE = "true"`, so workspace builds compile against committed offline descriptions in `.sqlx/**` rather than a live database.
-- `verification/tooling/prepare-sqlx.ts` enumerates all 18 SQLite preparation targets: `codex-router-state`, `switchboard-credentials-store`, `switchboard-session-store`, `switchboard-machine-core-store`, `ui-preference-store`, `fleet-workspace-service`, `fleet-approvals`, `fleet-engine`, `fleet-wakes`, `fleet-schedules`, `fleet-mail`, `fleet-request-log`, `collaboration-central-core` (with `test-support` fixture migration), `fleet-workspace-access`, `fleet-workspace-directory`, `fleet-signin`, `fleet-actor-identity`, and `fleet-machine-login`.
+- See `sqlitePreparationTargets` in [prepare-sqlx.ts](../../../../verification/tooling/prepare-sqlx.ts) for the SQLite preparation targets and their migration inputs.
 - `.sqlx/**` must match the prepared SQLite queries and migrations as verified by `node verification/tooling/prepare-sqlx.ts --check` (CI `Checks, SQLx and E2E` step `Check SQLx query metadata against native migrations`); an unchanged `.sqlx/**` diff is valid when a migration or query edit does not alter any checked query's metadata.
 - **Evidence boundary:** SQLx checked queries prove SQL syntax and schema compatibility only — they do not prove Rust domain validation, transaction atomicity, or migration behavior on real SQLite/DO stores.
 
