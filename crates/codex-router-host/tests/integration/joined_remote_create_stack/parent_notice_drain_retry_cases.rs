@@ -102,13 +102,7 @@ async fn a_full_batch_handed_back_by_a_busy_run_is_retried_once_with_the_overflo
     assert!(retry.text.contains(PAGE_HINT), "{}", retry.text);
     retry.release().await;
     assert!(tap.none_waiting().await, "a second retry followed");
-    assert_eq!(
-        pauses.settlements(),
-        vec![
-            (kept.clone(), DrainSettlement::BusyRace),
-            (kept, DrainSettlement::Accepted),
-        ]
-    );
+    pauses.assert_handed_back_then_accepted(&kept, &kept);
     // The overflowed arrival is still Central's, readable by the parent.
     let read = coordination(
         &stack,

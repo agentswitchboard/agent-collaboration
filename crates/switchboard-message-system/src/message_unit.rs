@@ -300,7 +300,7 @@ impl MessageUnit {
         let demux_shutdown = driver_shutdown.clone();
         let approval_central_calls = central_calls.clone();
         let notice_central_calls = central_calls.clone();
-        let link_run = run_driver(LinkDriver {
+        let link_driver = run_driver(LinkDriver {
             machine_id,
             clock: clock.clone(),
             lease_source: lease.clone(),
@@ -309,6 +309,13 @@ impl MessageUnit {
             status: link_status,
             lane: driver_lane,
         });
+        // A link can end on its own (its driver exits and the unit restarts). Stage two must
+        // not wait for a unit stop that is never coming then.
+        let (link_ended, mut link_end_seen) = watch::channel(false);
+        let link_run = async move {
+            link_driver.await;
+            link_ended.send_replace(true);
+        };
         let (approval_feeder, approval_handle) = if approval_link.is_some() {
             let (feeder, handle) = mac_call_channel(
                 HandledMacCalls::try_from(vec![MacCallKind::DeliverEnding]).unwrap_or_default(),
@@ -431,12 +438,16 @@ impl MessageUnit {
                 }
             };
             // Stage one, then stage two: the link stops only after the unit was asked to stop
-            // and the notice lane has settled everything it took.
+            // and the notice lane has settled everything it took. A link that already ended
+            // on its own has nothing left to stop, and its lanes end with their inputs.
             let notices_then_link = async move {
                 if let Some(task) = notice_task {
                     task.await;
                 }
-                let _ = unit_stop_requested.wait_for(|stopped| *stopped).await;
+                tokio::select! {
+                    _ = unit_stop_requested.wait_for(|stopped| *stopped) => {}
+                    _ = link_end_seen.wait_for(|ended| *ended) => {}
+                }
                 link_stop.send_replace(true);
             };
             tokio::join!(demux, schedule, approvals, remote_create, notices_then_link);

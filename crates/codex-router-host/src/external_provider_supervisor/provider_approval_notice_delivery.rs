@@ -116,6 +116,19 @@ struct NoticeDelivery {
 struct ApprovalNoticeAdapter(Arc<NoticeDelivery>);
 
 impl ExternalProviderSupervisor {
+    /// Revisions of `endpoint`'s dispatch eligibility. They move whenever an earlier operation
+    /// on it releases its hold: an admission refused because an earlier send is still in flight
+    /// can be tried again then. The owner's snapshot does not show that hold.
+    fn dispatch_eligibility(
+        &self,
+        endpoint: &collaboration_protocol::EndpointRef,
+    ) -> watch::Receiver<u64> {
+        self.inner
+            .uncertainty
+            .slot(endpoint)
+            .subscribe_eligibility()
+    }
+
     pub(crate) fn approval_notice_delivery_port(
         self: &Arc<Self>,
         credentials: NoticeCredentials,
@@ -349,8 +362,10 @@ impl ApprovalNoticeAdapter {
     }
 
     /// One watcher per queued run: at each idle boundary of that exact run, one batched prompt.
-    /// It waits for the run to change after every attempt, so it never spins. When the run is
-    /// gone its queue is dropped; it stops once nothing waits.
+    /// After a batch is handed back it waits for the run to change, or for an earlier send on
+    /// the session's binding to release its hold (which the run's snapshot does not show), so
+    /// it never spins and never sleeps through the boundary it waits for. When the run is gone
+    /// its queue is dropped; it stops once nothing waits.
     async fn drain_when_idle(
         &self,
         session: CentralSessionId,
@@ -358,6 +373,7 @@ impl ApprovalNoticeAdapter {
         run: ParentRun,
         mut snapshots: watch::Receiver<SessionSnapshot>,
     ) {
+        let mut eligibility = self.0.supervisor.dispatch_eligibility(&target.endpoint);
         loop {
             let state = run_state(&snapshots.borrow_and_update(), run);
             match state {
@@ -378,6 +394,8 @@ impl ApprovalNoticeAdapter {
             if let Some(pauses) = &self.0.pauses {
                 pauses.before_drain_submits(batch.ids()).await;
             }
+            // Seen before the submission: a hold released after a refusal wakes the wait below.
+            eligibility.borrow_and_update();
             let settlement = match self
                 .submit(&target, run, batched_notice_prompt(&batch))
                 .await
@@ -401,8 +419,13 @@ impl ApprovalNoticeAdapter {
             match after {
                 AfterDrain::Done => return,
                 AfterDrain::WaitForIdle => {
-                    if snapshots.changed().await.is_err() {
-                        return self.forget_gone_run(&session, run);
+                    tokio::select! {
+                        changed = snapshots.changed() => {
+                            if changed.is_err() {
+                                return self.forget_gone_run(&session, run);
+                            }
+                        }
+                        Ok(()) = eligibility.changed() => {}
                     }
                 }
             }

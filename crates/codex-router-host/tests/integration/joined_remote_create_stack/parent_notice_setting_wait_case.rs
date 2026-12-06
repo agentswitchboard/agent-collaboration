@@ -118,21 +118,16 @@ async fn a_held_mode_write_parks_notices_and_its_receipt_alone_wakes_one_accepte
     // Act: only the second write's receipt arrives.
     edits_saved.send(()).unwrap();
 
-    // Assert: the watcher wakes on that alone and retries the same batch once, on the same
-    // live run, and it is accepted.
+    // Assert: the watcher wakes on that alone and retries the same batch, on the same live run;
+    // it reaches the parent once and is accepted.
     let retry = tap.next().await;
     assert_eq!(retry.session_id, String::from(parent.session_id.clone()));
     assert!(retry.text.contains(kept.as_str()), "{}", retry.text);
     retry.release().await;
     edits_change.await.unwrap().unwrap();
     assert!(tap.none_waiting().await, "a second retry followed");
-    assert_eq!(
-        pauses.settlements(),
-        vec![
-            (vec![kept.clone()], DrainSettlement::BusyRace),
-            (vec![kept], DrainSettlement::Accepted),
-        ]
-    );
+    let batch = std::slice::from_ref(&kept);
+    pauses.assert_handed_back_then_accepted(batch, batch);
 
     drop(holder);
     stack.close().await;

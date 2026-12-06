@@ -319,6 +319,38 @@ impl NoticePauses {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
+
+    /// Asserts the drain handed `first` back as a busy race and then accepted `last`, the
+    /// settlements in between handing `last` back unchanged. An earlier send on the run can
+    /// still hold its binding when the run turns idle; the batch then waits for that hold to
+    /// be released and is tried again as it was, so how often depends on load, never what.
+    #[track_caller]
+    pub(in super::super) fn assert_handed_back_then_accepted(
+        &self,
+        first: &[ApprovalRequestId],
+        last: &[ApprovalRequestId],
+    ) {
+        let settlements = self.settlements();
+        let [handed_back, retried @ .., accepted] = settlements.as_slice() else {
+            panic!("expected a hand-back and an acceptance: {settlements:?}");
+        };
+        assert_eq!(
+            handed_back,
+            &(first.to_vec(), DrainSettlement::BusyRace),
+            "{settlements:?}"
+        );
+        assert_eq!(
+            accepted,
+            &(last.to_vec(), DrainSettlement::Accepted),
+            "{settlements:?}"
+        );
+        assert!(
+            retried
+                .iter()
+                .all(|retry| retry == &(last.to_vec(), DrainSettlement::BusyRace)),
+            "{settlements:?}"
+        );
+    }
 }
 
 impl codex_router_host::NoticeDeliveryPauses for NoticePauses {

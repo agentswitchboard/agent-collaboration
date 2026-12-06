@@ -92,13 +92,8 @@ async fn a_run_busy_again_before_the_drain_hands_the_batch_back_to_merge_with_a_
         tap.none_waiting().await,
         "a second prompt followed the merge"
     );
-    assert_eq!(
-        pauses.settlements(),
-        vec![
-            (vec![kept.clone()], DrainSettlement::BusyRace),
-            (vec![kept, arrived], DrainSettlement::Accepted),
-        ]
-    );
+    let merged_batch = [kept.clone(), arrived];
+    pauses.assert_handed_back_then_accepted(std::slice::from_ref(&kept), &merged_batch);
 
     drop(holder);
     stack.close().await;
