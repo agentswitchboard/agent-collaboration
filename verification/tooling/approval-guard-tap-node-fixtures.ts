@@ -147,12 +147,10 @@ not ok 1 - Workerd never retires a run again when its read reports it active
 ${summary}# duration_ms 67.911
 `);
 
-export const nodeTapValueWitnessName =
-  "Workerd touches approval after its deadline and before its projected alarm mark";
-/** G43 "decide deadline"'s value signal, as the manifest writes it. */
-export const nodeTapValueWitnessSignal = "expected:\n    kind: 'tooLate'\n  actual:\n    answer:";
-
-/** A message-less `deepStrictEqual`, named by its operands (G43 "decide deadline"'s form). */
+/**
+ * A message-less `deepStrictEqual` in G43 "decide deadline"'s case, named by its operands:
+ * expected `tooLate`, actual a `savedDecision`.
+ */
 export const messagelessDeepEqualRed = failedRun(`TAP version 13
 # Subtest: Workerd touches approval after its deadline and before its projected alarm mark
 not ok 1 - Workerd touches approval after its deadline and before its projected alarm mark
@@ -218,3 +216,108 @@ not ok 1 - apostrophe
   ...
 ${summary}# duration_ms 72.479083
 `);
+
+/**
+ * G05's comparison (`workerd-approval-run-replacement.ts`): a stop by the retired run must
+ * be refused `authorityRefused`/`runRetired`. The three actual results the Round 3 review
+ * put through it: the removal's own counterexample, a refusal for another reason, and no
+ * stop result at all.
+ */
+function g05Red(fixture: string, durationMs: string, actual: string, diff: string): string {
+  return `TAP version 13
+# Subtest: Workerd approval endings and a run replacement roll back after every guarded write
+not ok 1 - Workerd approval endings and a run replacement roll back after every guarded write
+  ---
+  duration_ms: ${durationMs}
+  type: 'test'
+  location: '/fixture/${fixture}.test.ts:4:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly deep-equal:
+    + actual - expected
+${blockBlank}
+${diff}
+${blockBlank}
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+    kind: 'authorityRefused'
+    refusal:
+      kind: 'runRetired'
+${actual}
+  operator: 'deepStrictEqual'
+  stack: |-`;
+}
+
+function g05Stack(fixture: string, line: number, durationMs: string): string {
+  return `
+    TestContext.<anonymous> (file:///fixture/${fixture}.test.ts:${line}:10)
+    Test.runInAsyncScope (node:async_hooks:226:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.start (node:internal/test_runner/test:1262:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17)
+  ...
+${summary}# duration_ms ${durationMs}
+`;
+}
+
+/** The removal's counterexample: the retired run's stop stands, cancelling the request. */
+export const g05StopStandsRed = failedRun(
+  g05Red(
+    "g05-stands",
+    "0.954042",
+    `  actual:
+    ending:
+      kind: 'cancelled'
+      reason:
+        kind: 'requesterGone'
+    kind: 'stands'`,
+    `      {
+    +   ending: {
+    +     kind: 'cancelled',
+    +     reason: {
+    +       kind: 'requesterGone'
+    +     }
+    -   kind: 'authorityRefused',
+    -   refusal: {
+    -     kind: 'runRetired'
+        },
+    +   kind: 'stands'
+      }`,
+  ) + g05Stack("g05-stands", 9, "64.177125"),
+);
+
+/** Still refused, for another reason: `runNotRegistered`. */
+export const g05WrongRefusalRed = failedRun(
+  g05Red(
+    "g05-wrong-refusal",
+    "0.912916",
+    `  actual:
+    kind: 'authorityRefused'
+    refusal:
+      kind: 'runNotRegistered'`,
+    `      {
+        kind: 'authorityRefused',
+        refusal: {
+    +     kind: 'runNotRegistered'
+    -     kind: 'runRetired'
+        }
+      }`,
+  ) + g05Stack("g05-wrong-refusal", 6, "66.218959"),
+);
+
+/** No stop result at all: `null`. */
+export const g05NullRed = failedRun(
+  g05Red(
+    "g05-null",
+    "0.755416",
+    "  actual: ~",
+    `    + null
+    - {
+    -   kind: 'authorityRefused',
+    -   refusal: {
+    -     kind: 'runRetired'
+    -   }
+    - }`,
+  ) + g05Stack("g05-null", 5, "66.059042"),
+);

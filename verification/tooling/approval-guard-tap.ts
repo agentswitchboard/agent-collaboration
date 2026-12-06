@@ -90,8 +90,10 @@ export interface TapAssertionFailure {
    * the lines after it, so those never reach this line.
    */
   readonly message: string;
-  /** The `expected:` then `actual:` YAML lines exactly as printed, joined by newlines. */
-  readonly operands: string;
+  /** The `expected:` field's YAML lines exactly as printed, joined by newlines. */
+  readonly expectedText: string;
+  /** The `actual:` field's YAML lines exactly as printed, joined by newlines. */
+  readonly actualText: string;
 }
 
 /** How one run of one named case ended. */
@@ -108,21 +110,36 @@ export type TapCaseRun =
       readonly excerpt: string;
     };
 
-/** Where a witness's expected counterexample must appear in the failed assertion. */
-export type ExpectedFailurePart = "assertionMessage" | "assertionOperands";
+/** How a witness recognises its own failed assertion (a manifest node witness's fields). */
+export type ExpectedAssertionFailure =
+  | {
+      readonly expectedFailureIn: "assertionMessage";
+      readonly expectedFailureSignal: string;
+    }
+  | {
+      readonly expectedFailureIn: "assertionOperands";
+      readonly expectedFailureSignal: string;
+      readonly expectedActualSignal: string;
+    };
 
 /**
- * Whether the failed assertion is the witness's: its message begins with `signal`, or for an
- * assertion named by its values, its expected and actual operands contain `signal`.
+ * Whether the failed assertion is the witness's: its message begins with the signal, or for
+ * an assertion named by its values, its `expected:` field holds the expected signal and its
+ * `actual:` field, separately, holds the actual signal.
  */
-export function assertionShowsSignal(
+export function assertionShowsCounterexample(
   assertion: TapAssertionFailure,
-  signal: string,
-  part: ExpectedFailurePart,
+  expected: ExpectedAssertionFailure,
 ): boolean {
-  return part === "assertionMessage"
-    ? assertion.message.startsWith(signal)
-    : assertion.operands.includes(signal);
+  switch (expected.expectedFailureIn) {
+    case "assertionMessage":
+      return assertion.message.startsWith(expected.expectedFailureSignal);
+    case "assertionOperands":
+      return (
+        assertion.expectedText.includes(expected.expectedFailureSignal) &&
+        assertion.actualText.includes(expected.expectedActualSignal)
+      );
+  }
 }
 
 // A top-level diagnostic field: `  key: value` or `  key:` opening an indented block.
@@ -171,7 +188,8 @@ function assertionFailure(diagnostic: readonly string[]): TapAssertionFailure | 
   if (error === undefined) return undefined;
   return {
     message: error.split("\n")[0] ?? "",
-    operands: [...(fields.get("expected") ?? []), ...(fields.get("actual") ?? [])].join("\n"),
+    expectedText: (fields.get("expected") ?? []).join("\n"),
+    actualText: (fields.get("actual") ?? []).join("\n"),
   };
 }
 

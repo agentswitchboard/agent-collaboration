@@ -11,20 +11,36 @@ const guardIdPattern = /^G(\d{2})$/;
  * from the mutated scratch source under real workerd. `testFile` is relative to the
  * repository root; `testName` must match exactly one case.
  *
- * The case must fail on an assertion (`ERR_ASSERTION`), and `expectedFailureIn` says which
- * part of that assertion carries `expectedFailureSignal`:
- * - `assertionMessage` (the default): the assertion's own message begins with the signal. The
- *   comparison Node appends to a message, the operands and the stack are not read.
+ * The case must fail on an assertion (`ERR_ASSERTION`), and `expectedFailureIn` says how
+ * that assertion is recognised:
+ * - `assertionMessage` (the default): the assertion's own message begins with
+ *   `expectedFailureSignal`. The comparison Node appends to a message, the operands and the
+ *   stack are not read.
  * - `assertionOperands`: an assertion written without a message (such as `deepStrictEqual`)
- *   is named by its values; the signal is matched in the `expected:` and `actual:` YAML
- *   lines, as the TAP reporter prints them, and nowhere else.
+ *   is named by both of its values, each in its own YAML field as the TAP reporter prints it:
+ *   `expectedFailureSignal` in the `expected:` lines (the outcome the guard must produce) and
+ *   `expectedActualSignal` in the `actual:` lines (the counterexample the removal lets
+ *   through). Another result failing the same comparison is not the guard's counterexample.
  */
-const workerdNodeWitnessSchema = z.strictObject({
+const workerdNodeMessageWitnessSchema = z.strictObject({
   testFile: z.string().min(1),
   testName: z.string().min(1),
   expectedFailureSignal: z.string().min(1),
-  expectedFailureIn: z.enum(["assertionMessage", "assertionOperands"]).default("assertionMessage"),
+  expectedFailureIn: z.literal("assertionMessage").default("assertionMessage"),
 });
+
+const workerdNodeOperandWitnessSchema = z.strictObject({
+  testFile: z.string().min(1),
+  testName: z.string().min(1),
+  expectedFailureIn: z.literal("assertionOperands"),
+  expectedFailureSignal: z.string().min(1),
+  expectedActualSignal: z.string().min(1),
+});
+
+const workerdNodeWitnessSchema = z.union([
+  workerdNodeOperandWitnessSchema,
+  workerdNodeMessageWitnessSchema,
+]);
 
 /**
  * A Workerd witness that is one Rust integration test driving the rebuilt bundles under real
@@ -240,25 +256,29 @@ export function vagueSignalReason(signal: string): string | undefined {
 
 /** Every witnessed site whose expected signal is vague, as `G01 site: reason` lines. */
 export function vagueSignals(manifest: GuardManifest): string[] {
-  const vague = (id: string, site: string, signal: string, host: string): string[] => {
+  const vagueOne = (id: string, site: string, signal: string, host: string): string[] => {
     const reason = vagueSignalReason(signal);
     return reason === undefined ? [] : [`${id} ${site}${host}: "${signal}" ${reason}`];
   };
+  const vagueWorkerd = (id: string, site: string, witness: WorkerdWitness): string[] => [
+    ...vagueOne(id, site, witness.expectedFailureSignal, " (workerd)"),
+    ...("expectedActualSignal" in witness
+      ? vagueOne(id, site, witness.expectedActualSignal, " (workerd actual)")
+      : []),
+  ];
   const shared = manifest.guards.flatMap((guard) =>
     guard.removals.flatMap((removal) => {
       if (isSealedSite(removal)) return [];
       return [
-        ...vague(guard.id, removal.site, removal.expectedFailureSignal, ""),
+        ...vagueOne(guard.id, removal.site, removal.expectedFailureSignal, ""),
         ...(removal.workerd === undefined
           ? []
-          : vague(guard.id, removal.site, removal.workerd.expectedFailureSignal, " (workerd)")),
+          : vagueWorkerd(guard.id, removal.site, removal.workerd)),
       ];
     }),
   );
   const hostOnly = (manifest.workerdHostGuards ?? []).flatMap((guard) =>
-    guard.removals.flatMap((removal) =>
-      vague(guard.id, removal.site, removal.workerd.expectedFailureSignal, " (workerd)"),
-    ),
+    guard.removals.flatMap((removal) => vagueWorkerd(guard.id, removal.site, removal.workerd)),
   );
   return [...shared, ...hostOnly];
 }
