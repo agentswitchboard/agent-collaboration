@@ -166,13 +166,29 @@ async fn a_duplicate_offered_while_the_batched_prompt_is_in_flight_wakes_the_par
     notices_answered(&stack, 1).await;
     let kept = holder.raise(&child, 2).await;
     notices_answered(&stack, 2).await;
+
+    // Act: at the idle boundary the watcher takes the kept notice as one batch and is held
+    // before it submits.
+    let pauses = &stack.mac_a.notice_pauses;
+    pauses.before_drain_submits.hold_next();
+    first_turn.release().await;
+    assert_eq!(
+        pauses.before_drain_submits.until_held().await,
+        vec![kept.clone()]
+    );
+    // The first turn's send can still hold the binding after the run looks idle; a batch
+    // submitted under that hold is handed back busy, and its retry would wait behind the
+    // settlement held below.
+    stack
+        .mac_a
+        .supervisor
+        .wait_until_no_send_holds(&parent)
+        .await;
     // The batched prompt's settlement waits until the case lets it go: until then the batch
     // is out and its submission in flight.
-    let settling = &stack.mac_a.notice_pauses.before_drain_settles;
+    let settling = &pauses.before_drain_settles;
     settling.hold_next();
-
-    // Act: the idle boundary drains the kept notice as one batched prompt.
-    first_turn.release().await;
+    pauses.before_drain_submits.release();
     let batch = tap.next().await;
     assert!(batch.text.contains(kept.as_str()), "{}", batch.text);
     // Central offers the kept notice again while its batch is in flight.

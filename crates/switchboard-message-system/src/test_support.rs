@@ -24,7 +24,7 @@ pub use crate::status::StatusPublicationHold;
 
 mod enrolled_fixture_mac;
 mod fixture_ports;
-pub use enrolled_fixture_mac::{EnrolledFixtureMac, RunningFixtureMac};
+pub use enrolled_fixture_mac::{EnrolledFixtureMac, LeaseAcquisitions, RunningFixtureMac};
 pub use fixture_ports::{
     EPOCH, FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody,
     RenewableFixtureRefresh, next_flush,

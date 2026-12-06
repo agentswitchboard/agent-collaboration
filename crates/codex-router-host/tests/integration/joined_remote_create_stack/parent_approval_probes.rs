@@ -18,6 +18,7 @@ use central_storage::SqlValue;
 use fleet_runtime::{HeldPause, PausePoint};
 use futures_util::FutureExt as _;
 use router_clock::RuntimeClock as _;
+use switchboard_message_system::MessageSystemStatus;
 use workspace_ids::ApprovalRequestId;
 
 use super::fixture::TwoMacRemoteCreateStack;
@@ -69,18 +70,35 @@ const FIRST_REDIAL_BACKOFF: std::time::Duration = std::time::Duration::from_secs
 /// on that wait and no lease acquisition is in flight. The lease, dial, welcome and
 /// registration that follow are I/O only, so time never moves under them: no handshake,
 /// welcome or call deadline is outrun, and no request deadline passes during a redial.
+///
+/// A wait ending at the backoff's instant is not proof by itself: while time stands still,
+/// any other one-second wait registered meanwhile ends there too (custody's local recovery
+/// retry, a run registration's or a lease's first retry), and under slow I/O one can be
+/// registered before the link driver has acted on the retirement. Moving time on that wait
+/// would leave the driver's backoff, registered later, one second further on, with nothing
+/// left to move time. The driver publishes that its socket is gone (Mac A stops reporting
+/// `Connected`) in the same poll that registers its backoff, and every task shares this one
+/// runtime thread, so once that is seen the backoff is there.
 pub(super) async fn redial_mac_a(stack: &TwoMacRemoteCreateStack) {
     let calls = stack.mac_a.mac.system.central_calls();
     let previous = calls.registered_link().unwrap();
     let checkpoint = stack.clock.wait_checkpoint();
     let backoff_until = stack.clock.monotonic_now().after(FIRST_REDIAL_BACKOFF);
     let mut leases = stack.mac_a.mac.lease_acquisitions.clone();
+    let mut status = stack.mac_a.mac.system.status();
+    assert_eq!(
+        status.borrow_and_update().status,
+        MessageSystemStatus::Connected
+    );
     calls.request_retirement(&previous);
     let next_link = calls.next_registered_link(Some(&previous));
     tokio::pin!(next_link);
+    let mut socket_dropped = false;
     let mut parked_on_backoff = || {
+        socket_dropped |= status.borrow_and_update().status != MessageSystemStatus::Connected;
         let acquired = *leases.borrow_and_update();
-        acquired.begun == acquired.finished
+        socket_dropped
+            && acquired.begun == acquired.finished
             && stack
                 .clock
                 .wait_registrations_since(checkpoint)
