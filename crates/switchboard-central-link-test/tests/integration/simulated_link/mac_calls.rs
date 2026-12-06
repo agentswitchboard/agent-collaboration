@@ -68,6 +68,16 @@ async fn wait_registered_run(link: &SimulatedLink) -> RouterRunId {
         .clone()
 }
 
+/// The registered run, once Central has read the socket's capabilities. The Mac announces
+/// them after its registration reply, and Central refuses a call kind a socket has not
+/// announced; Central reads one socket's frames in order, so its answer to a request
+/// written after the announcement shows that it has read the capabilities.
+async fn wait_announced_run(link: &SimulatedLink, corr_hex: &str) -> RouterRunId {
+    let run = wait_registered_run(link).await;
+    ordinary_status_exchange(link, corr_hex).await;
+    run
+}
+
 async fn ordinary_status_exchange(link: &SimulatedLink, corr_hex: &str) {
     let correlation_id: CorrelationId = corr_hex.parse().unwrap();
     let address = SessionRef {
@@ -105,7 +115,7 @@ async fn ordinary_status_exchange(link: &SimulatedLink, corr_hex: &str) {
 #[test]
 fn real_central_delivers_ending_and_mac_answers_on_registered_link() {
     run_link_case_with_handled_calls(handled_endings(), |link| async move {
-        let run = wait_registered_run(&link).await;
+        let run = wait_announced_run(&link, "01890f2e-7b4c-7cc0-98c4-0000000000b1").await;
         let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
         let target = holder_target(&link, &run);
         let request = serde_json::from_value(ending_envelope_value(
@@ -154,7 +164,7 @@ fn real_central_delivers_ending_and_mac_answers_on_registered_link() {
 #[test]
 fn cut_after_handler_acted_reports_answer_lost_and_writes_no_late_reply_on_replacement() {
     run_link_case_with_handled_calls(handled_endings(), |mut link| async move {
-        let first_run = wait_registered_run(&link).await;
+        let first_run = wait_announced_run(&link, "01890f2e-7b4c-7cc0-98c4-0000000000b2").await;
         let machine: MachineId = MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap();
         let target = holder_target(&link, &first_run);
         let request = serde_json::from_value(ending_envelope_value(

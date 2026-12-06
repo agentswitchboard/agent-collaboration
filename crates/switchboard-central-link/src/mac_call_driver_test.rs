@@ -189,14 +189,14 @@ impl MacCallSocket {
             }
         });
         assert!(poll_driver(&turns).await);
+        complete_registration(&mut peer).await;
+        assert!(poll_driver(&turns).await);
         assert_eq!(
             read_frame(&mut peer).await,
             LinkFrame::Data(DataFrame::MacCapabilities(MacCapabilities {
                 handled_calls: handled_endings(),
             }))
         );
-        complete_registration(&mut peer).await;
-        assert!(poll_driver(&turns).await);
         assert!(lane.watch_registered().borrow().is_some());
         crossed.store(0, Ordering::Relaxed);
         Self {

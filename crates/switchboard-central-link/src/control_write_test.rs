@@ -35,6 +35,9 @@ use crate::{
     wire_write_fence::WireWriteFence,
 };
 
+#[path = "control_write_announcement_test.rs"]
+mod announcement_ending;
+
 type Peer = WebSocketStream<DuplexStream>;
 
 const UNKNOWN_CALL: &str = r#"{"kind":"callMac","correlationId":"01890f2e-7b4c-7cc0-98c4-000000000091","request":{"call":"fixtureFutureCall","envelope":{"target":"s","body":{}}}}"#;
@@ -184,23 +187,24 @@ pub(super) async fn read_frame(peer: &mut Peer) -> LinkFrame {
     decode_text(&text, FrameDirection::ToCentral).unwrap()
 }
 
-pub(super) async fn expect_advertisement(peer: &mut Peer) {
+/// Reads the Mac capabilities a socket announces once its run is registered.
+pub(super) async fn expect_capabilities(peer: &mut Peer) {
     assert_eq!(
         read_frame(peer).await,
         LinkFrame::Data(DataFrame::MacCapabilities(MacCapabilities {
             handled_calls: HandledMacCalls::default()
         }))
     );
-    complete_registration(peer).await;
 }
 
+/// Reads the welcomed socket's first frame, its registration, and answers it registered.
 pub(super) async fn complete_registration(peer: &mut Peer) {
     let LinkFrame::Data(DataFrame::CallCentral {
         correlation_id,
         request,
     }) = read_frame(peer).await
     else {
-        panic!("the capabilities must be followed by registration");
+        panic!("the welcome must be followed by registration, before any capabilities");
     };
     let CentralCall::RegisterRun(request) = *request else {
         panic!("a registration must be sent by the driver");
@@ -241,166 +245,6 @@ async fn expect_discarded_tail(peer: Peer, probe: &SocketProbe) {
     );
 }
 
-#[derive(Clone, Copy, Debug)]
-enum AnnouncementEnd {
-    Timeout,
-    SettingsChanged,
-    Shutdown,
-}
-
-#[tokio::test]
-async fn partial_announcement_is_discarded_after_timeout() {
-    check_announcement_ending(AnnouncementEnd::Timeout).await;
-}
-
-#[tokio::test]
-async fn partial_announcement_is_discarded_after_settings_change() {
-    check_announcement_ending(AnnouncementEnd::SettingsChanged).await;
-}
-
-#[tokio::test]
-async fn partial_announcement_is_discarded_after_shutdown() {
-    check_announcement_ending(AnnouncementEnd::Shutdown).await;
-}
-
-async fn check_announcement_ending(ending: AnnouncementEnd) {
-    let fixture = HeartbeatFixture::new();
-    let mut driver = fresh_driver(&fixture, 1);
-    let attempt = start_attempt(&mut driver, 1);
-    let (settings_sender, mut settings) = watch::channel(test_settings());
-    let (shutdown_sender, mut shutdown) = watch::channel(false);
-    let mut control = Control {
-        settings: &mut settings,
-        shutdown: &mut shutdown,
-        observed: test_settings(),
-    };
-    let (lane, mut lane_owner) = link_lane_channel();
-    let transport = BufferedFixture::with_clock(fixture.clock.clone(), 1).await;
-    let probe = SocketProbe::default();
-    let mut peer = WebSocketStream::from_raw_socket(transport.peer, Role::Server, None).await;
-    let mut drive = Box::pin(driver.drive_socket(
-        ProbedSocket {
-            socket: transport.socket,
-            clock: &fixture.clock,
-            boundary: &transport.boundary,
-            probe: &probe,
-        },
-        &attempt,
-        &1,
-        SocketAttemptTiming {
-            started: elapsed_tick(0),
-            writes: &transport.boundary,
-        },
-        &mut control,
-        &mut lane_owner,
-    ));
-    send_welcome(&mut peer, &fixture, 120).await;
-    assert!(drive.as_mut().now_or_never().is_none());
-    assert_eq!(transport.crossed.load(Ordering::Relaxed), 1);
-    assert!(lane.watch_admitted().borrow().is_none());
-
-    match ending {
-        AnnouncementEnd::Timeout => fixture
-            .clock
-            .advance(
-                link_frame_write_deadline(elapsed_tick(0))
-                    .saturating_duration_since(elapsed_tick(0)),
-            )
-            .unwrap(),
-        AnnouncementEnd::SettingsChanged => {
-            settings_sender.send_replace(DriverSettings {
-                binding: Some(2),
-                ..test_settings()
-            });
-        }
-        AnnouncementEnd::Shutdown => {
-            shutdown_sender.send_replace(true);
-        }
-    }
-    // Teardown must still discard after the old writer becomes writable.
-    transport.remaining.store(1024, Ordering::Relaxed);
-    let result = drive.as_mut().now_or_never().unwrap();
-    drop(drive);
-    assert!(
-        matches!(
-            (ending, result),
-            (AnnouncementEnd::Timeout, Ok(()))
-                | (
-                    AnnouncementEnd::SettingsChanged,
-                    Err(Interrupted::SettingsChanged)
-                )
-                | (AnnouncementEnd::Shutdown, Err(Interrupted::Stopped))
-        ),
-        "unexpected attempt result for {ending:?}"
-    );
-    assert!(lane.watch_admitted().borrow().is_none());
-    assert!(
-        lane.next_event().now_or_never().is_none(),
-        "no admission event for {ending:?}"
-    );
-    assert!(transport.boundary.must_discard());
-    expect_discarded_tail(peer, &probe).await;
-
-    let binding = if matches!(ending, AnnouncementEnd::SettingsChanged) {
-        2
-    } else {
-        1
-    };
-    if matches!(ending, AnnouncementEnd::Timeout) {
-        let retry = driver.client.next_deadline().unwrap();
-        fixture
-            .clock
-            .advance(retry.saturating_duration_since(fixture.clock.monotonic_now()))
-            .unwrap();
-    } else {
-        driver = fresh_driver(&fixture, binding);
-    }
-    // Shutdown ends the old driver. Exercise a fresh owner in that case.
-    let (lane, mut lane_owner) = if matches!(ending, AnnouncementEnd::Shutdown) {
-        link_lane_channel()
-    } else {
-        (lane, lane_owner)
-    };
-    let replacement = start_attempt(&mut driver, binding);
-    assert_ne!(replacement, attempt);
-    let transport = BufferedFixture::with_clock(fixture.clock.clone(), 1).await;
-    let observed = DriverSettings {
-        binding: Some(binding),
-        ..test_settings()
-    };
-    let (_settings_sender, mut settings) = watch::channel(observed.clone());
-    let (shutdown_sender, mut shutdown) = watch::channel(false);
-    let mut control = Control {
-        settings: &mut settings,
-        shutdown: &mut shutdown,
-        observed,
-    };
-    let mut peer = WebSocketStream::from_raw_socket(transport.peer, Role::Server, None).await;
-    let mut drive = Box::pin(driver.drive_socket(
-        transport.socket,
-        &replacement,
-        &binding,
-        SocketAttemptTiming {
-            started: fixture.clock.monotonic_now(),
-            writes: &transport.boundary,
-        },
-        &mut control,
-        &mut lane_owner,
-    ));
-    send_welcome(&mut peer, &fixture, 120).await;
-    assert!(drive.as_mut().now_or_never().is_none());
-    assert_eq!(transport.crossed.load(Ordering::Relaxed), 1);
-    assert!(lane.watch_admitted().borrow().is_none());
-    transport.remaining.store(1024, Ordering::Relaxed);
-    assert!(drive.as_mut().now_or_never().is_none());
-    expect_advertisement(&mut peer).await;
-    assert!(matches!(lane.next_event().now_or_never(),
-        Some(Some(LinkLaneEvent::ConnectionAdmitted(admitted))) if admitted.connection == replacement
-    ));
-    shutdown_sender.send_replace(true);
-    assert!(matches!(drive.await, Err(Interrupted::Stopped)));
-}
-
 #[tokio::test]
 async fn started_announcement_cannot_cross_authority_deadline() {
     check_finish_boundary(false, 3).await;
@@ -433,8 +277,7 @@ async fn check_finish_boundary(refusal: bool, lifetime_seconds: u64) {
         observed: test_settings(),
     };
     let (lane, mut lane_owner) = link_lane_channel();
-    let transport =
-        BufferedFixture::with_clock(fixture.clock.clone(), if refusal { 1024 } else { 1 }).await;
+    let transport = BufferedFixture::with_clock(fixture.clock.clone(), 1024).await;
     let probe = SocketProbe::default();
     let mut peer = WebSocketStream::from_raw_socket(transport.peer, Role::Server, None).await;
     let mut drive = Box::pin(driver.drive_socket(
@@ -455,17 +298,23 @@ async fn check_finish_boundary(refusal: bool, lifetime_seconds: u64) {
     ));
     send_welcome(&mut peer, &fixture, lifetime_seconds).await;
     assert!(drive.as_mut().now_or_never().is_none());
+    assert!(matches!(
+        lane.next_event().now_or_never(),
+        Some(Some(LinkLaneEvent::ConnectionAdmitted(_)))
+    ));
+    complete_registration(&mut peer).await;
     if refusal {
-        expect_advertisement(&mut peer).await;
-        assert!(matches!(
-            lane.next_event().now_or_never(),
-            Some(Some(LinkLaneEvent::ConnectionAdmitted(_)))
-        ));
+        assert!(drive.as_mut().now_or_never().is_none());
+        expect_capabilities(&mut peer).await;
         transport.remaining.store(1, Ordering::Relaxed);
         transport.crossed.store(0, Ordering::Relaxed);
         peer.send(Message::Text(UNKNOWN_CALL.into())).await.unwrap();
-        assert!(drive.as_mut().now_or_never().is_none());
+    } else {
+        // Hold the capabilities, written once the run is registered, at their first byte.
+        transport.remaining.store(1, Ordering::Relaxed);
+        transport.crossed.store(0, Ordering::Relaxed);
     }
+    assert!(drive.as_mut().now_or_never().is_none());
     assert_eq!(transport.crossed.load(Ordering::Relaxed), 1);
 
     let finish = elapsed_tick(lifetime_seconds).min(link_frame_write_deadline(elapsed_tick(0)));
@@ -524,12 +373,13 @@ async fn blocked_refusal_preserves_the_pending_command_deadline_and_discards_its
     ));
     send_welcome(&mut peer, &fixture, 120).await;
     assert!(drive.as_mut().now_or_never().is_none());
-    expect_advertisement(&mut peer).await;
     assert!(matches!(
         lane.next_event().now_or_never(),
         Some(Some(LinkLaneEvent::ConnectionAdmitted(_)))
     ));
+    complete_registration(&mut peer).await;
     assert!(drive.as_mut().now_or_never().is_none());
+    expect_capabilities(&mut peer).await;
     assert!(lane.watch_registered().borrow().is_some());
     let mut command = lane.request_status(RequestStatusCommand {
         session_proof: None,

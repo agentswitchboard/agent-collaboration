@@ -414,30 +414,20 @@ async fn first_byte_to_disposition_stays_within_the_exported_limit_during_a_bloc
     .unwrap();
     peer.send(Message::Text(welcome.into())).await.unwrap();
     assert!(open.as_mut().now_or_never().is_none());
-    assert!(
-        lane.watch_admitted().borrow().is_none(),
-        "the lane must wait for the blocked capabilities flush"
-    );
-    assert_eq!(transport.crossed.load(Ordering::Relaxed), 1);
-    transport.remaining.store(1024, Ordering::Relaxed);
-    assert!(open.as_mut().now_or_never().is_none());
     assert!(matches!(
         lane.next_event().now_or_never(),
         Some(Some(LinkLaneEvent::ConnectionAdmitted(_)))
     ));
-    let first = futures_util::StreamExt::next(&mut peer)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        first,
-        Message::Text(wire) if matches!(
-            central_link_protocol::decode_text(wire.as_str(), FrameDirection::ToCentral),
-            Ok(LinkFrame::Data(DataFrame::MacCapabilities(_)))
-        )
-    ));
+    assert_eq!(
+        transport.crossed.load(Ordering::Relaxed),
+        1,
+        "the registration write is held at its first byte"
+    );
+    transport.remaining.store(1024, Ordering::Relaxed);
+    assert!(open.as_mut().now_or_never().is_none());
     control_write::complete_registration(&mut peer).await;
     assert!(open.as_mut().now_or_never().is_none());
+    control_write::expect_capabilities(&mut peer).await;
     assert!(lane.watch_registered().borrow().is_some());
     transport.crossed.store(0, Ordering::Relaxed);
     transport.remaining.store(1, Ordering::Relaxed);

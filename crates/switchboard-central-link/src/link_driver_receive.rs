@@ -13,7 +13,9 @@ use router_clock::ClockInstant;
 use tokio_tungstenite::tungstenite::{Error as WebSocketError, Message};
 use workspace_ids::MachineId;
 
-use super::{BindingDriver, Control, Interrupted, bounded_wire_text};
+use super::{
+    BindingDriver, Control, Interrupted, bounded_wire_text, registration::RegistrationReplySettled,
+};
 use crate::{
     admitted_lane_policy::SocketReply,
     admitted_lane_socket::{AdmittedSocketLane, EventPermit},
@@ -27,7 +29,6 @@ use crate::{
 pub(super) enum SocketReceive {
     Continue,
     Close,
-    AnnounceCapabilities(AdmittedConnection),
     RefuseCall {
         correlation_id: CorrelationId,
         reason: LinkCallRefusal,
@@ -101,12 +102,19 @@ where
                 if !admitted_lane.is_registered(&attempt)
                     || admitted_lane.registration_answered_as(&correlation_id)
                 {
-                    return Ok(self.settle_registration_reply(
+                    return match self.settle_registration_reply(
                         &attempt,
                         &correlation_id,
                         &result,
                         admitted_lane,
-                    ));
+                    ) {
+                        RegistrationReplySettled::KeepSocket => Ok(true),
+                        RegistrationReplySettled::CloseSocket => Ok(false),
+                        RegistrationReplySettled::Registered => {
+                            self.announce_capabilities(socket, control, admitted_lane, writes)
+                                .await
+                        }
+                    };
                 }
                 let now = self.clock.monotonic_now();
                 if self
@@ -120,15 +128,6 @@ where
                 }
                 Ok(true)
             }
-            SocketReceive::AnnounceCapabilities(admission) => {
-                let frame = DataFrame::MacCapabilities(MacCapabilities {
-                    handled_calls: admitted_lane.handled_mac_calls().clone(),
-                });
-                let flushed = self
-                    .write_socket_control(frame, socket, control, admitted_lane, writes)
-                    .await?;
-                Ok(flushed && admitted_lane.admit(admission))
-            }
             SocketReceive::RefuseCall {
                 correlation_id,
                 reason,
@@ -141,6 +140,28 @@ where
                     .await
             }
         }
+    }
+
+    /// Tells Central which Mac calls this socket handles, once its run is registered:
+    /// the socket admits a Mac call only after registration, so Central learns it may
+    /// call (and recover approval notices and endings) only when a call can be admitted.
+    /// Every later frame on this socket is read after this write, so no Mac call can reach
+    /// the socket while it is announced but unregistered.
+    async fn announce_capabilities(
+        &mut self,
+        socket: &mut (impl Sink<Message, Error = WebSocketError> + Unpin),
+        control: &mut Control<'_, Binding>,
+        admitted_lane: &mut AdmittedSocketLane<'_>,
+        writes: &WireWriteFence,
+    ) -> Result<bool, Interrupted> {
+        let frame = DataFrame::MacCapabilities(MacCapabilities {
+            handled_calls: admitted_lane.handled_mac_calls().clone(),
+        });
+        let flushed = self
+            .write_socket_control(frame, socket, control, admitted_lane, writes)
+            .await?;
+        self.publish_status();
+        Ok(flushed)
     }
 
     async fn write_socket_control(
@@ -295,13 +316,19 @@ where
                 if self.state.renewal_deadline().is_none() {
                     return SocketReceive::Continue;
                 }
-                SocketReceive::AnnounceCapabilities(AdmittedConnection {
+                // Admit the socket now; its Mac capabilities wait for its registered run.
+                let admitted = admitted_lane.admit(AdmittedConnection {
                     connection: attempt.clone(),
                     clock_anchor: WelcomeClockAnchor {
                         central_time,
                         observed_at: now,
                     },
-                })
+                });
+                if admitted {
+                    SocketReceive::Continue
+                } else {
+                    SocketReceive::Close
+                }
             }
             ClientEvent::TokenRenewal {
                 correlation_id,

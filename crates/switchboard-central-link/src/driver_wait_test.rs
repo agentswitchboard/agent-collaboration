@@ -66,13 +66,9 @@ async fn a_registration_retry_is_published_only_once_no_heartbeat_waits_for_its_
     ));
     send_welcome(&mut peer, &fixture, 120).await;
     assert!(drive.as_mut().now_or_never().is_none());
-    assert!(matches!(
-        read_frame(&mut peer).await,
-        LinkFrame::Data(DataFrame::MacCapabilities(_))
-    ));
     let LinkFrame::Data(DataFrame::CallCentral { request, .. }) = read_frame(&mut peer).await
     else {
-        panic!("the capabilities must be followed by the run registration");
+        panic!("the welcome must be followed by the run registration");
     };
     assert!(matches!(*request, CentralCall::RegisterRun(_)));
     assert_eq!(*waits.borrow(), DriverWait::Busy);
@@ -148,13 +144,13 @@ async fn a_registered_socket_is_idle_only_while_no_heartbeat_waits_for_its_pong(
     ));
     send_welcome(&mut peer, &fixture, 120).await;
     assert!(drive.as_mut().now_or_never().is_none());
+    assert_eq!(*waits.borrow(), DriverWait::Busy);
+    complete_registration(&mut peer).await;
+    assert!(drive.as_mut().now_or_never().is_none());
     assert!(matches!(
         read_frame(&mut peer).await,
         LinkFrame::Data(DataFrame::MacCapabilities(_))
     ));
-    assert_eq!(*waits.borrow(), DriverWait::Busy);
-    complete_registration(&mut peer).await;
-    assert!(drive.as_mut().now_or_never().is_none());
 
     // Assert: registered, with nothing in flight, the driver is idle.
     assert_eq!(

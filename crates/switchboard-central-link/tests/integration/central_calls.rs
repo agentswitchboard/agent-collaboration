@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use central_link_client::ReadyLinkLane;
 use central_link_protocol::{
-    CentralCall, CentralCallReply, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal,
-    LinkFrame, MacWorkCall, MacWorkRpc, MachineLinkCloseCode, TokenRenewalResult, TypedCallResult,
+    CentralCall, CentralCallReply, CorrelationId, DataFrame, FrameDirection, HandledMacCalls,
+    LinkCallRefusal, LinkFrame, MacWorkCall, MacWorkRpc, MachineLinkCloseCode, TokenRenewalResult,
+    TypedCallResult,
     approval_rpc::RegisterRunReply,
     decode_text, encode_text,
     session_lifecycle_rpc::{EndFleetSessionRpc, RegisterFleetSessionRpc},
@@ -138,6 +139,7 @@ async fn work_waits_for_registration_and_three_kinds_of_wrong_reply_leave_it_pen
         RegisterRunReply::Registered {},
     )
     .await;
+    super::expect_capabilities(&mut socket, HandledMacCalls::default()).await;
     lane.watch_registered()
         .wait_for(Option::is_some)
         .await

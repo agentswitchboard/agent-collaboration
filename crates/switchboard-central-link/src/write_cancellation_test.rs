@@ -29,7 +29,10 @@ use workspace_model::central_mail::{
 
 use super::{
     HeartbeatFixture,
-    control_write::{expect_advertisement, fresh_driver, read_frame, send_welcome, start_attempt},
+    control_write::{
+        complete_registration, expect_capabilities, fresh_driver, read_frame, send_welcome,
+        start_attempt,
+    },
     elapsed_tick, test_settings,
 };
 use crate::{
@@ -231,8 +234,9 @@ async fn check_termination(
         }
     });
     assert!(poll_driver(&turns).await);
-    expect_advertisement(&mut peer).await;
+    complete_registration(&mut peer).await;
     assert!(poll_driver(&turns).await);
+    expect_capabilities(&mut peer).await;
     assert!(lane.watch_registered().borrow().is_some());
     let admitted = lane.watch_admitted().borrow().clone().unwrap();
     crossed.store(0, Ordering::Relaxed);
