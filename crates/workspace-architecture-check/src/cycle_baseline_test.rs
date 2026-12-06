@@ -256,3 +256,47 @@ fn malformed_components_and_edges_are_rejected() {
         assert!(CycleBaseline::from_json(json).is_err(), "accepted {json}");
     }
 }
+
+#[test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Assert the contract; propagate fixture errors."
+)]
+fn scoped_baseline_ignores_unscanned_packages_and_enforces_selected_ones()
+-> Result<(), crate::ArchitectureError> {
+    let baseline = CycleBaseline::from_json(
+        r#"{
+  "demo-package":[{"modules":["demo::a","demo::b"],"edges":[{"from":"demo::a","to":"demo::b"},{"from":"demo::b","to":"demo::a"}]}],
+  "untouched-package":[{"modules":["u::a","u::b"],"edges":[{"from":"u::a","to":"u::b"},{"from":"u::b","to":"u::a"}]}]
+}"#,
+    )?;
+    let selected = std::collections::BTreeSet::from(["demo-package".to_owned()]);
+    assert!(
+        baseline
+            .scoped_to(&selected)
+            .compare(&two_module_cycle()?)
+            .is_ok()
+    );
+
+    let new_selected =
+        std::collections::BTreeSet::from(["demo-package".to_owned(), "brand-new".to_owned()]);
+    let mut with_cycle = two_module_cycle()?;
+    with_cycle.insert(
+        "brand-new".to_owned(),
+        vec![ModuleGraph::from_dot(
+            r#"digraph {
+    "brand_new::a::First" -> "brand_new::b::Second" [label="uses"];
+    "brand_new::b::Second" -> "brand_new::a::First" [label="uses"];
+}"#,
+            "brand_new",
+        )?],
+    );
+    assert!(
+        baseline
+            .scoped_to(&new_selected)
+            .compare(&with_cycle)
+            .expect_err("new cycle inside scoped package must still fail")
+            .has_growth()
+    );
+    Ok(())
+}

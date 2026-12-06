@@ -1,4 +1,6 @@
-use super::{TargetSelector, WorkspaceMetadata, workspace_targets};
+use std::collections::BTreeSet;
+
+use super::{TargetSelector, WorkspaceMetadata, workspace_targets, workspace_targets_for};
 
 #[test]
 #[expect(
@@ -45,6 +47,36 @@ fn metadata_selects_members_libs_and_all_bin_only_targets() -> Result<(), serde_
             ("cdylib", "dynamic", "lib"),
             ("library", "library", "lib"),
         ]
+    );
+    Ok(())
+}
+
+#[test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Assert the contract; propagate fixture errors."
+)]
+fn package_filter_selects_requested_members_and_rejects_unknown_names()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = r#"{
+  "workspace_members":["lib-id","bin-id"],
+  "packages":[
+    {"id":"lib-id","name":"library","targets":[{"name":"library","kind":["lib"]}]},
+    {"id":"bin-id","name":"bin-only","targets":[{"name":"first-bin","kind":["bin"]}]}
+  ]
+}"#;
+    let selected = BTreeSet::from(["bin-only".to_owned()]);
+    let targets = workspace_targets_for(serde_json::from_str(fixture)?, Some(&selected))?;
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].package_name, "bin-only");
+
+    let unknown = BTreeSet::from(["bin-only".to_owned(), "does-not-exist".to_owned()]);
+    let error = workspace_targets_for(serde_json::from_str(fixture)?, Some(&unknown))
+        .err()
+        .ok_or("unknown package filter must fail")?;
+    assert!(
+        matches!(error, crate::ArchitectureError::UnknownPackages(ref names) if names == "does-not-exist"),
+        "unexpected error: {error}"
     );
     Ok(())
 }
