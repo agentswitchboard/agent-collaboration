@@ -7,7 +7,9 @@ use futures_util::{Sink, Stream};
 use tokio_tungstenite::tungstenite::{Error as WebSocketError, Message};
 
 use super::{
-    BindingDriver, Control, Interrupted, SocketAttemptTiming, delivery_stall_deadline, sleep_if_due,
+    BindingDriver, Control, Interrupted, SocketAttemptTiming, delivery_stall_deadline,
+    mac_calls::{ReplyWindow, ReplyWrite},
+    sleep_if_due,
 };
 use crate::{
     admitted_lane_socket::AdmittedSocketLane,
@@ -280,15 +282,17 @@ where
                     }
                 }
                 SocketInput::MacCallReply => {
-                    if !self
+                    if self
                         .write_mac_call_reply(
                             socket,
                             control,
                             admitted_lane,
                             timing.writes,
                             delivery_stall_at,
+                            ReplyWindow::Serving,
                         )
                         .await?
+                        == ReplyWrite::Close
                     {
                         self.close(attempt, None);
                         return Ok(());

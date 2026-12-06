@@ -429,8 +429,32 @@ fn draw_arrival(case: &hegel::TestCase) -> Arrival {
     }
 }
 
-#[hegel::test(test_cases = 200)]
-fn every_arrival_matches_the_admission_model(case: hegel::TestCase) {
+#[path = "mac_call_notice_cap_reached.rs"]
+mod reached;
+use reached::Reached;
+
+#[test]
+fn every_arrival_matches_the_admission_model_and_reaches_every_outcome() {
+    // Act
+    let mut reached = Reached::default();
+    hegel::Hegel::new(|case: hegel::TestCase| admission_history(&case, &mut reached))
+        .settings(hegel::Settings::new().test_cases(200))
+        .run();
+
+    // Assert: the campaign reached every outcome of the admission order, for all four kinds.
+    assert!(reached.duplicate > 0, "{reached:?}");
+    assert!(reached.seen_bound_closed > 0, "{reached:?}");
+    assert!(reached.unannounced_refused > 0, "{reached:?}");
+    assert!(reached.wrong_target_refused > 0, "{reached:?}");
+    assert!(reached.notice_cap_refused > 0, "{reached:?}");
+    assert!(reached.shared_cap_closed > 0, "{reached:?}");
+    assert!(
+        reached.handed_over.iter().all(|count| *count > 0),
+        "{reached:?}"
+    );
+}
+
+fn admission_history(case: &hegel::TestCase, reached: &mut Reached) {
     // Arrange: the lane announces endings, notices and schedule starts, not creates.
     let mut lane = Lane::new(
         43,
@@ -446,14 +470,15 @@ fn every_arrival_matches_the_admission_model(case: hegel::TestCase) {
 
     for _ in 0..steps {
         // Act / Assert
-        match case.draw(gs::integers::<u8>().min_value(0).max_value(9)) {
+        match case.draw(gs::integers::<u8>().min_value(0).max_value(10)) {
             0..=4 => {
-                let arrival = draw_arrival(&case);
+                let arrival = draw_arrival(case);
                 let index = next_index;
                 next_index += 1;
                 let expected = model.expect(index, arrival);
                 let actual = lane.arrive(index, call_for(&lane, arrival));
                 assert_eq!(actual, expected, "{arrival:?} at {index}");
+                reached.record(arrival, actual, model.seen.len());
                 if actual == MacCallArrival::CloseConnection {
                     return;
                 }
@@ -466,9 +491,14 @@ fn every_arrival_matches_the_admission_model(case: hegel::TestCase) {
                             .min_value(0)
                             .max_value(next_index - 1),
                     );
-                    let arrival = draw_arrival(&case);
+                    let arrival = draw_arrival(case);
                     let expected = model.expect(index, arrival);
-                    assert_eq!(lane.arrive(index, call_for(&lane, arrival)), expected);
+                    let actual = lane.arrive(index, call_for(&lane, arrival));
+                    assert_eq!(actual, expected);
+                    reached.record(arrival, actual, model.seen.len());
+                    if actual == MacCallArrival::CloseConnection {
+                        return;
+                    }
                 }
             }
             6 => {
@@ -480,8 +510,25 @@ fn every_arrival_matches_the_admission_model(case: hegel::TestCase) {
                     let expected = model.expect(index, Arrival::UnannouncedCreate);
                     let actual = lane.arrive(index, lane.create());
                     assert_eq!(actual, expected, "burst call {index}");
+                    reached.record(Arrival::UnannouncedCreate, actual, model.seen.len());
                     if actual == MacCallArrival::CloseConnection {
                         assert_eq!(model.seen.len(), SEEN_BOUND);
+                        return;
+                    }
+                }
+            }
+            7 => {
+                // A burst of announced arrivals with nothing settled, toward the shared limit.
+                let burst = case.draw(gs::integers::<usize>().min_value(1).max_value(70));
+                for _ in 0..burst {
+                    let arrival = draw_arrival(case);
+                    let index = next_index;
+                    next_index += 1;
+                    let expected = model.expect(index, arrival);
+                    let actual = lane.arrive(index, call_for(&lane, arrival));
+                    assert_eq!(actual, expected, "{arrival:?} at {index}");
+                    reached.record(arrival, actual, model.seen.len());
+                    if actual == MacCallArrival::CloseConnection {
                         return;
                     }
                 }

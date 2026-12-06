@@ -1,8 +1,10 @@
 //! `approvals/DEL-15` R48 through the compiled CLI: `approval decide` and `approval pass-on`
 //! without `--operation-id` send a UUIDv7 minted before the request leaves. When the Router
 //! answers something the CLI cannot read (a malformed `200 application/json`, a `500`), the
-//! write may have taken effect, so the CLI prints that exact id as a lost write (exit 3). A
-//! pre-tool `400` proves nothing ran and stays a definite refusal with no id.
+//! write may have taken effect, so the CLI prints that exact id as a lost write (exit 3). So
+//! does an MCP tool error that does not declare no effect: undecodable structured content, or
+//! `effect: "unknown"`. A pre-tool `400`, or a tool error declaring `effect: "none"`, proves
+//! nothing ran and stays a definite refusal with no id.
 //!
 //! The Router here is a raw HTTP responder on the service socket, answering exactly the bytes
 //! each case needs.
@@ -121,7 +123,7 @@ fn approval(directory: &Path, words: &[&str]) -> (Option<i32>, Value, String) {
 }
 
 #[test]
-fn an_unreadable_reply_prints_the_sent_id_and_a_pre_tool_400_prints_none() {
+fn an_unreadable_reply_prints_the_sent_id_and_a_no_effect_refusal_prints_none() {
     let cases = [
         (
             "200 OK",
@@ -131,6 +133,27 @@ fn an_unreadable_reply_prints_the_sent_id_and_a_pre_tool_400_prints_none() {
         ),
         ("500 Internal Server Error", "text/plain", "failed", true),
         ("400 Bad Request", "text/plain", "bad request", false),
+        // An MCP tool error whose structured content is no approval refusal.
+        (
+            "200 OK",
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"?"}],"structuredContent":{"unexpected":true},"isError":true}}"#,
+            true,
+        ),
+        // The listener's tool error for a call abandoned at shutdown: effect unknown.
+        (
+            "200 OK",
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"stopped"}],"structuredContent":{"mcpResult":"error","kind":"unavailable","stage":"shutdown","effect":"unknown","message":"stopped"},"isError":true}}"#,
+            true,
+        ),
+        // A tool error that declares nothing took effect.
+        (
+            "200 OK",
+            "application/json",
+            r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"invalid"}],"structuredContent":{"mcpResult":"error","kind":"protocolViolation","stage":"validation","effect":"none","message":"invalid"},"isError":true}}"#,
+            false,
+        ),
     ];
     for (status, content_type, body, uncertain) in cases {
         for words in [

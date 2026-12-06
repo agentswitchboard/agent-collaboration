@@ -27,7 +27,6 @@ mod interactive_session_bearers;
 pub(crate) use interactive_session_bearers::HostInteractiveSessionBearers;
 #[cfg(any(test, feature = "test-support"))]
 pub use interactive_session_bearers::HostInteractiveSessionBearers;
-mod approval_notice_queue;
 mod explicit_app_server_restart;
 mod explicit_router_restart;
 mod external_provider_runtime;

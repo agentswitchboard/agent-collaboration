@@ -189,6 +189,108 @@ fn lost_id<Reply>(result: &ApprovalToolResult<Reply>) -> Option<ApprovalOperatio
     }
 }
 
+/// One omitted-id write (`pass_on` or decide) answered with exactly `status`/`content_type`/
+/// `body`: the id the result names as lost, if any, and the UUIDv7 the client sent.
+async fn write_answered_raw(
+    status: &'static str,
+    content_type: &'static str,
+    body: &'static str,
+    pass_on: bool,
+) -> (Result<Option<ApprovalOperationId>, ClientError>, String) {
+    let clock = manual_clock();
+    let (api, mut calls) = ScriptedApi::start_with_clock(clock.clone()).unwrap();
+    let client = client(&api, clock).await;
+    let answered = async {
+        let call = calls.next().await.unwrap();
+        let sent = call.arguments["operationId"].as_str().unwrap().to_owned();
+        call.respond_raw(status, content_type, body);
+        sent
+    };
+    let (lost, sent) = if pass_on {
+        let arguments = ApprovalPassOnArguments {
+            caller_session_id: None,
+            request_id: REQUEST.parse().unwrap(),
+            operation_id: None,
+        };
+        let (result, sent) = tokio::join!(client.approval_pass_on(arguments), answered);
+        (result.map(|result| lost_id(&result)), sent)
+    } else {
+        let (result, sent) = tokio::join!(client.approval_decide(decide(None)), answered);
+        (result.map(|result| lost_id(&result)), sent)
+    };
+    assert_eq!(
+        uuid::Uuid::parse_str(&sent).unwrap().get_version_num(),
+        7,
+        "{sent}"
+    );
+    (lost, sent)
+}
+
+/// An HTTP 200 MCP tool error whose `structuredContent` is no approval refusal and declares no
+/// effect.
+const UNDECODABLE_TOOL_ERROR: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"?"}],"structuredContent":{"unexpected":true},"isError":true}}"#;
+/// The listener's own tool error for a call it abandoned at shutdown: it may have taken effect.
+const UNKNOWN_EFFECT_TOOL_ERROR: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"stopped"}],"structuredContent":{"mcpResult":"error","kind":"unavailable","stage":"shutdown","effect":"unknown","message":"stopped"},"isError":true}}"#;
+/// A tool error that declares nothing took effect.
+const NO_EFFECT_TOOL_ERROR: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"invalid"}],"structuredContent":{"mcpResult":"error","kind":"protocolViolation","stage":"validation","effect":"none","message":"invalid"},"isError":true}}"#;
+
+#[tokio::test]
+async fn an_mcp_tool_error_that_does_not_declare_no_effect_returns_the_minted_id() {
+    for (body, uncertain) in [
+        (UNDECODABLE_TOOL_ERROR, true),
+        (UNKNOWN_EFFECT_TOOL_ERROR, true),
+        (NO_EFFECT_TOOL_ERROR, false),
+    ] {
+        for pass_on in [false, true] {
+            // Act
+            let (lost, sent) =
+                write_answered_raw("200 OK", "application/json", body, pass_on).await;
+
+            // Assert
+            if uncertain {
+                assert_eq!(lost.unwrap(), Some(sent.parse().unwrap()), "{body}");
+            } else {
+                assert!(
+                    matches!(&lost, Err(ClientError::Rejected { data: Some(data), .. })
+                        if data["kind"] == "protocolViolation" && data["effect"] == "none"),
+                    "{body}: {lost:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_read_answered_with_an_uncertain_tool_error_stays_an_error() {
+    // Arrange
+    let clock = manual_clock();
+    let (api, mut calls) = ScriptedApi::start_with_clock(clock.clone()).unwrap();
+    let client = client(&api, clock).await;
+
+    // Act
+    let answered = async {
+        calls.next().await.unwrap().respond_raw(
+            "200 OK",
+            "application/json",
+            UNKNOWN_EFFECT_TOOL_ERROR,
+        );
+    };
+    let (result, ()) = tokio::join!(
+        client.approval_list(ApprovalListArguments {
+            caller_session_id: None,
+            cursor: None,
+        }),
+        answered
+    );
+
+    // Assert: a read never invents a lost write.
+    assert!(
+        matches!(&result, Err(ClientError::Protocol(message))
+            if *message == TOOL_FAILURE_UNCERTAIN),
+        "{result:?}"
+    );
+}
+
 #[tokio::test]
 async fn an_unreadable_reply_to_either_write_returns_its_minted_id_and_a_pre_tool_4xx_does_not() {
     // (status line, content type, body, whether the write may have reached a tool)
@@ -205,37 +307,10 @@ async fn an_unreadable_reply_to_either_write_returns_its_minted_id_and_a_pre_too
     ];
     for (status, content_type, body, uncertain) in answers {
         for pass_on in [false, true] {
-            // Arrange
-            let clock = manual_clock();
-            let (api, mut calls) = ScriptedApi::start_with_clock(clock.clone()).unwrap();
-            let client = client(&api, clock).await;
-            let answered = async {
-                let call = calls.next().await.unwrap();
-                let sent = call.arguments["operationId"].as_str().unwrap().to_owned();
-                call.respond_raw(status, content_type, body);
-                sent
-            };
-
             // Act
-            let (lost, sent) = if pass_on {
-                let arguments = ApprovalPassOnArguments {
-                    caller_session_id: None,
-                    request_id: REQUEST.parse().unwrap(),
-                    operation_id: None,
-                };
-                let (result, sent) = tokio::join!(client.approval_pass_on(arguments), answered);
-                (result.map(|result| lost_id(&result)), sent)
-            } else {
-                let (result, sent) = tokio::join!(client.approval_decide(decide(None)), answered);
-                (result.map(|result| lost_id(&result)), sent)
-            };
+            let (lost, sent) = write_answered_raw(status, content_type, body, pass_on).await;
 
             // Assert
-            assert_eq!(
-                uuid::Uuid::parse_str(&sent).unwrap().get_version_num(),
-                7,
-                "{sent}"
-            );
             if uncertain {
                 assert_eq!(
                     lost.unwrap(),
@@ -255,6 +330,33 @@ async fn an_unreadable_reply_to_either_write_returns_its_minted_id_and_a_pre_too
 }
 
 #[test]
+fn only_a_tool_error_declaring_no_effect_is_a_definite_rejection() {
+    for definite in [
+        json!({"kind": "authenticationRequired", "effect": "none", "message": "m"}),
+        json!({"kind": "overloaded", "effect": "none", "message": "m"}),
+        json!({"kind": "newRefusal", "effects": {"mutation": "none"}, "message": "m"}),
+    ] {
+        assert!(
+            !may_have_reached_the_router(&unrecognised_tool_failure(definite.clone())),
+            "{definite}"
+        );
+    }
+    for uncertain in [
+        json!({"kind": "unavailable", "effect": "unknown", "message": "m"}),
+        json!({"kind": "newRefusal", "effects": {"mutation": "unknown"}, "message": "m"}),
+        json!({"kind": "newRefusal", "message": "m"}),
+        json!({"effect": ["none"]}),
+        json!("none"),
+        json!(null),
+    ] {
+        assert!(
+            may_have_reached_the_router(&unrecognised_tool_failure(uncertain.clone())),
+            "{uncertain}"
+        );
+    }
+}
+
+#[test]
 fn only_uncertain_endings_become_a_lost_write() {
     let id: ApprovalOperationId = SUPPLIED_OPERATION.parse().unwrap();
     let recovered = |error: ClientError| lost_write_recovers::<()>(Err(error), id.clone());
@@ -265,6 +367,7 @@ fn only_uncertain_endings_become_a_lost_write() {
         ClientError::Transport(std::io::ErrorKind::UnexpectedEof.into()),
         ClientError::Protocol("API stream ended without an answer"),
         ClientError::Protocol(crate::api_connection::REPLY_UNREADABLE),
+        ClientError::Protocol(TOOL_FAILURE_UNCERTAIN),
     ] {
         assert_eq!(recovered(uncertain).unwrap(), lost_write(id.clone()));
     }

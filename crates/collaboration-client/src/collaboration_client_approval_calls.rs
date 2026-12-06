@@ -100,10 +100,36 @@ impl CollaborationClient {
             ToolAnswer::Success(value) => serde_json::from_value(value)
                 .map_err(|_| ClientError::Protocol("invalid approval tool result")),
             ToolAnswer::Failure(value) => ApprovalToolResult::<Reply>::deserialize(&value)
-                .map_err(|_| rejection_from_tool_failure(value)),
+                .map_err(|_| unrecognised_tool_failure(value)),
         }
     }
 }
+
+/// A tool error that is not one of the approval family's typed refusals. Only an error that
+/// itself declares nothing took effect (the gate's refusals, admission overload, argument
+/// validation) is a definite rejection. Any other — `effect: "unknown"` (the listener
+/// abandoning a call at shutdown), no effect at all, or a shape this client cannot read —
+/// may follow a write that committed, so it is the unreadable answer it is.
+fn unrecognised_tool_failure(failure: serde_json::Value) -> ClientError {
+    if declares_no_effect(&failure) {
+        rejection_from_tool_failure(failure)
+    } else {
+        ClientError::Protocol(TOOL_FAILURE_UNCERTAIN)
+    }
+}
+
+/// Whether a tool error declares, in either of the Router's effect fields, that nothing took
+/// effect.
+fn declares_no_effect(failure: &serde_json::Value) -> bool {
+    let no_effect = |effect: Option<&serde_json::Value>| {
+        effect.and_then(serde_json::Value::as_str) == Some("none")
+    };
+    no_effect(failure.get("effect")) || no_effect(failure.pointer("/effects/mutation"))
+}
+
+/// The Router answered a tool error that does not show nothing took effect.
+pub(crate) const TOOL_FAILURE_UNCERTAIN: &str =
+    "API tool error does not show whether the call took effect";
 
 /// A write whose exchange ended without an answer may have committed: it is answered as the
 /// lost write it is, naming its id. A failure that proves the request never reached the
@@ -131,13 +157,15 @@ fn may_have_reached_the_router(error: &ClientError) -> bool {
                 | std::io::ErrorKind::PermissionDenied
                 | std::io::ErrorKind::AddrNotAvailable
         ),
-        // A garbled or missing answer after the request was accepted is no proof of no effect;
-        // only the HTTP layer's own refusals (the bearer gate, a refused request) are.
+        // A garbled or missing answer after the request was accepted, or a tool error that does
+        // not declare no effect, is no proof of no effect; only the HTTP layer's own refusals
+        // (the bearer gate, a refused request) are.
         ClientError::Protocol(message) => !matches!(
             *message,
             crate::api_connection::BEARER_REFUSED | crate::api_connection::REQUEST_REFUSED
         ),
-        // Each of these is decided before the request is sent, or is the Router's own answer.
+        // Each of these is decided before the request is sent, or is the Router's own answer
+        // declaring that nothing took effect.
         ClientError::InvalidRequest(_)
         | ClientError::UnsupportedCapability(_)
         | ClientError::Discovery { .. }

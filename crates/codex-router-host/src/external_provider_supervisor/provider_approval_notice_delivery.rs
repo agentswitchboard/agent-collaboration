@@ -7,7 +7,8 @@
 //! `credentials.sqlite`, never by reading the Central id as a local one. A session this Mac
 //! does not hold live answers `NotHere`. An idle run gets one id-only prompt, fenced to the run
 //! it was resolved on, and `Received` follows its acceptance. A busy run keeps the id in its
-//! bounded queue (`approval_notice_queue`), which answers `Received` at once and is drained as
+//! bounded queue (`provider_session_machines::approval_notice_queue`, the pure policy; this
+//! adapter only holds it and runs its watcher), which answers `Received` at once and is drained as
 //! one batched prompt at the run's next idle boundary. A replaced run's queue is dropped, never
 //! moved onto the replacement: Central alone keeps unread notices and offers them again. No
 //! prompt carries offer content: the parent reads the request itself through the approval
@@ -16,11 +17,13 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use collaboration_protocol::{
-    ConversationOperationFailure, OperationId, ProviderOperationEffect, SessionRef,
+    ConversationOperationFailure, ConversationOperationFailureKind, OperationId,
+    ProviderOperationEffect, SessionRef,
 };
 use futures_util::future::BoxFuture;
 use provider_session_machines::{
     SessionGeneration,
+    approval_notice_queue::{AfterDrain, BusyNotices, DrainSettlement, NoticeBatch, Retained},
     session_lifecycle_machine::SessionLifecycle,
     session_owner::{OwnerAddress, RevokeReason, SessionSnapshot},
     session_turn_machine::SessionTurn,
@@ -33,7 +36,6 @@ use tokio::sync::watch;
 
 use super::super::{ExternalProviderSupervisor, PromptBusyPolicy, ProviderPromptContentsRequest};
 use crate::{
-    approval_notice_queue::{AfterDrain, BusyNotices, DrainSettlement, NoticeBatch, Retained},
     session_owner_calls::InputAcceptance,
     session_owner_notice::{NoticePlacement, NoticeRun, notice_waits_for_session},
 };
@@ -74,15 +76,25 @@ impl PartialOrd for ParentRun {
     }
 }
 
-/// A case's pauses inside the notice port, at the two points where its state can move under
-/// it: the owner replacing the run, and Central offering a notice again.
+/// A case's pauses inside the notice port, at the points where its state can move under it:
+/// the owner replacing or closing the run, the run turning busy, and Central offering a notice
+/// again.
 #[cfg(any(test, feature = "test-support"))]
 pub trait NoticeDeliveryPauses: Send + Sync {
     /// After the notice resolved the parent's run as busy and before it is kept for that run.
     fn before_retain(&self, request_id: &ApprovalRequestId) -> BoxFuture<'static, ()>;
 
-    /// After a batched prompt's submission ended and before the queue records how.
-    fn before_drain_settles(&self, batch: &[ApprovalRequestId]) -> BoxFuture<'static, ()>;
+    /// After the watcher took a batch at the run's idle boundary and before its prompt is
+    /// submitted.
+    fn before_drain_submits(&self, batch: &[ApprovalRequestId]) -> BoxFuture<'static, ()>;
+
+    /// After a batched prompt's submission ended as `settlement` and before the queue records
+    /// it.
+    fn before_drain_settles(
+        &self,
+        batch: &[ApprovalRequestId],
+        settlement: DrainSettlement,
+    ) -> BoxFuture<'static, ()>;
 }
 
 /// How many times one notice re-resolves the parent's run after finding it replaced
@@ -353,6 +365,10 @@ impl ApprovalNoticeAdapter {
             let Some(batch) = taken else {
                 return;
             };
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(pauses) = &self.0.pauses {
+                pauses.before_drain_submits(batch.ids()).await;
+            }
             let settlement = match self
                 .submit(&target, run, batched_notice_prompt(&batch))
                 .await
@@ -370,7 +386,7 @@ impl ApprovalNoticeAdapter {
             };
             #[cfg(any(test, feature = "test-support"))]
             if let Some(pauses) = &self.0.pauses {
-                pauses.before_drain_settles(batch.ids()).await;
+                pauses.before_drain_settles(batch.ids(), settlement).await;
             }
             let after = self.queues().settle(&session, run, batch, settlement);
             match after {
@@ -491,6 +507,14 @@ fn drain_settlement(
             reason: Some(RevokeReason::NotLoaded),
         }) => DrainSettlement::Terminal,
         Ok(InputAcceptance::Unsent { .. } | InputAcceptance::QueuePlanChanged) => {
+            DrainSettlement::BusyRace
+        }
+        // `RefuseBusy` on a run that turned busy first: the run took nothing, and the batch
+        // waits for its next idle boundary.
+        Err(error)
+            if error.kind == ConversationOperationFailureKind::Busy
+                && error.effect == ProviderOperationEffect::None =>
+        {
             DrainSettlement::BusyRace
         }
         Err(error) if error.effect == ProviderOperationEffect::None => DrainSettlement::Definite,

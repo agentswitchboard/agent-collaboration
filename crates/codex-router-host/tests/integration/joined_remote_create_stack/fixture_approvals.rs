@@ -27,6 +27,7 @@ use collaboration_service::collaboration_application::{
     message_operations::{MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission},
 };
 use futures_util::future::BoxFuture;
+use provider_session_machines::approval_notice_queue::DrainSettlement;
 use router_clock::RuntimeClock;
 use serde_json::Value;
 use switchboard_message_system::{
@@ -290,19 +291,33 @@ impl NoticePause {
     }
 }
 
-/// The Host notice port's two pause points: after a notice resolved a busy run and before it
-/// is kept, and after a batched prompt's submission ended and before its settlement.
+/// The Host notice port's pause points: after a notice resolved a busy run and before it is
+/// kept, after the watcher took a batch and before its prompt is submitted, and after that
+/// submission ended and before its settlement. Every settlement a real submission produced is
+/// recorded with its batch.
 pub(in super::super) struct NoticePauses {
     pub(in super::super) before_retain: NoticePause,
+    pub(in super::super) before_drain_submits: NoticePause,
     pub(in super::super) before_drain_settles: NoticePause,
+    settlements: std::sync::Mutex<Vec<(Vec<ApprovalRequestId>, DrainSettlement)>>,
 }
 
 impl NoticePauses {
     pub(super) fn open() -> Arc<Self> {
         Arc::new(Self {
             before_retain: NoticePause::open(),
+            before_drain_submits: NoticePause::open(),
             before_drain_settles: NoticePause::open(),
+            settlements: std::sync::Mutex::default(),
         })
+    }
+
+    /// Every batch a drain submitted, with how its submission ended, in settlement order.
+    pub(in super::super) fn settlements(&self) -> Vec<(Vec<ApprovalRequestId>, DrainSettlement)> {
+        self.settlements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -311,7 +326,19 @@ impl codex_router_host::NoticeDeliveryPauses for NoticePauses {
         self.before_retain.pass(vec![request_id.clone()])
     }
 
-    fn before_drain_settles(&self, batch: &[ApprovalRequestId]) -> BoxFuture<'static, ()> {
+    fn before_drain_submits(&self, batch: &[ApprovalRequestId]) -> BoxFuture<'static, ()> {
+        self.before_drain_submits.pass(batch.to_vec())
+    }
+
+    fn before_drain_settles(
+        &self,
+        batch: &[ApprovalRequestId],
+        settlement: DrainSettlement,
+    ) -> BoxFuture<'static, ()> {
+        self.settlements
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((batch.to_vec(), settlement));
         self.before_drain_settles.pass(batch.to_vec())
     }
 }

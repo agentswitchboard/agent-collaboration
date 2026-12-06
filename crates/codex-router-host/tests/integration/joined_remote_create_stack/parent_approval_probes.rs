@@ -155,12 +155,13 @@ pub(super) struct LogCapture(Arc<Mutex<Vec<u8>>>);
 impl LogCapture {
     /// Installs the capture as the process's one subscriber (nextest runs each case in its own
     /// process). Every first-party target is kept at TRACE. Third-party wire libraries are kept
-    /// at the level the shipping Router writes them: the ACP SDK's frame diagnostics below WARN
-    /// (below ERROR for its incoming actor) are suppressed whatever `RUST_LOG` asks
-    /// (`codex-router-cli` `acp_secret_suppression_filter`), and the WebSocket and HTTP stacks
-    /// log at WARN under the shipped default filter. Those libraries dump whole frames below
-    /// WARN, credentials included; a `RUST_LOG` that raises the WebSocket stack is not covered
-    /// here and is reported separately.
+    /// at the level the shipping Router writes them whatever `RUST_LOG` asks: the ACP SDK's frame
+    /// diagnostics and the WebSocket stack (`tungstenite`, `tokio_tungstenite`) below WARN, and
+    /// the ACP incoming actor below ERROR, are suppressed by the shipped non-overridable filter
+    /// (`codex-router-cli` `telemetry_secret_filter::secret_suppression_filter`, whose own tests
+    /// prove it holds under `RUST_LOG=trace,tungstenite=trace,tokio_tungstenite=trace`). The
+    /// HTTP stack logs at WARN under the shipped default filter. Those libraries dump whole
+    /// frames below WARN, credentials included.
     pub(super) fn install() -> Self {
         use tracing_subscriber::{
             Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _,

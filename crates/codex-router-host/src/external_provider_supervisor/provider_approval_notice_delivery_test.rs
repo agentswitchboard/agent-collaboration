@@ -3,14 +3,17 @@
 //! The notice prompts carry request ids and tool names only; the batched prompt tells the
 //! parent to follow `Page.next` until null and says when more arrived than it lists; and each
 //! submission ending maps to the queue's settlement the program design names (busy race kept,
-//! definite, uncertain and terminal cleared).
+//! a busy run's own no-effect refusal included; definite, uncertain and terminal cleared).
 
-use provider_session_machines::session_owner::RevokeReason;
+use collaboration_protocol::{
+    ConversationOperationFailure, ConversationOperationFailureKind,
+    ConversationOperationFailureStage, NonEmptyText, ProviderOperationEffect,
+};
+use provider_session_machines::{approval_notice_queue::BusyNotices, session_owner::RevokeReason};
 
 use super::{
     DrainSettlement, InputAcceptance, batched_notice_prompt, drain_settlement, single_notice_prompt,
 };
-use crate::approval_notice_queue::BusyNotices;
 
 const FIRST: &str = "019f0000-0000-7000-8000-000000000001";
 
@@ -87,4 +90,46 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
         drain_settlement(Ok(&InputAcceptance::Queued)),
         DrainSettlement::Uncertain
     );
+    assert_eq!(
+        drain_settlement(Err(&refusal(
+            ConversationOperationFailureKind::Busy,
+            ProviderOperationEffect::None
+        ))),
+        DrainSettlement::BusyRace,
+        "a busy run's own refusal took nothing: the batch waits for the next idle boundary"
+    );
+    assert_eq!(
+        drain_settlement(Err(&refusal(
+            ConversationOperationFailureKind::Overloaded,
+            ProviderOperationEffect::None
+        ))),
+        DrainSettlement::Definite
+    );
+    assert_eq!(
+        drain_settlement(Err(&refusal(
+            ConversationOperationFailureKind::Busy,
+            ProviderOperationEffect::Unknown
+        ))),
+        DrainSettlement::Uncertain,
+        "a refusal that may have taken effect is never handed back"
+    );
+}
+
+/// A submission refused as `kind` with `effect`.
+fn refusal(
+    kind: ConversationOperationFailureKind,
+    effect: ProviderOperationEffect,
+) -> ConversationOperationFailure {
+    ConversationOperationFailure {
+        kind,
+        stage: ConversationOperationFailureStage::Validation,
+        effect,
+        message: NonEmptyText::try_from("refused".to_owned()).unwrap(),
+        operation_id: None,
+        invalid_setting: None,
+        provider_code: None,
+        target: None,
+        endpoint: None,
+        availability: None,
+    }
 }

@@ -18,16 +18,18 @@
 //! discards the replacement's queue. A notice that arrives late for an earlier run than the
 //! queue's own is refused, never kept over it.
 //!
-//! Nothing here is durable: Central alone owns unread notice debt (`approvals/D40`).
+//! Nothing here is durable: Central alone owns unread notice debt (`approvals/D40`). The Host
+//! holds the queue behind its lock and runs the watcher and prompts it calls for
+//! (`REVIEW.md` R004: session policy lives with the session machines, not in the Host).
 
 use std::collections::BTreeMap;
 
 /// The most distinct request ids one run's busy queue holds.
-pub(crate) const MAX_BUSY_NOTICES: usize = 64;
+pub const MAX_BUSY_NOTICES: usize = 64;
 
 /// One batch of distinct request ids, in arrival order.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct NoticeBatch<Id> {
+pub struct NoticeBatch<Id> {
     ids: Vec<Id>,
     overflowed: bool,
 }
@@ -68,11 +70,11 @@ impl<Id: Eq> NoticeBatch<Id> {
         self.ids.retain(|id| !settled.ids.contains(id));
     }
 
-    pub(crate) fn ids(&self) -> &[Id] {
+    pub fn ids(&self) -> &[Id] {
         &self.ids
     }
 
-    pub(crate) const fn overflowed(&self) -> bool {
+    pub const fn overflowed(&self) -> bool {
         self.overflowed
     }
 
@@ -83,7 +85,7 @@ impl<Id: Eq> NoticeBatch<Id> {
 
 /// How one drain's batched prompt ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DrainSettlement {
+pub enum DrainSettlement {
     /// The run accepted the batched prompt.
     Accepted,
     /// The run was busy again before the prompt could start; it may be retried at the next
@@ -99,7 +101,7 @@ pub(crate) enum DrainSettlement {
 
 /// What the run's watcher does after a drain settles.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AfterDrain {
+pub enum AfterDrain {
     /// More notices wait for this run: wait for its next idle boundary.
     WaitForIdle,
     /// Nothing waits for this run, or the run closed or was replaced.
@@ -108,7 +110,7 @@ pub(crate) enum AfterDrain {
 
 /// Whether retaining a notice started a queue that needs a watcher for its run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Retained {
+pub enum Retained {
     StartedQueue,
     Joined,
     /// The session's queue already belongs to a later run: nothing was kept, and the later
@@ -123,7 +125,7 @@ struct SessionNotices<Run, Id> {
 }
 
 /// Every busy parent's queue on this Mac, keyed by local session.
-pub(crate) struct BusyNotices<Key, Run, Id> {
+pub struct BusyNotices<Key, Run, Id> {
     sessions: BTreeMap<Key, SessionNotices<Run, Id>>,
 }
 
@@ -140,7 +142,7 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
     /// is dropped, with any batch it has out, and `run` starts its own; a notice resolved on
     /// an earlier run than the queue's own is refused as `Stale`, so a late arrival for a
     /// replaced run never erases the later run's acknowledged ids.
-    pub(crate) fn retain(&mut self, key: &Key, run: Run, id: Id) -> Retained {
+    pub fn retain(&mut self, key: &Key, run: Run, id: Id) -> Retained {
         let fresh = || SessionNotices {
             run,
             pending: NoticeBatch::default(),
@@ -165,7 +167,7 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
 
     /// The whole pending batch for one prompt at `run`'s idle boundary; later notices start a
     /// fresh batch. `None` when nothing waits for that exact run, or a drain is already out.
-    pub(crate) fn take(&mut self, key: &Key, run: Run) -> Option<NoticeBatch<Id>> {
+    pub fn take(&mut self, key: &Key, run: Run) -> Option<NoticeBatch<Id>> {
         let session = self.sessions.get_mut(key)?;
         if session.run != run || session.draining || session.pending.is_empty() {
             return None;
@@ -175,7 +177,7 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
     }
 
     /// Records how the drain of `batch`, taken for `run`, ended.
-    pub(crate) fn settle(
+    pub fn settle(
         &mut self,
         key: &Key,
         run: Run,
@@ -215,7 +217,7 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
     }
 
     /// Drops `run`'s queue once that run is gone; a later run's queue stays.
-    pub(crate) fn discard(&mut self, key: &Key, run: Run) {
+    pub fn discard(&mut self, key: &Key, run: Run) {
         if self
             .sessions
             .get(key)
@@ -227,7 +229,7 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
 
     /// The ids waiting for `run`, not counting a batch out for draining.
     #[cfg(test)]
-    pub(crate) fn pending(&self, key: &Key, run: Run) -> Option<&NoticeBatch<Id>> {
+    fn pending(&self, key: &Key, run: Run) -> Option<&NoticeBatch<Id>> {
         self.sessions
             .get(key)
             .filter(|session| session.run == run)

@@ -108,18 +108,98 @@ fn target(organization: &str, machine: &str, enrollment: &str) -> ApprovalNotice
     .unwrap()
 }
 
-/// Runs one delivery and answers what it settled to.
+/// Runs one delivery on a link that stays registered and answers what it settled to.
 async fn deliver(gate: &NoticeGate, host: &HostFixture) -> Settled {
+    deliver_fenced(gate, host, || true).await
+}
+
+/// Runs one delivery whose live-link fence is `still_live` and answers what it settled to.
+async fn deliver_fenced(
+    gate: &NoticeGate,
+    host: &HostFixture,
+    still_live: impl FnOnce() -> bool,
+) -> Settled {
     let mut settled = None;
     deliver_through_gate(
         gate,
         host,
         SESSION.parse().unwrap(),
         REQUEST.parse().unwrap(),
+        still_live,
         |answer| settled = Some(answer),
     )
     .await;
     settled.unwrap()
+}
+
+/// The link's registration as the fence reads it: which connection holds it, if any.
+type Registration = Arc<Mutex<Option<(u32, WorkLinkEnrollment)>>>;
+
+/// The fence a delivery admitted on connection 1 takes when it runs.
+fn fence_on_connection_one(registration: &Registration) -> impl FnOnce() -> bool + 'static {
+    let registration = Arc::clone(registration);
+    let notice = target(ORGANIZATION, MACHINE, ENROLLMENT);
+    move || {
+        let live = registration.lock().unwrap().clone();
+        targets_live_link(
+            &notice,
+            &1,
+            live.as_ref()
+                .map(|(connection, enrollment)| (connection, enrollment)),
+        )
+    }
+}
+
+#[tokio::test]
+async fn a_link_withdrawn_or_replaced_before_the_host_handoff_refuses_with_no_host_effect() {
+    for replacement in [None, Some((2_u32, enrollment()))] {
+        // Arrange: connection 1 held the registration when the notice was admitted, and the
+        // delivery waits at the gate.
+        let registration: Registration = Arc::new(Mutex::new(Some((1, enrollment()))));
+        let host = HostFixture::answering(ApprovalNoticeDelivery::Received);
+        let gate = NoticeGate::default();
+        let held = gate.0.write().await;
+        let delivery = tokio::spawn({
+            let gate = gate.clone();
+            let host = host.clone();
+            let fence = fence_on_connection_one(&registration);
+            async move { deliver_fenced(&gate, &host, fence).await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!delivery.is_finished(), "the delivery waits at the gate");
+
+        // Act: the registration is withdrawn or replaced, then the delivery runs.
+        (*registration.lock().unwrap()).clone_from(&replacement);
+        drop(held);
+        let settled = delivery.await.unwrap();
+
+        // Assert
+        assert_eq!(
+            settled,
+            Err(LinkCallRefusal::WrongTarget),
+            "{replacement:?}"
+        );
+        assert_eq!(host.effects(), 0, "the Host was asked: {replacement:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_still_registered_at_the_host_handoff_delivers() {
+    // Arrange
+    let registration: Registration = Arc::new(Mutex::new(Some((1, enrollment()))));
+    let host = HostFixture::answering(ApprovalNoticeDelivery::Received);
+
+    // Act
+    let settled = deliver_fenced(
+        &NoticeGate::default(),
+        &host,
+        fence_on_connection_one(&registration),
+    )
+    .await;
+
+    // Assert
+    assert_eq!(settled, Ok(ApprovalNoticeReply::Received {}));
+    assert_eq!(host.effects(), 1);
 }
 
 #[test]

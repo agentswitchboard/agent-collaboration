@@ -41,6 +41,9 @@ use super::super::{
 };
 use super::submit;
 
+#[path = "mac_call_stop_renewal_test.rs"]
+mod stop_at_renewal;
+
 const DIGEST: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 fn handled_endings() -> HandledMacCalls {

@@ -86,10 +86,11 @@ async fn grant_fresh_bearers(
 }
 
 /// Lives through the one clock to `target` as the Routers would: time moves to the earliest
-/// wait still outstanding, never past it and never past `target`, once pending I/O is settled;
+/// wait still outstanding (registered before the drive began or since), never past it and never
+/// past `target`, once pending I/O is settled;
 /// after each renewal Mac A makes on its own schedule, every bearer is granted afresh. Answers
 /// how many renewals Mac A made.
-async fn live_until(
+pub(super) async fn live_until(
     stack: &TwoMacRemoteCreateStack,
     holder: &mut ChildHolder,
     target: Instant,
@@ -98,7 +99,6 @@ async fn live_until(
         let link = mac.mac.system.central_calls().registered_link().unwrap();
         link.enrollment().enrollment_id.as_str().to_owned()
     });
-    let checkpoint = stack.clock.wait_checkpoint();
     let dial_leases = {
         let acquired = *stack.mac_a.mac.lease_acquisitions.borrow();
         assert_eq!(acquired.begun, acquired.finished, "a lease is in flight");
@@ -119,9 +119,11 @@ async fn live_until(
             return renewed;
         }
         let now = stack.clock.monotonic_now();
+        // Every wait not yet dropped, however early it was registered: a loop already parked
+        // when the drive began (its renewal wait included) is still waiting.
         let next = stack
             .clock
-            .wait_registrations_since(checkpoint)
+            .wait_registrations_since(0)
             .into_iter()
             .filter(|wait| !wait.dropped && wait.deadline > now)
             .map(|wait| wait.deadline.saturating_duration_since(now))

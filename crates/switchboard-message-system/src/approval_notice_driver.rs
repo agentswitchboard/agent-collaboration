@@ -9,6 +9,9 @@
 //! `Received` only once the session's exact run accepted the id-only prompt or kept the id in
 //! its busy queue, and `NotHere` for a session this Mac does not hold live.
 //!
+//! The fence is taken again under the gate, right before the Host is asked, so a registration
+//! withdrawn or replaced while the delivery waited to run is refused `WrongTarget` too.
+//!
 //! One gate orders Host delivery against the lane's shutdown. A delivery holds the gate from
 //! before it asks the Host until its answer is settled; shutdown takes the gate exclusively.
 //! When shutdown takes it first, every later notice is refused `UnknownCall` and the Host is
@@ -112,11 +115,20 @@ fn fenced(
         let _ = answer.refuse(LinkCallRefusal::UnknownCall);
         return None;
     };
-    let live = central_calls.registered_work_link().ok();
-    let live = live
-        .as_ref()
-        .map(|link| (link.connection(), link.enrollment()));
-    if !targets_live_link(&envelope.target, &connection.admitted().connection, live) {
+    // The live-link fence against the link's registration as it stands when it is called.
+    let fenced_target = envelope.target.clone();
+    let arrived_on = connection.admitted().connection.clone();
+    let central_calls = central_calls.clone();
+    let still_live = move || {
+        let live = central_calls.registered_work_link().ok();
+        targets_live_link(
+            &fenced_target,
+            &arrived_on,
+            live.as_ref()
+                .map(|link| (link.connection(), link.enrollment())),
+        )
+    };
+    if !still_live() {
         let _ = answer.refuse(LinkCallRefusal::WrongTarget);
         return None;
     }
@@ -126,12 +138,21 @@ fn fenced(
     let gate = gate.clone();
     Some(Box::pin(async move {
         let session = target.session_id.clone();
-        deliver_through_gate(&gate, port.as_ref(), session, request_id, |settled| {
-            let _ = match settled {
-                Ok(reply) => answer.answer(MacCallReply::approval_notice(target, reply)),
-                Err(refusal) => answer.refuse(refusal),
-            };
-        })
+        // The registration may be withdrawn or replaced before this delivery runs: the fence
+        // is taken again under the gate, right before the Host is asked.
+        deliver_through_gate(
+            &gate,
+            port.as_ref(),
+            session,
+            request_id,
+            still_live,
+            |settled| {
+                let _ = match settled {
+                    Ok(reply) => answer.answer(MacCallReply::approval_notice(target, reply)),
+                    Err(refusal) => answer.refuse(refusal),
+                };
+            },
+        )
         .await;
     }))
 }
@@ -153,16 +174,24 @@ pub(crate) fn targets_live_link<Connection: PartialEq>(
 
 /// One fenced notice through the shutdown/acceptance gate. `settle` receives the wire answer
 /// while the gate is still held, so shutdown cannot overtake an answer the Host already gave.
+/// Under the gate, right before the Host is asked, `still_live` takes the live-link fence again:
+/// a registration withdrawn or replaced since admission is refused `WrongTarget`, and the
+/// Host is never asked.
 pub(crate) async fn deliver_through_gate(
     gate: &NoticeGate,
     port: &dyn ApprovalNoticeDeliveryPort,
     session: CentralSessionId,
     request_id: ApprovalRequestId,
+    still_live: impl FnOnce() -> bool,
     settle: impl FnOnce(Result<ApprovalNoticeReply, LinkCallRefusal>),
 ) {
     let shut = gate.0.read().await;
     if *shut {
         settle(Err(LinkCallRefusal::UnknownCall));
+        return;
+    }
+    if !still_live() {
+        settle(Err(LinkCallRefusal::WrongTarget));
         return;
     }
     let settled = match port.deliver_notice(session, request_id).await {

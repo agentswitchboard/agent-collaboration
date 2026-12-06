@@ -348,8 +348,47 @@ const SETTLEMENTS: [DrainSettlement; 5] = [
     DrainSettlement::Terminal,
 ];
 
-#[hegel::test(test_cases = 400)]
-fn every_history_matches_the_queue_oracle(case: hegel::TestCase) {
+/// How many generated steps reached each boundary the oracle names, across a whole campaign.
+#[derive(Debug, Default)]
+struct Reached {
+    /// The live run's queue held exactly the cap of 64 ids.
+    full_cap: usize,
+    /// One more distinct id arrived past the cap.
+    overflowed: usize,
+    /// An accepted batch settled an id offered again while it was out.
+    duplicate_settled_by_acceptance: usize,
+    /// A delivery resolved on an earlier run was refused `Stale`.
+    stale_refused: usize,
+    /// A busy race merged its batch with ids that arrived while it was out.
+    busy_race_with_arrivals: usize,
+    /// Each drain ending, settled on the live run, in `SETTLEMENTS` order.
+    settlements: [usize; 5],
+    /// A replaced run's batch settled and was dropped.
+    replaced_run_dropped: usize,
+}
+
+#[test]
+fn every_history_matches_the_queue_oracle_and_reaches_every_boundary() {
+    // Act
+    let mut reached = Reached::default();
+    hegel::Hegel::new(|case: hegel::TestCase| queue_history(&case, &mut reached))
+        .settings(hegel::Settings::new().test_cases(400))
+        .run();
+
+    // Assert: the campaign reached every boundary, not only kept the invariants.
+    assert!(reached.full_cap > 0, "{reached:?}");
+    assert!(reached.overflowed > 0, "{reached:?}");
+    assert!(reached.duplicate_settled_by_acceptance > 0, "{reached:?}");
+    assert!(reached.stale_refused > 0, "{reached:?}");
+    assert!(reached.busy_race_with_arrivals > 0, "{reached:?}");
+    assert!(
+        reached.settlements.iter().all(|count| *count > 0),
+        "{reached:?}"
+    );
+    assert!(reached.replaced_run_dropped > 0, "{reached:?}");
+}
+
+fn queue_history(case: &hegel::TestCase, reached: &mut Reached) {
     // Arrange
     let mut notices = BusyNotices::<&str, u8, u32>::default();
     let mut oracle = Oracle::default();
@@ -364,12 +403,21 @@ fn every_history_matches_the_queue_oracle(case: hegel::TestCase) {
         }
         let run = RUNS[live];
         // Act / Assert
-        match case.draw(gs::integers::<u8>().min_value(0).max_value(5)) {
+        match case.draw(gs::integers::<u8>().min_value(0).max_value(6)) {
             0..=2 => {
                 // Low ids repeat often, so duplicates land while a batch is out.
                 let id = case.draw(gs::integers::<u32>().min_value(1).max_value(90));
                 let _ = notices.retain(&PARENT, run, id);
                 assert!(oracle.retain(run, id));
+            }
+            6 => {
+                // A burst of consecutive ids, so the cap and its overflow are reached.
+                let first = case.draw(gs::integers::<u32>().min_value(1).max_value(90));
+                let count = case.draw(gs::integers::<u32>().min_value(1).max_value(80));
+                for id in first..first + count {
+                    let _ = notices.retain(&PARENT, run, id);
+                    assert!(oracle.retain(run, id));
+                }
             }
             5 => {
                 // A delivery resolved on any run up to the live one, landing now: possibly
@@ -382,6 +430,7 @@ fn every_history_matches_the_queue_oracle(case: hegel::TestCase) {
                 let kept = oracle.retain(resolved_on, id);
                 assert_eq!(retained != Retained::Stale, kept);
                 if retained == Retained::Stale {
+                    reached.stale_refused += 1;
                     assert_eq!(
                         notices.pending(&PARENT, run).cloned(),
                         before,
@@ -401,8 +450,22 @@ fn every_history_matches_the_queue_oracle(case: hegel::TestCase) {
             }
             _ => {
                 if let Some((taken_run, batch)) = out.take() {
-                    let settlement =
-                        SETTLEMENTS[case.draw(gs::integers::<usize>().min_value(0).max_value(4))];
+                    let which = case.draw(gs::integers::<usize>().min_value(0).max_value(4));
+                    let settlement = SETTLEMENTS[which];
+                    if oracle.run == Some(taken_run) {
+                        reached.settlements[which] += 1;
+                        let arrived = &oracle.pending;
+                        if settlement == DrainSettlement::Accepted
+                            && arrived.iter().any(|id| batch.ids().contains(id))
+                        {
+                            reached.duplicate_settled_by_acceptance += 1;
+                        }
+                        if settlement == DrainSettlement::BusyRace && !arrived.is_empty() {
+                            reached.busy_race_with_arrivals += 1;
+                        }
+                    } else {
+                        reached.replaced_run_dropped += 1;
+                    }
                     let after = notices.settle(&PARENT, taken_run, batch, settlement);
                     oracle.settle(settlement);
                     let waits = oracle.run == Some(taken_run);
@@ -425,6 +488,12 @@ fn every_history_matches_the_queue_oracle(case: hegel::TestCase) {
                 assert_eq!(pending.ids(), oracle.pending.as_slice());
                 assert_eq!(pending.overflowed(), oracle.overflowed);
                 assert!(pending.ids().len() <= MAX_BUSY_NOTICES);
+                if pending.ids().len() == MAX_BUSY_NOTICES {
+                    reached.full_cap += 1;
+                }
+                if pending.overflowed() {
+                    reached.overflowed += 1;
+                }
             } else if let Some(pending) = actual {
                 assert!(
                     pending.ids().is_empty() && !pending.overflowed(),
