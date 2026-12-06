@@ -23,7 +23,7 @@ use switchboard_machine_enrollment::SecretValue;
 use switchboard_message_system::test_support::LeaseAcquisitions;
 
 use super::fixture::{TwoMacRemoteCreateStack, WireLog};
-use super::parent_approval_probes::destinations;
+use super::parent_approval_probes::{destinations, fired_waits_taken};
 use super::parent_approval_support::{
     ChildHolder, coordination, parent_proof, request_state, text,
 };
@@ -41,10 +41,12 @@ type Instant = chrono::DateTime<chrono::Utc>;
 
 /// Whether one Mac's link is quiet in the one clock's sense: no lease acquisition is in flight
 /// (it does real store I/O), every acquisition since the drive began has put its renewal on
-/// the wire, and Central has answered every heartbeat and renewal the Mac sent.
+/// the wire, and every heartbeat, renewal and call either side sent has its answer (a Mac
+/// call's answer can wait on the parent's turn, written to the Router's store).
 /// `dial_leases` counts the acquisitions that dialled rather than renewed. A closed socket or a
-/// redial ends the case at once: a heartbeat or renewal left unanswered by a closed socket is
-/// never answered, and the redial behind it waits on time that would no longer move.
+/// redial ends the case at once, saying which side closed it: a heartbeat or renewal left
+/// unanswered by a closed socket is never answered, and the redial behind it waits on time
+/// that would no longer move.
 fn link_is_quiet(
     name: &str,
     acquired: LeaseAcquisitions,
@@ -54,13 +56,15 @@ fn link_is_quiet(
     assert_eq!(
         log.closed_connections(),
         0,
-        "{name}'s link closed while time moved"
+        "{name}'s link closed while time moved: {}",
+        log.close_report()
     );
     assert_eq!(log.connections(), 1, "{name} redialled while time moved");
     acquired.begun == acquired.finished
         && acquired.finished <= dial_leases + log.renewal_requests()
         && log.heartbeats_answered()
         && log.renewals_answered()
+        && log.calls_answered()
 }
 
 /// Waits until both Macs' links are quiet, so moving time cannot outrun either. Both Routers
@@ -138,6 +142,9 @@ pub(super) async fn live_until(
     });
     let mut renewed = 0;
     loop {
+        // A Router whose heartbeat or renewal timer fired has woken and acted on it before its
+        // link is judged quiet, so a heartbeat about to be sent is never counted as answered.
+        fired_waits_taken(stack).await;
         settle(stack, dial_leases).await;
         let renewals = stack.mac_a.wire.log().renewals();
         if renewals > renewed {

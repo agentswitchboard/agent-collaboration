@@ -65,11 +65,29 @@ pub(super) async fn ended_at(
 /// `INITIAL_RETRY`; a registration resets it): the only time a redial has to pass.
 const FIRST_REDIAL_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Waits until every wait the last move of time made due has been taken by its owner, so a
+/// Router whose timer fired has woken and acted on it before its link is judged quiet.
+pub(super) async fn fired_waits_taken(stack: &TwoMacRemoteCreateStack) {
+    let now = stack.clock.monotonic_now();
+    let fired: Vec<usize> = stack
+        .clock
+        .wait_registrations_since(0)
+        .into_iter()
+        .filter(|wait| !wait.dropped && wait.first_polled_at.is_some() && wait.deadline <= now)
+        .map(|wait| wait.id)
+        .collect();
+    for wait in fired {
+        stack.clock.wait_until_dropped(wait).await;
+    }
+}
+
 /// Retires Mac A's physical link, as after a network loss, and lets it dial and register
-/// again. Time moves exactly once: by the first redial backoff, after Mac A's link is parked
-/// on that wait and no lease acquisition is in flight. The lease, dial, welcome and
-/// registration that follow are I/O only, so time never moves under them: no handshake,
-/// welcome or call deadline is outrun, and no request deadline passes during a redial.
+/// again. Time first moves by the redial backoff, once Mac A's link is parked on that wait,
+/// no lease acquisition is in flight and the tap has relayed the old socket's end to Central.
+/// The lease, dial, welcome and registration that follow are I/O only, so time never moves
+/// under them: no handshake, welcome or call deadline is outrun. Time moves again only while
+/// Mac A itself reports that its registration waits for a retry (refused or unanswered, so
+/// nothing of it is in flight), each time to the next wait due, never past it.
 ///
 /// A wait ending at the backoff's instant is not proof by itself: while time stands still,
 /// any other one-second wait registered meanwhile ends there too (custody's local recovery
@@ -78,12 +96,14 @@ const FIRST_REDIAL_BACKOFF: std::time::Duration = std::time::Duration::from_secs
 /// would leave the driver's backoff, registered later, one second further on, with nothing
 /// left to move time. The driver publishes that its socket is gone (Mac A stops reporting
 /// `Connected`) in the same poll that registers its backoff, and every task shares this one
-/// runtime thread, so once that is seen the backoff is there.
+/// runtime thread, so once that is seen the backoff is there. Every status Mac A reports
+/// meanwhile is printed, so a redial that stalls says where.
 pub(super) async fn redial_mac_a(stack: &TwoMacRemoteCreateStack) {
     let calls = stack.mac_a.mac.system.central_calls();
     let previous = calls.registered_link().unwrap();
     let checkpoint = stack.clock.wait_checkpoint();
     let backoff_until = stack.clock.monotonic_now().after(FIRST_REDIAL_BACKOFF);
+    let relays_closed = stack.mac_a.wire.log().closed_connections();
     let mut leases = stack.mac_a.mac.lease_acquisitions.clone();
     let mut status = stack.mac_a.mac.system.status();
     assert_eq!(
@@ -94,19 +114,18 @@ pub(super) async fn redial_mac_a(stack: &TwoMacRemoteCreateStack) {
     let next_link = calls.next_registered_link(Some(&previous));
     tokio::pin!(next_link);
     let mut socket_dropped = false;
-    let mut parked_on_backoff = || {
+    let early = loop {
         socket_dropped |= status.borrow_and_update().status != MessageSystemStatus::Connected;
         let acquired = *leases.borrow_and_update();
-        socket_dropped
+        if socket_dropped
             && acquired.begun == acquired.finished
+            && stack.mac_a.wire.log().closed_connections() > relays_closed
             && stack
                 .clock
                 .wait_registrations_since(checkpoint)
                 .iter()
                 .any(|wait| !wait.dropped && wait.deadline == backoff_until)
-    };
-    let early = loop {
-        if parked_on_backoff() {
+        {
             break None;
         }
         tokio::select! {
@@ -115,16 +134,64 @@ pub(super) async fn redial_mac_a(stack: &TwoMacRemoteCreateStack) {
             () = tokio::task::yield_now() => {}
         }
     };
+    let mut retries = 0;
     let reconnected = match early {
         Some(resolved) => resolved,
         None => {
             stack.clock.advance(FIRST_REDIAL_BACKOFF).unwrap();
-            next_link.await
+            loop {
+                tokio::select! {
+                    biased;
+                    resolved = &mut next_link => break resolved,
+                    changed = status.changed() => {
+                        changed.unwrap();
+                        let seen = *status.borrow_and_update();
+                        println!(
+                            "redial_mac_a: Mac A reports {:?} ({:?}) at {:?}",
+                            seen.status,
+                            seen.reason,
+                            stack.clock.monotonic_now()
+                        );
+                        continue;
+                    }
+                    () = tokio::task::yield_now() => {}
+                }
+                let awaits_retry = matches!(
+                    status.borrow().status,
+                    MessageSystemStatus::RegistrationFailed | MessageSystemStatus::Fault
+                );
+                let acquired = *leases.borrow_and_update();
+                let log = stack.mac_a.wire.log();
+                if !(awaits_retry
+                    && acquired.begun == acquired.finished
+                    && log.calls_answered()
+                    && log.heartbeats_answered())
+                {
+                    continue;
+                }
+                fired_waits_taken(stack).await;
+                let now = stack.clock.monotonic_now();
+                let next = stack
+                    .clock
+                    .wait_registrations_since(checkpoint)
+                    .into_iter()
+                    .filter(|wait| !wait.dropped && wait.deadline > now)
+                    .map(|wait| wait.deadline.saturating_duration_since(now))
+                    .min();
+                if let Some(next) = next {
+                    println!("redial_mac_a: moving time {next:?} to Mac A's next wait");
+                    stack.clock.advance(next).unwrap();
+                    retries += 1;
+                }
+            }
         }
     };
-    assert!(matches!(reconnected, Some(Ok(ref link)) if link != &previous));
     assert!(
-        stack.clock.monotonic_now() <= backoff_until,
+        matches!(reconnected, Some(Ok(ref link)) if link != &previous),
+        "{reconnected:?}"
+    );
+    assert!(
+        retries > 0 || stack.clock.monotonic_now() <= backoff_until,
         "the redial moved time past its backoff"
     );
 }

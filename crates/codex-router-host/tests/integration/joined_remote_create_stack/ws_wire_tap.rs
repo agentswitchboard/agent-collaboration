@@ -44,6 +44,7 @@ struct WireFrame {
 pub(in super::super) struct WireLog {
     connections: usize,
     closed: usize,
+    close_causes: Vec<String>,
     frames: Vec<WireFrame>,
 }
 
@@ -56,6 +57,39 @@ impl WireLog {
     /// Relayed connections that have since closed.
     pub(in super::super) fn closed_connections(&self) -> usize {
         self.closed
+    }
+
+    /// Which side ended each closed relay, and how, in closing order, followed by the last
+    /// frames relayed: what a case reports when a link closed under it.
+    pub(in super::super) fn close_report(&self) -> String {
+        let last: Vec<String> = self
+            .frames
+            .iter()
+            .rev()
+            .take(12)
+            .rev()
+            .map(|wire| {
+                let mut frame = format!("{:?} {:?}", wire.direction, wire.frame);
+                frame.truncate(200);
+                frame
+            })
+            .collect();
+        format!("closes: {:?}; last frames: {last:#?}", self.close_causes)
+    }
+
+    /// Whether every call either side made on the wire has its answer: each `CallMac` its
+    /// `MacCallReply` and each `CallCentral` its `CentralCallReply`.
+    pub(in super::super) fn calls_answered(&self) -> bool {
+        let count = |wanted: fn(&DataFrame) -> bool| {
+            self.frames
+                .iter()
+                .filter(|wire| matches!(&wire.frame, LinkFrame::Data(data) if wanted(data)))
+                .count()
+        };
+        count(|data| matches!(data, DataFrame::CallMac { .. }))
+            == count(|data| matches!(data, DataFrame::MacCallReply { .. }))
+            && count(|data| matches!(data, DataFrame::CallCentral { .. }))
+                == count(|data| matches!(data, DataFrame::CentralCallReply { .. }))
     }
 
     /// Run registrations the Mac sent Central.
@@ -302,51 +336,59 @@ async fn relay(socket: TcpStream, upstream: String, log: Arc<watch::Sender<WireL
         return;
     };
     log.send_modify(|log| log.connections += 1);
-    loop {
+    let cause = loop {
         let relayed = tokio::select! {
             from_router = router.next() => match from_router {
                 Some(Ok(message)) => forward(&log, &mut central, message, FrameDirection::ToCentral).await,
-                Some(Err(_)) | None => false,
+                Some(Err(error)) => Err(format!("the Mac's socket failed: {error}")),
+                None => Err("the Mac's socket ended".to_owned()),
             },
             from_central = central.next() => match from_central {
                 Some(Ok(message)) => forward(&log, &mut router, message, FrameDirection::ToRouter).await,
-                Some(Err(_)) | None => false,
+                Some(Err(error)) => Err(format!("Central's socket failed: {error}")),
+                None => Err("Central's socket ended".to_owned()),
             },
         };
-        if !relayed {
-            break;
+        if let Err(cause) = relayed {
+            break cause;
         }
-    }
-    log.send_modify(|log| log.closed += 1);
+    };
+    log.send_modify(|log| {
+        log.closed += 1;
+        log.close_causes.push(cause);
+    });
     let _ = router.close(None).await;
     let _ = central.close(None).await;
 }
 
 /// Relays and then records one message, so a recorded frame has already been handed on;
-/// `false` once the relay should end.
+/// the cause once the relay should end.
 async fn forward<Socket>(
     log: &watch::Sender<WireLog>,
     to: &mut WebSocketStream<Socket>,
     message: Message,
     direction: FrameDirection,
-) -> bool
+) -> Result<(), String>
 where
-    WebSocketStream<Socket>: futures_util::Sink<Message> + Unpin,
+    WebSocketStream<Socket>:
+        futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    match message {
+    let relayed = match message {
         Message::Text(text) => {
             let decoded = decode_text(text.as_str(), direction);
-            let relayed = to.send(Message::Text(text)).await.is_ok();
+            let relayed = to.send(Message::Text(text)).await;
             if let Ok(frame) = decoded {
                 log.send_modify(|log| log.frames.push(WireFrame { direction, frame }));
             }
             relayed
         }
-        Message::Binary(bytes) => to.send(Message::Binary(bytes)).await.is_ok(),
+        Message::Binary(bytes) => to.send(Message::Binary(bytes)).await,
         Message::Close(close) => {
+            let cause = format!("{direction:?} close {close:?}");
             let _ = to.send(Message::Close(close)).await;
-            false
+            return Err(cause);
         }
-        Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => true,
-    }
+        Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => Ok(()),
+    };
+    relayed.map_err(|error| format!("relaying {direction:?} failed: {error}"))
 }
