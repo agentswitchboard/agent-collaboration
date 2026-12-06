@@ -372,7 +372,7 @@ impl MacCallTable {
     }
 
     /// How many calls hold an open slot.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "driver-waits"))]
     pub(super) fn open_call_count(&self) -> usize {
         self.open_count
     }

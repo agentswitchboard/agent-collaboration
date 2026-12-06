@@ -65,6 +65,11 @@ pub(super) async fn ended_at(
 /// `INITIAL_RETRY`; a registration resets it): the only time a redial has to pass.
 const FIRST_REDIAL_BACKOFF: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// How many distinct waits a redial may park on before the case fails with the tap's close
+/// report: a redial needs one backoff, and a registration retry or two at most; a link that
+/// keeps closing would otherwise park on a doubling backoff until the runner's deadline.
+const REDIAL_PARKS_BOUND: usize = 8;
+
 /// Waits until every wait the last move of time made due has been taken by its owner, so a
 /// Router whose timer fired has woken and acted on it before its link is judged quiet.
 pub(super) async fn fired_waits_taken(stack: &TwoMacRemoteCreateStack) {
@@ -100,6 +105,7 @@ fn mac_a_parked_until(stack: &TwoMacRemoteCreateStack) -> Option<ClockInstant> {
             until
         }
         DriverWait::Busy
+        | DriverWait::Idle
         | DriverWait::SocketlessRetry { .. }
         | DriverWait::RegistrationRetry { .. } => return None,
     };
@@ -181,6 +187,12 @@ pub(super) async fn redial_mac_a(stack: &TwoMacRemoteCreateStack) {
         if !parked_on.contains(&until) {
             parked_on.push(until);
         }
+        assert!(
+            parked_on.len() <= REDIAL_PARKS_BOUND,
+            "Mac A's redial parked {} times without registering a link: {}",
+            parked_on.len(),
+            stack.mac_a.wire.log().close_report()
+        );
         println!("redial_mac_a: moving time {step:?} towards {until:?}");
         stack.clock.advance(step).unwrap();
     };

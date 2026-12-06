@@ -20,6 +20,11 @@ pub enum DriverWait {
     /// A welcomed socket whose run registration waits for its retry at `until`; the socket's
     /// own reads and timers still run.
     RegistrationRetry { until: ClockInstant },
+    /// A registered socket with nothing of its own in flight: no heartbeat unanswered, no
+    /// request, call or receipt awaiting Central, no lease acquisition or renewal, no lane
+    /// write awaiting its reply, and no Mac call awaiting or holding its answer. It waits for
+    /// Central's frames and its own timers.
+    Idle,
 }
 
 tokio::task_local! {

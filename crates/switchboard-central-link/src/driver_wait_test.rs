@@ -13,7 +13,9 @@ use tokio_tungstenite::{
     tungstenite::{Message, protocol::Role},
 };
 
-use super::control_write::{fresh_driver, read_frame, send_welcome, start_attempt};
+use super::control_write::{
+    complete_registration, fresh_driver, read_frame, send_welcome, start_attempt,
+};
 use super::{Control, HeartbeatFixture, elapsed_tick, test_settings};
 use crate::{
     driver_wait::{DriverWait, observe_driver_waits},
@@ -104,6 +106,79 @@ async fn a_registration_retry_is_published_only_once_no_heartbeat_waits_for_its_
                 .after(FIRST_REGISTRATION_RETRY),
         }
     );
+    shutdown_tx.send_replace(true);
+    let _ = drive.await;
+}
+
+#[tokio::test]
+async fn a_registered_socket_is_idle_only_while_no_heartbeat_waits_for_its_pong() {
+    // Arrange: a welcomed socket whose run registration Central answers.
+    let fixture = HeartbeatFixture::new();
+    let (_lane, mut owner) = link_lane_channel();
+    let mut driver = fresh_driver(&fixture, 1);
+    let attempt = start_attempt(&mut driver, 1);
+    let (_settings_tx, mut settings) = watch::channel(test_settings());
+    let (shutdown_tx, mut shutdown) = watch::channel(false);
+    let mut control = Control {
+        settings: &mut settings,
+        shutdown: &mut shutdown,
+        observed: test_settings(),
+    };
+    let BufferedFixture {
+        socket,
+        peer,
+        boundary,
+        ..
+    } = BufferedFixture::with_clock(fixture.clock.clone(), 1024).await;
+    let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    let (published, waits) = watch::channel(DriverWait::Busy);
+    let mut drive = Box::pin(observe_driver_waits(
+        published,
+        driver.drive_socket(
+            socket,
+            &attempt,
+            &1,
+            SocketAttemptTiming {
+                started: elapsed_tick(0),
+                writes: &boundary,
+            },
+            &mut control,
+            &mut owner,
+        ),
+    ));
+    send_welcome(&mut peer, &fixture, 120).await;
+    assert!(drive.as_mut().now_or_never().is_none());
+    assert!(matches!(
+        read_frame(&mut peer).await,
+        LinkFrame::Data(DataFrame::MacCapabilities(_))
+    ));
+    assert_eq!(*waits.borrow(), DriverWait::Busy);
+    complete_registration(&mut peer).await;
+    assert!(drive.as_mut().now_or_never().is_none());
+
+    // Assert: registered, with nothing in flight, the driver is idle.
+    assert_eq!(
+        *fixture.status.borrow(),
+        LinkStatus::Connected {
+            machine_id: fixture.machine.clone()
+        }
+    );
+    assert_eq!(*waits.borrow(), DriverWait::Idle);
+
+    // Act: the first heartbeat comes due and is written.
+    fixture.clock.advance(Duration::from_secs(20)).unwrap();
+    assert!(drive.as_mut().now_or_never().is_none());
+
+    // Assert: while the ping waits for its pong, the driver is busy.
+    assert_eq!(read_frame(&mut peer).await, LinkFrame::Ping);
+    assert_eq!(*waits.borrow(), DriverWait::Busy);
+
+    // Act: Central answers the heartbeat.
+    peer.send(Message::Text("pong".into())).await.unwrap();
+    assert!(drive.as_mut().now_or_never().is_none());
+
+    // Assert: idle again.
+    assert_eq!(*waits.borrow(), DriverWait::Idle);
     shutdown_tx.send_replace(true);
     let _ = drive.await;
 }

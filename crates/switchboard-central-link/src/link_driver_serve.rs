@@ -168,17 +168,12 @@ where
                 && self.work_write_can_start(self.clock.monotonic_now());
             let can_offer = admitted_lane.can_offer();
             let read_admission = admitted_lane.read_admission();
+            #[cfg(feature = "driver-waits")]
+            crate::driver_wait::publish_driver_wait(
+                self.serving_wait(acquiring.is_some(), admitted_lane),
+            );
             let calls = can_write_work.then_some((&admitted_lane.calls, attempt));
             let mac_calls = &mut admitted_lane.mac_calls;
-            // A heartbeat waiting for its pong is socket work in flight, whatever the
-            // registration waits for.
-            #[cfg(feature = "driver-waits")]
-            crate::driver_wait::publish_driver_wait(match self.registration.pending_retry_at() {
-                Some(until) if !self.client.heartbeat_unanswered() => {
-                    crate::driver_wait::DriverWait::RegistrationRetry { until }
-                }
-                Some(_) | None => crate::driver_wait::DriverWait::Busy,
-            });
             let input = control
                 .during(async {
                     tokio::select! {
@@ -377,6 +372,48 @@ where
                     }
                 }
             }
+        }
+    }
+
+    /// What the serving driver waits for as it parks on its socket: its registration's retry
+    /// while no heartbeat waits for its pong; idle when nothing of its own is in flight;
+    /// otherwise busy. A renewal is scheduled (nothing in flight) exactly when the next link
+    /// deadline is that schedule, before the authority's own deadline.
+    #[cfg(feature = "driver-waits")]
+    fn serving_wait(
+        &self,
+        acquiring_lease: bool,
+        admitted_lane: &AdmittedSocketLane<'_>,
+    ) -> crate::driver_wait::DriverWait {
+        use crate::{driver_wait::DriverWait, link_policy::LinkStatus};
+        if let Some(until) = self.registration.pending_retry_at() {
+            return if self.client.heartbeat_unanswered() {
+                DriverWait::Busy
+            } else {
+                DriverWait::RegistrationRetry { until }
+            };
+        }
+        let registered = matches!(
+            self.registration
+                .status(self.state.status(), &self.machine_id),
+            LinkStatus::Connected { .. }
+        );
+        let renewal_scheduled = matches!(
+            (self.state.next_deadline(), self.state.renewal_deadline()),
+            (Some(next), Some(authority)) if next < authority
+        );
+        let idle = registered
+            && renewal_scheduled
+            && !acquiring_lease
+            && !self.client.heartbeat_unanswered()
+            && !self.client.calls_unanswered()
+            && admitted_lane.reply_deadline().is_none()
+            && admitted_lane.mac_calls.open_call_count() == 0
+            && !admitted_lane.mac_calls.has_ready_answer();
+        if idle {
+            DriverWait::Idle
+        } else {
+            DriverWait::Busy
         }
     }
 }

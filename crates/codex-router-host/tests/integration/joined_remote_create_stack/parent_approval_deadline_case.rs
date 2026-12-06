@@ -20,7 +20,7 @@ use std::time::Duration;
 use router_clock::RuntimeClock as _;
 use serde_json::json;
 use switchboard_machine_enrollment::SecretValue;
-use switchboard_message_system::test_support::LeaseAcquisitions;
+use switchboard_message_system::test_support::{DriverWait, LeaseAcquisitions};
 
 use super::fixture::{TwoMacRemoteCreateStack, WireLog};
 use super::parent_approval_probes::{destinations, fired_waits_taken};
@@ -39,16 +39,20 @@ const IDLE_TURNS_BEFORE_TIME_MOVES: u32 = 256;
 
 type Instant = chrono::DateTime<chrono::Utc>;
 
-/// Whether one Mac's link is quiet in the one clock's sense: no lease acquisition is in flight
-/// (it does real store I/O), every acquisition since the drive began has put its renewal on
-/// the wire, and every heartbeat, renewal and call either side sent has its answer (a Mac
-/// call's answer can wait on the parent's turn, written to the Router's store).
+/// Whether one Mac's link is quiet in the one clock's sense. Its link driver itself reports
+/// it idle: registered, with no heartbeat unanswered, no call, request or receipt awaiting
+/// Central, no lease acquisition or renewal in flight, and no Mac call awaiting or holding its
+/// answer; the driver knows a ping or a call the moment it writes it, where the tap records a
+/// frame only once it has relayed it. On the wire as well, every heartbeat, renewal and call
+/// either side sent has its answer (a call Central sent may still be on its way to the
+/// driver), and every lease acquisition since the drive began has put its renewal there.
 /// `dial_leases` counts the acquisitions that dialled rather than renewed. A closed socket or a
 /// redial ends the case at once, saying which side closed it: a heartbeat or renewal left
 /// unanswered by a closed socket is never answered, and the redial behind it waits on time
 /// that would no longer move.
 fn link_is_quiet(
     name: &str,
+    driver: DriverWait,
     acquired: LeaseAcquisitions,
     log: &WireLog,
     dial_leases: usize,
@@ -60,7 +64,8 @@ fn link_is_quiet(
         log.close_report()
     );
     assert_eq!(log.connections(), 1, "{name} redialled while time moved");
-    acquired.begun == acquired.finished
+    driver == DriverWait::Idle
+        && acquired.begun == acquired.finished
         && acquired.finished <= dial_leases + log.renewal_requests()
         && log.live_heartbeats_answered()
         && log.renewals_answered()
@@ -78,15 +83,19 @@ async fn settle(stack: &TwoMacRemoteCreateStack, dial_leases: [usize; 2]) {
     let [mut leases_a, mut leases_b] =
         [&stack.mac_a, &stack.mac_b].map(|mac| mac.mac.lease_acquisitions.clone());
     let [mut wire_a, mut wire_b] = [&stack.mac_a, &stack.mac_b].map(|mac| mac.wire.subscribe());
+    let [mut driver_a, mut driver_b] =
+        [&stack.mac_a, &stack.mac_b].map(|mac| mac.mac.driver_waits.clone());
     loop {
         let quiet_a = link_is_quiet(
             "Mac A",
+            *driver_a.borrow_and_update(),
             *leases_a.borrow_and_update(),
             &wire_a.borrow_and_update(),
             dial_leases[0],
         );
         let quiet_b = link_is_quiet(
             "Mac B",
+            *driver_b.borrow_and_update(),
             *leases_b.borrow_and_update(),
             &wire_b.borrow_and_update(),
             dial_leases[1],
@@ -95,6 +104,8 @@ async fn settle(stack: &TwoMacRemoteCreateStack, dial_leases: [usize; 2]) {
             return;
         }
         tokio::select! {
+            changed = driver_a.changed() => changed.unwrap(),
+            changed = driver_b.changed() => changed.unwrap(),
             changed = leases_a.changed() => changed.unwrap(),
             changed = leases_b.changed() => changed.unwrap(),
             changed = wire_a.changed() => changed.unwrap(),
