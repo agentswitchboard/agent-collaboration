@@ -145,11 +145,8 @@ fn whole_store_image(database: &Path) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     let image = String::from_utf8(output.stdout).unwrap();
-    // `sqlite3` can exit 0 after printing an error and `ROLLBACK;`; only a
-    // dump with no error line that ends with `COMMIT;` is a whole image.
     assert!(
-        !image.lines().any(|line| line.starts_with("ERROR:"))
-            && image.trim_end().ends_with("COMMIT;"),
+        is_complete_dump(&image),
         "sqlite3 printed an incomplete or failed dump of {}:\n{image}",
         database.display()
     );
@@ -158,4 +155,14 @@ fn whole_store_image(database: &Path) -> String {
         "the read-only image must include the approval schema"
     );
     image
+}
+
+/// `sqlite3` can exit 0 after printing an error (`ERROR:` or its
+/// `/**** ERROR:` banner) and `ROLLBACK;`. Only a dump with no error line whose
+/// last non-empty line is exactly `COMMIT;` is a whole image.
+fn is_complete_dump(image: &str) -> bool {
+    !image
+        .lines()
+        .any(|line| line.starts_with("ERROR:") || line.starts_with("/**** ERROR:"))
+        && image.lines().map(str::trim).rfind(|line| !line.is_empty()) == Some("COMMIT;")
 }

@@ -194,8 +194,8 @@ collaboration accept and R47 recorded owner decision. A re-executed child
 `test_support::RootOwner`, holds the writer's owning store before `COMMIT`
 or after it with the reply withheld, and is killed with `SIGKILL`. The first
 read is a `sqlite3 .dump` under `PRAGMA query_only = ON` of every owner (Central
-and each Workspace), accepted only without an `ERROR:` line and ending in
-`COMMIT;`. It is the first logical SQLite snapshot before any product reopen or
+and each Workspace), accepted only without an `ERROR:` or `/**** ERROR:` line
+and with `COMMIT;` as its last non-empty line. It is the first logical SQLite snapshot before any product reopen or
 retry, not proof that the crash's file and WAL bytes stay untouched (`sqlite3`
 may checkpoint the WAL). It is compared with an uncut control imaged at the same cut on a byte
 copy; R47 compares Central and the Workspace as separate owners, because its

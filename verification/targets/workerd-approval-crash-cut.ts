@@ -1,8 +1,9 @@
 // Physical crash cuts for the Workerd approval witness. The witness Durable
 // Object holds its approval commit on a barrier fetch this fixture never
 // answers; the test then kills the owning workerd process with OS SIGKILL and
-// reads the Durable Object's SQLite files with a separate read-only sqlite3
-// before any workerd opens them again.
+// takes the first logical SQLite snapshot of the Durable Object's files (a
+// separate `sqlite3 .dump` under `PRAGMA query_only = ON`) before any product
+// reopen or retry.
 import assert from "node:assert/strict";
 import childProcess, { ChildProcess, execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -136,13 +137,24 @@ export async function copyStore(from: string, to: string): Promise<void> {
 }
 
 /**
+ * sqlite3 can exit 0 after printing an error (`ERROR:` or its `/**** ERROR:`
+ * banner) and `ROLLBACK;`. Only a dump with no error line whose last non-empty
+ * line is exactly `COMMIT;` is a whole image.
+ */
+function isCompleteDump(dump: string): boolean {
+  const lines = dump.split("\n");
+  if (lines.some((line) => line.startsWith("ERROR:") || line.startsWith("/**** ERROR:")))
+    return false;
+  return lines.map((line) => line.trim()).findLast((line) => line !== "") === "COMMIT;";
+}
+
+/**
  * Every schema object and row of every SQLite file under the persistence
  * directory, read by a separate sqlite3 process with `PRAGMA query_only = ON`.
  * No workerd runs: this is the first logical SQLite snapshot before any product
  * reopen, migration, recovery or retry. It does not claim the file and WAL
  * bytes stay untouched; sqlite3 itself may checkpoint or recover the WAL.
- * sqlite3 can exit 0 after printing an error and `ROLLBACK;`, so a dump with an
- * `ERROR:` line or without a final `COMMIT;` is refused.
+ * Each dump must pass `isCompleteDump`.
  */
 export async function wholeStoreImage(persistenceDirectory: string): Promise<string> {
   const entries = await readdir(persistenceDirectory, { recursive: true, withFileTypes: true });
@@ -158,8 +170,7 @@ export async function wholeStoreImage(persistenceDirectory: string): Promise<str
       { encoding: "utf8" },
     );
     assert.ok(
-      !dump.split("\n").some((line) => line.startsWith("ERROR:")) &&
-        dump.trimEnd().endsWith("COMMIT;"),
+      isCompleteDump(dump),
       `sqlite3 printed an incomplete or failed dump of ${file}:\n${dump}`,
     );
     return `-- ${relative(persistenceDirectory, file)}\n${dump}`;

@@ -156,7 +156,7 @@ committed. The test kills that PID.
 An uncut control is run on a byte copy of the directory. It is imaged with
 `sqlite3 .dump` under `PRAGMA query_only = ON` while held at the same cut, answered `204`
 so that it continues, and imaged again at its final state. Every dump must have no
-`ERROR:` line and end with `COMMIT;`. The first read after the kill is taken before
+`ERROR:` or `/**** ERROR:` line and `COMMIT;` as its last non-empty line. The first read after the kill is taken before
 any workerd reopens the directory. It is the first logical SQLite snapshot, not proof
 that the crash's file and WAL bytes stay untouched. It must equal the control's at-cut image for every owner, and
 before commit the writer's owner must equal its pre-image byte for byte. A retry must

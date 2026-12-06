@@ -63,12 +63,15 @@ fn whole_store_image(database: &Path) -> Result<String> {
     complete_dump(database, String::from_utf8(output.stdout)?)
 }
 
-/// `sqlite3` can exit 0 after printing an error and `ROLLBACK;`; only a dump
-/// with no error line that ends with `COMMIT;` is a whole image.
+/// `sqlite3` can exit 0 after printing an error (`ERROR:` or its
+/// `/**** ERROR:` banner) and `ROLLBACK;`. Only a dump with no error line whose
+/// last non-empty line is exactly `COMMIT;` is a whole image.
 fn complete_dump(database: &Path, image: String) -> Result<String> {
-    if image.lines().any(|line| line.starts_with("ERROR:"))
-        || !image.trim_end().ends_with("COMMIT;")
-    {
+    let failed = image
+        .lines()
+        .any(|line| line.starts_with("ERROR:") || line.starts_with("/**** ERROR:"));
+    let committed = image.lines().map(str::trim).rfind(|line| !line.is_empty()) == Some("COMMIT;");
+    if failed || !committed {
         return Err(format!(
             "sqlite3 printed an incomplete or failed dump of {}:\n{image}",
             database.display()
