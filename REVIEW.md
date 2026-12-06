@@ -307,7 +307,7 @@ references from `<merge-base>` for full checklists.
 
 Do not report these unless the change breaks their stated condition:
 
-- `jiff-croner = "=0.2.37"` confined exclusively inside private
+- `jiff-croner` (`jiff = "=0.2.37"`) confined exclusively inside private
   `crates/agent-automation/src/timing_calculation/croner_seam.rs` and fed TZif
   bytes from `jiff-tzdb = "=1.0.0"` (UW-21).
 - `jiff-tzdb` 0.1.8 appearing in `Cargo.lock` as an uncompiled weak optional
@@ -552,7 +552,8 @@ that owns that job.
 
 The file selector in [source-file.yml](review/evidence/rules/source-file.yml)
 excludes `**/*_test.rs`, `**/*_tests.rs`, `**/*_tests/**`, `**/test_support/**`
-and `**/lib.rs`. Manually review the Host crate's `lib.rs` and test files.
+and `**/lib.rs`. Manually review the files it excludes, including the Host
+crate's `lib.rs` and test files.
 
 ## What a nudge means
 
