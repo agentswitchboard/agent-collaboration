@@ -18,11 +18,30 @@ pub(super) type StoreImages = BTreeMap<String, String>;
 
 const LINK_ADMISSION_ROW: &str = "INSERT INTO login_used_client_link_jtis VALUES";
 
+/// The owner directories under a host root, in order.
+pub(super) const OWNER_DIRECTORIES: [&str; 2] = ["central", "workspace-stores"];
+
+/// The entries of one owner directory. Only an absent directory is empty (a
+/// Workspace store is opened lazily, so a root may have none yet); any other
+/// failure to enumerate it is an error, never a silently smaller owner set.
+pub(super) fn owner_directory_entries(
+    root: &Path,
+    directory: &str,
+) -> Result<Option<std::fs::ReadDir>> {
+    match std::fs::read_dir(root.join("modern").join(directory)) {
+        Ok(entries) => Ok(Some(entries)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => {
+            Err(format!("enumerating {directory} under {}: {error}", root.display()).into())
+        }
+    }
+}
+
 /// The Central organization owner and each Workspace owner under `root`.
 pub(super) fn owner_images(root: &Path) -> Result<StoreImages> {
     let mut images = BTreeMap::new();
-    for directory in ["central", "workspace-stores"] {
-        let Ok(entries) = std::fs::read_dir(root.join("modern").join(directory)) else {
+    for directory in OWNER_DIRECTORIES {
+        let Some(entries) = owner_directory_entries(root, directory)? else {
             continue;
         };
         for entry in entries {

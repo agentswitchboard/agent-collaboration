@@ -12,8 +12,9 @@
 //! keeps the expected `approval_requests` provenance, the
 //! `workspace_collaborations` pair states and the decision's Workspace effect.
 //! After every step independent SQL projections of the owning stores must
-//! equal the model; a collaboration step must therefore leave
-//! `approval_requests` exactly as it was. Every replay, the aborted decision
+//! equal the model. The projection alone cannot see a same-value rewrite, so
+//! fixture triggers (`approval_governance_write_witness`) count every write to
+//! `approval_requests`, and each collaboration step must add none. Every replay, the aborted decision
 //! and every repeated record must leave the owners' whole read-only images
 //! unchanged, apart from the signed-in connection's admission row.
 use std::cell::{Cell, RefCell};
@@ -67,6 +68,8 @@ const MAX_STEPS: usize = 9;
 #[path = "approval_governance_steps.rs"]
 mod steps;
 use steps::{RecordFault, Step, draw_step};
+#[path = "approval_governance_write_witness.rs"]
+mod write_witness;
 
 /// The last admitted write, re-applied by a replay step with its identity.
 #[derive(Clone)]
@@ -173,6 +176,7 @@ impl<'fixture> History<'fixture> {
                     .await?,
             )?;
         }
+        write_witness::install(&link.link.host, &organization).await?;
         let home: WorkspaceId = SESSION_WORKSPACE.parse()?;
         let registered = runtime
             .execute_workspace_bot(WorkspaceBotCommand {
@@ -326,7 +330,14 @@ impl<'fixture> History<'fixture> {
             ),
             Some((_, PairState::Revoked)) => return Ok(()),
         };
+        let host = &self.link.link.host;
+        let writes_before = write_witness::writes(host, &self.arranged.organization).await?;
         let (answer, id) = self.collaborate(operation.clone()).await?;
+        let written =
+            write_witness::writes(host, &self.arranged.organization).await? - writes_before;
+        ensure(written == 0, || {
+            format!("a collaboration step wrote approval_requests {written} times")
+        })?;
         ensure(known_id.as_ref().is_none_or(|known| *known == id), || {
             format!("the collaboration with {peer} changed identity to {id}")
         })?;

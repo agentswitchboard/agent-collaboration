@@ -211,7 +211,11 @@ tag-write abort or a lost first reply, plus replays of the last admitted
 write. `approval_governance_model` keeps the expected `approval_requests`
 provenance, collaboration pair states and decision effect; independent SQL
 projections must equal it after every step, and every replay, aborted or
-repeated record leaves the owners' read-only images unchanged.
+repeated record leaves the owners' read-only images unchanged. Because the
+five-column provenance projection cannot see a same-value rewrite,
+`approval_governance_write_witness` installs fixture triggers that count every
+insert, update and delete on Central's `approval_requests`; each collaboration
+step must add no write.
 
 `codex-router central serve --config FILE` starts the same link and a private
 `signin.sock`. In the JSONC file, `listen` is the TCP address and port the

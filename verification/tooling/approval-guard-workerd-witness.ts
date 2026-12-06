@@ -19,6 +19,7 @@ import {
   nextestTestIdentity,
 } from "./approval-guard-nextest.ts";
 import { countOccurrences } from "./approval-guard-seal-checks.ts";
+import { classifyTapCase, type TapCaseRun } from "./approval-guard-tap.ts";
 import type { WitnessStatus, WitnessWorkspace } from "./approval-guard-witness.ts";
 import type { CommandResult } from "./process-command.ts";
 
@@ -92,25 +93,6 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** The counts a `node --test` TAP report ends with. */
-export interface TapSummary {
-  readonly pass: number;
-  readonly fail: number;
-  readonly cancelled: number;
-}
-
-export function parseTapSummary(output: string): TapSummary | undefined {
-  const count = (name: string): number | undefined => {
-    const match = new RegExp(`^# ${name} (\\d+)$`, "m").exec(output);
-    return match?.[1] === undefined ? undefined : Number(match[1]);
-  };
-  const pass = count("pass");
-  const fail = count("fail");
-  const cancelled = count("cancelled");
-  if (pass === undefined || fail === undefined || cancelled === undefined) return undefined;
-  return { pass, fail, cancelled };
-}
-
 /** Up to 30 lines from the first failed case, for the receipt. */
 export function failureExcerpt(output: string): string {
   const lines = output.split("\n");
@@ -123,23 +105,11 @@ export function failureExcerpt(output: string): string {
     .join("\n");
 }
 
-type CaseVerdict = "passed" | "failed" | "zero_match" | "multiple_matches" | "runner_error";
-
-/** How one run of one named case ended. */
-export function classifyCase(result: CommandResult): CaseVerdict {
-  const summary = parseTapSummary(`${result.stdout}\n${result.stderr}`);
-  if (summary === undefined) return "runner_error";
-  const ran = summary.pass + summary.fail + summary.cancelled;
-  if (ran === 0) return "zero_match";
-  if (ran > 1) return "multiple_matches";
-  if (summary.pass === 1 && result.status === 0) return "passed";
-  if (summary.fail + summary.cancelled === 1 && result.status !== 0) return "failed";
-  return "runner_error";
-}
+type CaseVerdict = TapCaseRun["verdict"];
 
 /** How the witness's run on the unmodified bundles ended. */
 function baselineVerdict(witness: WorkerdWitness, result: CommandResult): CaseVerdict {
-  if (!isNextestWorkerdWitness(witness)) return classifyCase(result);
+  if (!isNextestWorkerdWitness(witness)) return classifyTapCase(result, witness.testName).verdict;
   const { status } = classifyBaseline(result, nextestTestIdentity(witness));
   switch (status) {
     case "passed":
@@ -354,23 +324,22 @@ function witnessSite(
       verdict.excerpt,
     );
   }
-  const output = `${ran.value.stdout}\n${ran.value.stderr}`;
-  const verdict = classifyCase(ran.value);
-  const excerpt = failureExcerpt(output);
-  switch (verdict) {
+  // The signal counts only inside the named case's own failure diagnostic.
+  const run = classifyTapCase(ran.value, site.witness.testName);
+  switch (run.verdict) {
     case "passed":
-      return outcome("failed_to_catch", built.ms, ran.ms, excerpt);
+      return outcome("failed_to_catch", built.ms, ran.ms, run.excerpt);
     case "failed":
       return outcome(
-        output.includes(site.witness.expectedFailureSignal) ? "proven" : "wrong_signal",
+        run.diagnostic.includes(site.witness.expectedFailureSignal) ? "proven" : "wrong_signal",
         built.ms,
         ran.ms,
-        excerpt,
+        run.excerpt,
       );
     case "zero_match":
     case "multiple_matches":
     case "runner_error":
-      return outcome(verdict, built.ms, ran.ms, excerpt);
+      return outcome(run.verdict, built.ms, ran.ms, run.excerpt);
   }
 }
 

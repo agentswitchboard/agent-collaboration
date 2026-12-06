@@ -34,8 +34,8 @@ use tokio::{
 use super::{
     approval_writer_crash_cut_families::{Arranged, WriterFamily, ensure},
     approval_writer_crash_cut_images::{
-        StoreImages, comparable, difference, known_ids, link_admissions, owner, owner_images,
-        without_link_admissions,
+        OWNER_DIRECTORIES, StoreImages, comparable, difference, known_ids, link_admissions, owner,
+        owner_directory_entries, owner_images, without_link_admissions,
     },
     fixture::signed_clock,
 };
@@ -88,8 +88,8 @@ impl CrashCut {
 /// Copies every owner file of a released root, so a control applies the same
 /// command to the same bytes.
 fn copy_owners(from: &Path, to: &Path) -> Result<()> {
-    for directory in ["central", "workspace-stores"] {
-        let Ok(entries) = std::fs::read_dir(from.join("modern").join(directory)) else {
+    for directory in OWNER_DIRECTORIES {
+        let Some(entries) = owner_directory_entries(from, directory)? else {
             continue;
         };
         let target = to.join("modern").join(directory);
@@ -126,15 +126,25 @@ async fn run_control(
     let mut held = family
         .hold_owner(&owner.host, arranged, |store| cut.hold(store))
         .await?;
-    let copy_root = copy.path().to_owned();
-    let observing = async move {
-        held.until_held().await;
-        let images = owner_images(&copy_root);
-        held.release();
-        images
-    };
     let origin = owner.origin();
-    let (answer, at_cut) = tokio::join!(family.apply(&owner.host, &origin, arranged), observing);
+    // Race the command against its hold, as the child does: a control that
+    // answers without reaching the cut fails here, by name, not at a timeout.
+    let mut apply = Box::pin(family.apply(&owner.host, &origin, arranged));
+    let early = tokio::select! {
+        applied = &mut apply => Some(applied),
+        () = held.until_held() => None,
+    };
+    if let Some(applied) = early {
+        drop(apply);
+        owner.close().await?;
+        return Err(format!(
+            "the {family:?} control answered instead of holding at {cut:?}: {applied:?}"
+        )
+        .into());
+    }
+    let at_cut = owner_images(copy.path());
+    held.release();
+    let answer = apply.await;
     let control = Control {
         at_cut: at_cut?,
         answer: answer?,

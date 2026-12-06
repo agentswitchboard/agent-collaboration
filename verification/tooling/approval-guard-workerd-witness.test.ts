@@ -13,10 +13,9 @@ import {
   witnessedRemoval,
 } from "./approval-guard-test-fixtures.ts";
 import type { WitnessWorkspace } from "./approval-guard-witness.ts";
+import { classifyTapCase, parseTapSummary } from "./approval-guard-tap.ts";
 import {
   buildWorkerdReceipt,
-  classifyCase,
-  parseTapSummary,
   witnessWorkerdSites,
   workerdBuildCommand,
   workerdExitCode,
@@ -32,19 +31,96 @@ const witness = {
   expectedFailureSignal: "expected:\n    kind: 'runNotRegistered'",
 };
 
-function tap(pass: number, fail: number, body = ""): string {
-  return `TAP version 13\n${body}\n# tests ${pass + fail}\n# pass ${pass}\n# fail ${fail}\n# cancelled 0\n# skipped 0\n`;
+/** A `node --test` TAP report holding `points`, with its closing summary. */
+function tap(points: string, counts: { pass: number; fail: number; cancelled?: number }): string {
+  const cancelled = counts.cancelled ?? 0;
+  return `TAP version 13\n${points}\n1..1\n# tests ${counts.pass + counts.fail + cancelled}\n# suites 0\n# pass ${counts.pass}\n# fail ${counts.fail}\n# cancelled ${cancelled}\n# skipped 0\n`;
 }
 
-const casePassed: CommandResult = { status: 0, stdout: tap(1, 0), stderr: "" };
+/** One top-level test point with its YAML diagnostic block. */
+function point(ok: boolean, name: string, diagnostic: readonly string[]): string {
+  return [
+    `# Subtest: ${name}`,
+    `${ok ? "ok" : "not ok"} 1 - ${name}`,
+    "  ---",
+    "  duration_ms: 12.5",
+    "  type: 'test'",
+    ...diagnostic,
+    "  ...",
+  ].join("\n");
+}
+
+function failureDiagnostic(failureType: string, error: string, extra: string[] = []): string[] {
+  return [
+    `  failureType: '${failureType}'`,
+    "  error: |-",
+    `    ${error}`,
+    "  code: 'ERR_ASSERTION'",
+    ...extra,
+  ];
+}
+
+const signalOnStderr = `node:internal/test_runner\n${witness.expectedFailureSignal}\n`;
+
+const casePassed: CommandResult = {
+  status: 0,
+  stdout: tap(point(true, witness.testName, []), { pass: 1, fail: 0 }),
+  stderr: "",
+};
 const caseFailedWithSignal: CommandResult = {
   status: 1,
   stdout: tap(
-    0,
-    1,
-    `not ok 1 - ${witness.testName}\n  expected:\n    kind: 'runNotRegistered'\n  actual:\n    kind: 'receipt'`,
+    point(
+      false,
+      witness.testName,
+      failureDiagnostic("testCodeFailure", "Expected values to be strictly deep-equal:", [
+        "  expected:",
+        "    kind: 'runNotRegistered'",
+        "  actual:",
+        "    kind: 'receipt'",
+      ]),
+    ),
+    { pass: 0, fail: 1 },
   ),
   stderr: "",
+};
+/** Reviewer B1 (a): the named case throws for another reason; the signal is only on stderr. */
+const unrelatedErrorWithSignalOnStderr: CommandResult = {
+  status: 1,
+  stdout: tap(
+    point(
+      false,
+      witness.testName,
+      failureDiagnostic("testCodeFailure", "fixture setup failed to bind"),
+    ),
+    {
+      pass: 0,
+      fail: 1,
+    },
+  ),
+  stderr: signalOnStderr,
+};
+/** Reviewer B1 (b): the named case is cancelled; the signal is only on stderr. */
+const cancelledWithSignalOnStderr: CommandResult = {
+  status: 1,
+  stdout: tap(
+    point(
+      false,
+      witness.testName,
+      failureDiagnostic("cancelledByParent", "test did not finish before its parent"),
+    ),
+    { pass: 0, fail: 0, cancelled: 1 },
+  ),
+  stderr: signalOnStderr,
+};
+/** Reviewer B1 (c): a different case fails; the signal is only on stderr. */
+const otherCaseFailedWithSignalOnStderr: CommandResult = {
+  status: 1,
+  stdout: tap(
+    point(false, "Workerd refuses a third holder", failureDiagnostic("testCodeFailure", "boom")),
+    { pass: 0, fail: 1 },
+  ),
+  stderr: signalOnStderr,
 };
 const built: CommandResult = { status: 0, stdout: "", stderr: "" };
 
@@ -157,14 +233,36 @@ test("the manifest selects only Workerd-witnessed sites and refuses a group with
   );
 });
 
-test("a case run is classified from its TAP summary and exit status", () => {
-  assert.deepEqual(parseTapSummary(tap(1, 0)), { pass: 1, fail: 0, cancelled: 0 });
+test("a case run is read from the named case's own TAP test point", () => {
+  const verdict = (result: CommandResult) => classifyTapCase(result, witness.testName).verdict;
+  assert.deepEqual(parseTapSummary(casePassed.stdout), { pass: 1, fail: 0, cancelled: 0 });
   assert.equal(parseTapSummary("no summary"), undefined);
-  assert.equal(classifyCase(casePassed), "passed");
-  assert.equal(classifyCase(caseFailedWithSignal), "failed");
-  assert.equal(classifyCase({ status: 0, stdout: tap(0, 0), stderr: "" }), "zero_match");
-  assert.equal(classifyCase({ status: 0, stdout: tap(2, 0), stderr: "" }), "multiple_matches");
-  assert.equal(classifyCase({ status: 1, stdout: "crashed", stderr: "" }), "runner_error");
+  assert.equal(verdict(casePassed), "passed");
+  const failed = classifyTapCase(caseFailedWithSignal, witness.testName);
+  assert.equal(failed.verdict, "failed");
+  assert.ok(
+    failed.verdict === "failed" && failed.diagnostic.includes(witness.expectedFailureSignal),
+  );
+  assert.equal(
+    verdict({ status: 0, stdout: tap("", { pass: 0, fail: 0 }), stderr: "" }),
+    "zero_match",
+  );
+  const twoCases = `${point(true, witness.testName, [])}\n${point(true, "another case", [])}`;
+  assert.equal(
+    verdict({ status: 0, stdout: tap(twoCases, { pass: 2, fail: 0 }), stderr: "" }),
+    "multiple_matches",
+  );
+  const skipped = `${point(true, witness.testName, [])}\nok 2 - another case # SKIP test name does not match pattern`;
+  assert.equal(
+    verdict({ status: 0, stdout: tap(skipped, { pass: 1, fail: 0 }), stderr: "" }),
+    "passed",
+  );
+  assert.equal(verdict({ status: 1, stdout: "crashed", stderr: "" }), "runner_error");
+  // A summary on stderr alone is not the run's TAP report.
+  assert.equal(verdict({ status: 0, stdout: "", stderr: casePassed.stdout }), "runner_error");
+  assert.equal(verdict(unrelatedErrorWithSignalOnStderr), "failed");
+  assert.equal(verdict(cancelledWithSignalOnStderr), "runner_error");
+  assert.equal(verdict(otherCaseFailedWithSignalOnStderr), "runner_error");
   assert.deepEqual(workerdTestCommand(witness).slice(-2), [
     "--test-name-pattern=^Workerd refuses another organization$",
     witness.testFile,
@@ -248,6 +346,30 @@ test("a Rust Workerd witness runs one test with its features and is proven only 
   );
 });
 
+/** The status of one removal whose rebuilt bundle answers `removedRun`, after a clean baseline. */
+function removalStatus(context: TestContext, removedRun: CommandResult): string[] {
+  const { workspace: scratch } = workspace(context, (source) =>
+    source.includes("organization == 1") ? casePassed : removedRun,
+  );
+  const run = witnessWorkerdSites(scratch, [site()]);
+  assert.equal(workerdExitCode(run), 1);
+  return run.outcomes.map((outcome) => outcome.status);
+}
+
+// Reviewer B1: none of the next three is the named case's own expected assertion failure,
+// although the expected signal is printed on stderr.
+test("a named case that throws for another reason is not proven by a signal on stderr", (context) => {
+  assert.deepEqual(removalStatus(context, unrelatedErrorWithSignalOnStderr), ["wrong_signal"]);
+});
+
+test("a cancelled named case is not proven by a signal on stderr", (context) => {
+  assert.deepEqual(removalStatus(context, cancelledWithSignalOnStderr), ["runner_error"]);
+});
+
+test("a different failing case is not proven by a signal on stderr", (context) => {
+  assert.deepEqual(removalStatus(context, otherCaseFailedWithSignalOnStderr), ["runner_error"]);
+});
+
 test("a green, wrongly red, unbuildable or baseline-red removal is never proven", (context) => {
   const statuses = (
     answer: (source: string) => CommandResult,
@@ -262,14 +384,6 @@ test("a green, wrongly red, unbuildable or baseline-red removal is never proven"
   assert.deepEqual(
     statuses(() => casePassed),
     ["failed_to_catch"],
-  );
-  assert.deepEqual(
-    statuses((source) =>
-      source.includes("organization == 1")
-        ? casePassed
-        : { status: 1, stdout: tap(0, 1, "not ok 1 - other assertion"), stderr: "" },
-    ),
-    ["wrong_signal"],
   );
   assert.deepEqual(
     statuses(
