@@ -55,6 +55,12 @@ impl RegisteredWorkLink {
     pub const fn enrollment(&self) -> &WorkLinkEnrollment {
         &self.enrollment
     }
+
+    /// The physical connection that holds this registration.
+    #[must_use]
+    pub const fn connection(&self) -> &ConnectionAttempt {
+        &self.connection
+    }
 }
 
 /// A receipt for an accepted call. Its ending belongs to this connection.
@@ -410,6 +416,21 @@ impl CentralCallHandle {
         }
         calls.end_attempt(connection, cause);
         self.0.deadlines_changed.notify_one();
+    }
+
+    /// The furthest phase of this connection's unsettled typed calls: a call on the wire
+    /// (being written or awaiting Central's reply) before a merely queued one; `None` when
+    /// every call is settled, since a settled call leaves the queue.
+    #[cfg(feature = "driver-waits")]
+    pub(super) fn unsettled_call_phase(&self, connection: &ConnectionAttempt) -> Option<CallPhase> {
+        let calls = self.0.lock();
+        let phases = calls
+            .entries
+            .iter()
+            .filter(|entry| &entry.key.connection == connection);
+        phases
+            .map(|entry| entry.phase)
+            .max_by_key(|phase| *phase != CallPhase::Queued)
     }
 
     pub(super) async fn watch_deadlines(&self, clock: &dyn RuntimeClock) {

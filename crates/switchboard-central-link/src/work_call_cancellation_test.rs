@@ -24,9 +24,9 @@ use super::super::control_write::fresh_driver_with_lease;
 use super::{
     Arc, BufferedFixture, Control, DataFrame, Duration, GatedSocket, HeartbeatFixture, LinkFrame,
     Ordering, ReadyLinkLane, Role, SinkGate, SocketAttemptTiming, WebSocketStream,
-    WriteBatchCommand, WriteCheckpoint, batch, elapsed_tick, expect_advertisement,
-    link_lane_channel, mpsc, oneshot, poll_driver, read_frame, send_welcome, start_attempt,
-    test_settings, watch,
+    WriteBatchCommand, WriteCheckpoint, batch, complete_registration, elapsed_tick,
+    expect_capabilities, link_lane_channel, mpsc, oneshot, poll_driver, read_frame, send_welcome,
+    start_attempt, test_settings, watch,
 };
 use futures_util::FutureExt;
 use futures_util::{SinkExt, StreamExt};
@@ -120,8 +120,9 @@ impl WorkSocket {
             }
         });
         assert!(poll_driver(&turns).await);
-        expect_advertisement(&mut peer).await;
+        complete_registration(&mut peer).await;
         assert!(poll_driver(&turns).await);
+        expect_capabilities(&mut peer).await;
         assert!(lane.watch_registered().borrow().is_some());
         crossed.store(0, Ordering::Relaxed);
         Self {

@@ -10,6 +10,7 @@
 //! provider observation operations with its callers.
 //! (`provider_observation_operations`). Heavier paging logic stays in the crate's domain modules
 //! (`codex_session_inventory`, `provider_session_inventory`).
+pub mod approval_operations;
 mod conversation_operations;
 pub mod keep_warm_operations;
 pub mod link_answers;
@@ -45,6 +46,7 @@ pub(crate) use session_operations::{
     classify_native_call_failure, rename_method_unsupported, valid_session_rename_name,
 };
 
+use approval_operations::ApprovalOperations;
 use collaboration_contracts::RouterIdentity;
 use keep_warm_operations::KeepWarmOperations;
 use link_tool_operations::LinkToolOperations;
@@ -64,6 +66,7 @@ pub struct CollaborationApplication {
     wakes: WakeOperations,
     schedules: ScheduleOperations,
     keep_warm: KeepWarmOperations,
+    approvals: ApprovalOperations,
 }
 impl CollaborationApplication {
     #[must_use]
@@ -83,6 +86,7 @@ impl CollaborationApplication {
             wakes: WakeOperations::default(),
             schedules: ScheduleOperations::default(),
             keep_warm: KeepWarmOperations::default(),
+            approvals: ApprovalOperations::default(),
         }
     }
     #[must_use]
@@ -132,6 +136,17 @@ impl CollaborationApplication {
     #[must_use]
     pub fn keep_warm(&self) -> &KeepWarmOperations {
         &self.keep_warm
+    }
+
+    #[must_use]
+    pub fn with_approvals(mut self, approvals: ApprovalOperations) -> Self {
+        self.approvals = approvals;
+        self
+    }
+
+    #[must_use]
+    pub fn approvals(&self) -> &ApprovalOperations {
+        &self.approvals
     }
 
     #[must_use]

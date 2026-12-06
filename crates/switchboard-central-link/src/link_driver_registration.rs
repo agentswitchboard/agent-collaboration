@@ -19,6 +19,16 @@ use crate::{
     wire_write_fence::{LinkConnector, WireWriteFence},
 };
 
+/// What one registration reply left the socket to do.
+pub(super) enum RegistrationReplySettled {
+    /// The socket stays open; nothing new is registered.
+    KeepSocket,
+    /// The socket's run is registered now. The caller announces the socket's Mac
+    /// capabilities and then publishes the driver's status.
+    Registered,
+    CloseSocket,
+}
+
 impl<Binding, Source, MakeConnector, Connector> BindingDriver<'_, Binding, Source, MakeConnector>
 where
     Binding: Clone + Eq + Send + Sync,
@@ -32,14 +42,14 @@ where
         correlation_id: &CorrelationId,
         result: &TypedCallResult<CentralCallReply>,
         admitted_lane: &mut AdmittedSocketLane<'_>,
-    ) -> bool {
+    ) -> RegistrationReplySettled {
         let now = self.clock.monotonic_now();
         if self
             .state
             .renewal_deadline()
             .is_none_or(|deadline| now >= deadline)
         {
-            return true;
+            return RegistrationReplySettled::KeepSocket;
         }
         match self
             .registration
@@ -51,23 +61,24 @@ where
                     .lease_source
                     .work_enrollment(self.registration.enrollment())
                 else {
-                    return false;
+                    return RegistrationReplySettled::CloseSocket;
                 };
                 if enrollment
                     .as_ref()
                     .is_some_and(|key| key.machine_id != self.machine_id)
                 {
-                    return false;
+                    return RegistrationReplySettled::CloseSocket;
                 }
                 if self.client.ready(attempt).is_err() {
-                    return false;
+                    return RegistrationReplySettled::CloseSocket;
                 }
                 admitted_lane.publish_registered(*registered, correlation_id, enrollment);
+                return RegistrationReplySettled::Registered;
             }
-            ReplyAction::CloseSocket => return false,
+            ReplyAction::CloseSocket => return RegistrationReplySettled::CloseSocket,
         }
         self.publish_status();
-        true
+        RegistrationReplySettled::KeepSocket
     }
 
     #[expect(

@@ -1,0 +1,414 @@
+//! A loopback WebSocket tap in front of Central's machine link (`approvals/DEL-15` V14): a Mac
+//! dials the tap, the tap dials Central with the same path and bearer, and every link frame is
+//! relayed unchanged in both directions while it is recorded. A case reads, on the wire itself,
+//! which call each correlation carried, what answered it, and how many physical connections and
+//! run registrations the Mac made. WebSocket control frames are answered at each hop; the link's
+//! own heartbeat is a text frame and is relayed like any other.
+#![expect(
+    clippy::panic,
+    reason = "Joined E2E tap fails immediately on a broken loopback precondition."
+)]
+
+use std::{net::SocketAddr, sync::Arc};
+
+use central_link_protocol::{
+    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkFrame, MacCall, MacCallKind,
+    MacCallReply, TokenRenewalResult, TypedCallResult, decode_text,
+};
+use futures_util::{SinkExt as _, StreamExt as _};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::watch,
+    task::JoinHandle,
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{
+        Message,
+        client::IntoClientRequest as _,
+        handshake::server::{ErrorResponse, Request, Response},
+        http::{HeaderValue, header::AUTHORIZATION},
+    },
+};
+use workspace_ids::ApprovalRequestId;
+
+/// One decoded link frame as it crossed the tap, on the relayed connection it crossed (the
+/// first is connection 1).
+#[derive(Clone, Debug)]
+struct WireFrame {
+    connection: usize,
+    direction: FrameDirection,
+    frame: LinkFrame,
+}
+
+/// Everything the tap has relayed so far.
+#[derive(Clone, Debug, Default)]
+pub(in super::super) struct WireLog {
+    connections: usize,
+    closed: usize,
+    close_causes: Vec<String>,
+    frames: Vec<WireFrame>,
+}
+
+impl WireLog {
+    /// Physical connections relayed to Central since the tap started.
+    pub(in super::super) fn connections(&self) -> usize {
+        self.connections
+    }
+
+    /// Relayed connections that have since closed.
+    pub(in super::super) fn closed_connections(&self) -> usize {
+        self.closed
+    }
+
+    /// Which side ended each closed relay, and how, in closing order, followed by the last
+    /// frames relayed: what a case reports when a link closed under it.
+    pub(in super::super) fn close_report(&self) -> String {
+        let last: Vec<String> = self
+            .frames
+            .iter()
+            .rev()
+            .take(12)
+            .rev()
+            .map(|wire| {
+                let mut frame = format!("{:?} {:?}", wire.direction, wire.frame);
+                frame.truncate(200);
+                frame
+            })
+            .collect();
+        format!("closes: {:?}; last frames: {last:#?}", self.close_causes)
+    }
+
+    /// The frames of the latest relayed connection while it is open; none once it has closed.
+    /// What a closed socket left unanswered is never answered, so it is not in flight.
+    fn live_frames(&self) -> impl Iterator<Item = &WireFrame> {
+        let live = (self.connections > self.closed).then_some(self.connections);
+        self.frames
+            .iter()
+            .filter(move |wire| Some(wire.connection) == live)
+    }
+
+    /// Whether every call either side made on the open socket has its answer: each `CallMac`
+    /// its `MacCallReply` and each `CallCentral` its `CentralCallReply`.
+    pub(in super::super) fn live_calls_answered(&self) -> bool {
+        let count = |wanted: fn(&DataFrame) -> bool| {
+            self.live_frames()
+                .filter(|wire| matches!(&wire.frame, LinkFrame::Data(data) if wanted(data)))
+                .count()
+        };
+        count(|data| matches!(data, DataFrame::CallMac { .. }))
+            == count(|data| matches!(data, DataFrame::MacCallReply { .. }))
+            && count(|data| matches!(data, DataFrame::CallCentral { .. }))
+                == count(|data| matches!(data, DataFrame::CentralCallReply { .. }))
+    }
+
+    /// Run registrations the Mac sent Central.
+    pub(in super::super) fn registrations(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|wire| {
+                wire.direction == FrameDirection::ToCentral
+                    && matches!(
+                        &wire.frame,
+                        LinkFrame::Data(DataFrame::CallCentral { request, .. })
+                            if matches!(request.as_ref(), CentralCall::RegisterRun(_))
+                    )
+            })
+            .count()
+    }
+
+    /// Whether Central has answered every heartbeat the Mac sent on the open socket, so no
+    /// heartbeat is waiting on its answer when a case moves the one clock.
+    pub(in super::super) fn live_heartbeats_answered(&self) -> bool {
+        let count = |direction, heartbeat: &LinkFrame| {
+            self.live_frames()
+                .filter(|wire| wire.direction == direction && wire.frame == *heartbeat)
+                .count()
+        };
+        count(FrameDirection::ToCentral, &LinkFrame::Ping)
+            == count(FrameDirection::ToRouter, &LinkFrame::Pong)
+    }
+
+    /// Token renewals the Mac sent.
+    pub(in super::super) fn renewal_requests(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|wire| {
+                matches!(
+                    wire.frame,
+                    LinkFrame::Data(DataFrame::RenewMachineToken { .. })
+                )
+            })
+            .count()
+    }
+
+    /// Whether Central has answered every token renewal the Mac sent.
+    pub(in super::super) fn renewals_answered(&self) -> bool {
+        let sent = self.renewal_requests();
+        let answered = self
+            .frames
+            .iter()
+            .filter(|wire| {
+                matches!(
+                    wire.frame,
+                    LinkFrame::Data(DataFrame::MachineTokenRenewal { .. })
+                )
+            })
+            .count();
+        sent == answered
+    }
+
+    /// Machine-token renewals Central granted on the relayed sockets.
+    pub(in super::super) fn renewals(&self) -> usize {
+        self.frames
+            .iter()
+            .filter(|wire| {
+                matches!(
+                    &wire.frame,
+                    LinkFrame::Data(DataFrame::MachineTokenRenewal {
+                        result: TokenRenewalResult::Renewed { .. },
+                        ..
+                    })
+                )
+            })
+            .count()
+    }
+
+    /// The correlation of every `CallMac` of `kind` Central sent, in wire order.
+    pub(in super::super) fn mac_calls(&self, kind: MacCallKind) -> Vec<CorrelationId> {
+        self.frames
+            .iter()
+            .filter_map(|wire| match &wire.frame {
+                LinkFrame::Data(DataFrame::CallMac {
+                    correlation_id,
+                    request,
+                }) if wire.direction == FrameDirection::ToRouter
+                    && request.announceable_kind() == Some(kind) =>
+                {
+                    Some(correlation_id.clone())
+                }
+                LinkFrame::Ping | LinkFrame::Pong | LinkFrame::Data(_) => None,
+            })
+            .collect()
+    }
+
+    /// The request an `ApprovalNotice` call under `correlation` named.
+    pub(in super::super) fn notice_request(
+        &self,
+        correlation: &CorrelationId,
+    ) -> Option<ApprovalRequestId> {
+        self.frames.iter().find_map(|wire| match &wire.frame {
+            LinkFrame::Data(DataFrame::CallMac {
+                correlation_id,
+                request,
+            }) if correlation_id == correlation => match request.as_ref() {
+                MacCall::ApprovalNotice(envelope) => Some(envelope.body.request_id.clone()),
+                _ => None,
+            },
+            LinkFrame::Ping | LinkFrame::Pong | LinkFrame::Data(_) => None,
+        })
+    }
+
+    /// Every reply the Mac wrote for `correlation`, in wire order.
+    pub(in super::super) fn mac_replies(
+        &self,
+        correlation: &CorrelationId,
+    ) -> Vec<TypedCallResult<MacCallReply>> {
+        self.frames
+            .iter()
+            .filter_map(|wire| match &wire.frame {
+                LinkFrame::Data(DataFrame::MacCallReply {
+                    correlation_id,
+                    result,
+                }) if wire.direction == FrameDirection::ToCentral
+                    && correlation_id == correlation =>
+                {
+                    Some(result.as_ref().clone())
+                }
+                LinkFrame::Ping | LinkFrame::Pong | LinkFrame::Data(_) => None,
+            })
+            .collect()
+    }
+
+    /// The one reply the Mac wrote for `correlation`, if it has written one.
+    pub(in super::super) fn mac_reply(
+        &self,
+        correlation: &CorrelationId,
+    ) -> Option<TypedCallResult<MacCallReply>> {
+        let mut replies = self.mac_replies(correlation);
+        assert!(
+            replies.len() <= 1,
+            "the Mac answered {correlation:?} more than once: {replies:?}"
+        );
+        replies.pop()
+    }
+}
+
+/// The tap: a loopback listener relaying each accepted socket to Central.
+pub(in super::super) struct WireTap {
+    address: SocketAddr,
+    upstream_origin: String,
+    log: Arc<watch::Sender<WireLog>>,
+    accepting: JoinHandle<()>,
+}
+
+impl WireTap {
+    /// Starts relaying to the Central link served at `upstream_origin` (`http://host:port`).
+    pub(super) async fn start(upstream_origin: &str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|error| panic!("the wire tap could not bind: {error}"));
+        let address = listener
+            .local_addr()
+            .unwrap_or_else(|error| panic!("the wire tap has no address: {error}"));
+        let upstream = upstream_origin
+            .strip_prefix("http://")
+            .unwrap_or_else(|| panic!("Central's origin is not loopback HTTP: {upstream_origin}"))
+            .to_owned();
+        let log = Arc::new(watch::channel(WireLog::default()).0);
+        let accepting = tokio::spawn(accept(listener, upstream, Arc::clone(&log)));
+        Self {
+            address,
+            upstream_origin: upstream_origin.to_owned(),
+            log,
+            accepting,
+        }
+    }
+
+    /// The tap's own address for Central's link URL `central_url`.
+    pub(super) fn dial_url(&self, central_url: &str) -> String {
+        let path = central_url
+            .strip_prefix(&self.upstream_origin)
+            .unwrap_or_else(|| panic!("{central_url} is not served at {}", self.upstream_origin));
+        format!("ws://{}{path}", self.address)
+    }
+
+    /// What the tap has relayed so far.
+    pub(in super::super) fn log(&self) -> WireLog {
+        self.log.borrow().clone()
+    }
+
+    /// Every later change of the log.
+    pub(in super::super) fn subscribe(&self) -> watch::Receiver<WireLog> {
+        self.log.subscribe()
+    }
+
+    /// Resolves with the log once `reached` holds for it; never on time.
+    pub(in super::super) async fn until(&self, reached: impl Fn(&WireLog) -> bool) -> WireLog {
+        let mut log = self.log.subscribe();
+        let seen = log
+            .wait_for(|log| reached(log))
+            .await
+            .unwrap_or_else(|error| panic!("the wire tap stopped: {error}"));
+        seen.clone()
+    }
+}
+
+impl Drop for WireTap {
+    fn drop(&mut self) {
+        self.accepting.abort();
+    }
+}
+
+async fn accept(listener: TcpListener, upstream: String, log: Arc<watch::Sender<WireLog>>) {
+    while let Ok((socket, _)) = listener.accept().await {
+        tokio::spawn(relay(socket, upstream.clone(), Arc::clone(&log)));
+    }
+}
+
+/// Completes the Mac's upgrade, dials Central with the same path and bearer, and relays until
+/// either side closes. A refused upstream dial closes the Mac's socket.
+async fn relay(socket: TcpStream, upstream: String, log: Arc<watch::Sender<WireLog>>) {
+    let mut path = None;
+    let mut bearer: Option<HeaderValue> = None;
+    #[expect(
+        clippy::result_large_err,
+        reason = "tungstenite's server handshake callback fixes this signature"
+    )]
+    let recorded = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
+        path = Some(request.uri().path().to_owned());
+        bearer = request.headers().get(AUTHORIZATION).cloned();
+        Ok(response)
+    };
+    let Ok(mut router) = tokio_tungstenite::accept_hdr_async(socket, recorded).await else {
+        return;
+    };
+    let Some(path) = path else { return };
+    let Ok(mut request) = format!("ws://{upstream}{path}").into_client_request() else {
+        return;
+    };
+    if let Some(bearer) = bearer {
+        request.headers_mut().insert(AUTHORIZATION, bearer);
+    }
+    let Ok((mut central, _)) = tokio_tungstenite::connect_async(request).await else {
+        let _ = router.close(None).await;
+        return;
+    };
+    let mut connection = 0;
+    log.send_modify(|log| {
+        log.connections += 1;
+        connection = log.connections;
+    });
+    let cause = loop {
+        let relayed = tokio::select! {
+            from_router = router.next() => match from_router {
+                Some(Ok(message)) => forward(&log, connection, &mut central, message, FrameDirection::ToCentral).await,
+                Some(Err(error)) => Err(format!("the Mac's socket failed: {error}")),
+                None => Err("the Mac's socket ended".to_owned()),
+            },
+            from_central = central.next() => match from_central {
+                Some(Ok(message)) => forward(&log, connection, &mut router, message, FrameDirection::ToRouter).await,
+                Some(Err(error)) => Err(format!("Central's socket failed: {error}")),
+                None => Err("Central's socket ended".to_owned()),
+            },
+        };
+        if let Err(cause) = relayed {
+            break cause;
+        }
+    };
+    log.send_modify(|log| {
+        log.closed += 1;
+        log.close_causes.push(cause);
+    });
+    let _ = router.close(None).await;
+    let _ = central.close(None).await;
+}
+
+/// Relays and then records one message, so a recorded frame has already been handed on;
+/// the cause once the relay should end.
+async fn forward<Socket>(
+    log: &watch::Sender<WireLog>,
+    connection: usize,
+    to: &mut WebSocketStream<Socket>,
+    message: Message,
+    direction: FrameDirection,
+) -> Result<(), String>
+where
+    WebSocketStream<Socket>:
+        futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let relayed = match message {
+        Message::Text(text) => {
+            let decoded = decode_text(text.as_str(), direction);
+            let relayed = to.send(Message::Text(text)).await;
+            if let Ok(frame) = decoded {
+                log.send_modify(|log| {
+                    log.frames.push(WireFrame {
+                        connection,
+                        direction,
+                        frame,
+                    });
+                });
+            }
+            relayed
+        }
+        Message::Binary(bytes) => to.send(Message::Binary(bytes)).await,
+        Message::Close(close) => {
+            let cause = format!("{direction:?} close {close:?}");
+            let _ = to.send(Message::Close(close)).await;
+            return Err(cause);
+        }
+        Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => Ok(()),
+    };
+    relayed.map_err(|error| format!("relaying {direction:?} failed: {error}"))
+}

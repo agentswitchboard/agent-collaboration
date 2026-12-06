@@ -23,9 +23,26 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const PEER_SCRIPT: &str = r#"
 const fs = require('node:fs');
+const net = require('node:net');
 const readline = require('node:readline');
 const capturePath = process.argv[1];
+const tapPath = process.argv[2];
 let seq = 0;
+const endTurn = (id) => process.stdout.write(JSON.stringify({
+  jsonrpc: '2.0', id, result: { stopReason: 'end_turn' },
+}) + '\n');
+// A prompt is reported to the test's tap and answered when the test releases it; with no
+// tap listening it is answered at once.
+const prompted = (msg) => {
+  const text = (msg.params.prompt ?? []).map((block) => block.text ?? '').join('');
+  const tap = net.connect(tapPath);
+  let answered = false;
+  const answer = () => { if (!answered) { answered = true; endTurn(msg.id); } };
+  tap.on('error', answer);
+  tap.on('connect', () => tap.write(JSON.stringify({ sessionId: msg.params.sessionId, text }) + '\n'));
+  tap.on('data', answer);
+  tap.on('close', answer);
+};
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 rl.on('line', (line) => {
   if (!line.trim()) return;
@@ -34,7 +51,24 @@ rl.on('line', (line) => {
     process.stdout.write(JSON.stringify({
       jsonrpc: '2.0', id: msg.id,
       result: { protocolVersion: 1, agentCapabilities: {
+        loadSession: true,
         mcpCapabilities: { http: true }, sessionCapabilities: { close: {} },
+      }},
+    }) + '\n');
+  } else if (msg.method === 'session/load') {
+    // A restore: the session's MCP servers, with the headers this run was given.
+    fs.appendFileSync(capturePath, JSON.stringify({
+      sessionId: msg.params.sessionId, mcpServers: msg.params.mcpServers ?? [],
+    }) + '\n');
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0', id: msg.id,
+      result: { modes: {
+        currentModeId: 'acceptEdits',
+        availableModes: [
+          { id: 'plan', name: 'Plan' },
+          { id: 'acceptEdits', name: 'Accept edits' },
+          { id: 'bypassPermissions', name: 'Bypass permissions' },
+        ],
       }},
     }) + '\n');
   } else if (msg.method === 'session/new') {
@@ -54,6 +88,8 @@ rl.on('line', (line) => {
         ],
       }},
     }) + '\n');
+  } else if (msg.method === 'session/prompt') {
+    prompted(msg);
   } else if (msg.method === 'session/set_mode' || msg.method === 'session/close') {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
   }
@@ -72,8 +108,19 @@ impl KeychainAccess for EnrolledFixtureKey {
     }
 }
 
+/// The Hop 1 bearer the peer was given for `session_id` when it was created.
 pub(crate) fn captured_token_for(capture_path: &Path, session_id: &str) -> String {
+    captured_tokens_for(capture_path, session_id)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("no captured Hop 1 bearer token for session {session_id}"))
+}
+
+/// Every Hop 1 bearer the peer was given for `session_id`, in order: at creation, then at
+/// each restore.
+pub(crate) fn captured_tokens_for(capture_path: &Path, session_id: &str) -> Vec<String> {
     let raw = std::fs::read_to_string(capture_path).unwrap();
+    let mut tokens = Vec::new();
     for line in raw.lines() {
         let value: Value = serde_json::from_str(line).unwrap();
         if value.get("sessionId").and_then(Value::as_str) == Some(session_id)
@@ -86,14 +133,14 @@ pub(crate) fn captured_token_for(capture_path: &Path, session_id: &str) -> Strin
                             && let Some(val) = header.get("value").and_then(Value::as_str)
                             && let Some(token) = val.strip_prefix("Bearer ")
                         {
-                            return token.to_owned();
+                            tokens.push(token.to_owned());
                         }
                     }
                 }
             }
         }
     }
-    panic!("no captured Hop 1 bearer token for session {session_id}");
+    tokens
 }
 
 pub(crate) async fn post_mcp_http(
@@ -127,7 +174,10 @@ pub(crate) async fn post_mcp_http(
     (status, body)
 }
 
-pub(super) fn peer_launch(capture_path: &Path) -> ExternalProviderLaunch {
+/// The scripted peer: `session/new` is captured to `capture_path`, and each `session/prompt`
+/// is reported to the Unix socket at `prompt_tap` (when a case listens there) and answered
+/// `end_turn` once the case releases it.
+pub(super) fn peer_launch(capture_path: &Path, prompt_tap: &Path) -> ExternalProviderLaunch {
     ExternalProviderLaunch {
         persistence_target: ProviderPersistenceTarget::Unspecified,
         executable: std::path::PathBuf::from("node"),
@@ -135,6 +185,7 @@ pub(super) fn peer_launch(capture_path: &Path) -> ExternalProviderLaunch {
             "-e".to_owned(),
             PEER_SCRIPT.to_owned(),
             capture_path.to_string_lossy().into_owned(),
+            prompt_tap.to_string_lossy().into_owned(),
         ],
         environment: Vec::new(),
     }
@@ -157,11 +208,16 @@ pub(super) fn claude_binding(service_uuid: &str, epoch_uuid: &str) -> ProviderBi
             service_epoch: UuidIdentity::try_from(epoch_uuid.to_owned()).unwrap(),
             generation: GenerationNumber::try_from(1).unwrap(),
         },
-        capabilities: ProviderCapabilities::try_from(vec![ProviderCapability {
-            name: ProviderCapabilityName::Create,
-            status: ProviderCapabilityStatus::Supported,
-            evidence: ProviderCapabilityEvidence::Advertised,
-        }])
+        capabilities: ProviderCapabilities::try_from(
+            [ProviderCapabilityName::Create, ProviderCapabilityName::Load]
+                .into_iter()
+                .map(|name| ProviderCapability {
+                    name,
+                    status: ProviderCapabilityStatus::Supported,
+                    evidence: ProviderCapabilityEvidence::Advertised,
+                })
+                .collect::<Vec<_>>(),
+        )
         .unwrap(),
     }
 }
