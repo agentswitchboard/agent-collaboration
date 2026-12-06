@@ -6,6 +6,8 @@
 use super::PersonWorkspacePageLimit;
 use super::person_wire_codec::{person_wire_record, person_wire_union};
 use super::workspace_membership::WorkspaceMemberRecord;
+use fleet_identity_protocol::OrganizationId;
+use fleet_rpc::{IndependentReplyRpc, Rpc};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use workspace_ids::{JoinRequestId, PersonId, RequestId, WorkspaceId};
@@ -13,6 +15,17 @@ use workspace_model::Timestamp;
 use workspace_model::workspace_membership::{
     JoinNote, JoinRequestOutcomeError, JoinRequestResolution, JoinRequestState, WorkspaceRole,
 };
+
+/// The Person link call that carries [`WorkspaceJoinRequestOp`].
+pub struct WorkspaceJoinRequestRpc;
+
+impl IndependentReplyRpc for WorkspaceJoinRequestRpc {}
+
+impl Rpc for WorkspaceJoinRequestRpc {
+    type Target = OrganizationId;
+    type Request = WorkspaceJoinRequestOp;
+    type Reply = Box<WorkspaceJoinRequestReply>;
+}
 
 /// A Workspace Manager's answer to a pending request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

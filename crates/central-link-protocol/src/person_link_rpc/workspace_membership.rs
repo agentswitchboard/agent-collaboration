@@ -4,10 +4,23 @@
 
 use super::PersonWorkspacePageLimit;
 use super::person_wire_codec::{person_wire_record, person_wire_union};
+use fleet_identity_protocol::OrganizationId;
+use fleet_rpc::{IndependentReplyRpc, Rpc};
 use std::num::NonZeroU32;
 use workspace_ids::{MembershipId, PersonId, RequestId, WorkspaceId};
 use workspace_model::Timestamp;
 use workspace_model::workspace_membership::{MembershipAddedVia, MembershipState, WorkspaceRole};
+
+/// The Person link call that carries [`WorkspaceMembershipRequest`].
+pub struct WorkspaceMembershipRpc;
+
+impl IndependentReplyRpc for WorkspaceMembershipRpc {}
+
+impl Rpc for WorkspaceMembershipRpc {
+    type Target = OrganizationId;
+    type Request = WorkspaceMembershipRequest;
+    type Reply = Box<WorkspaceMembershipReply>;
+}
 
 person_wire_union! {
     tag = "operation";

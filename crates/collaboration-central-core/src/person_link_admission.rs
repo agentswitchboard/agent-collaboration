@@ -8,6 +8,7 @@ mod owner_decision;
 mod replies;
 mod session_create;
 mod session_reattachment;
+mod workspace_governance;
 
 use replies::{approval_reply, committed_write_reply, organization_read_reply, person_call_reply};
 
@@ -494,6 +495,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     let _ = self.after_event().await;
                     committed_write_reply::<WorkspaceBotRpc>(correlation, request.target, answer)?
                 }
+            }
+            frame @ (PersonFrame::WorkspaceMembership { .. }
+            | PersonFrame::WorkspaceJoinRequest { .. }
+            | PersonFrame::UpdateOrgWorkspaceSettings { .. }) => {
+                return self
+                    .handle_workspace_governance(connection, turn, frame, organization, person)
+                    .await;
             }
             PersonFrame::AuthorizeSessionReattachment {
                 correlation,

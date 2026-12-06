@@ -15,6 +15,8 @@ pub mod workspace_bot_rules;
 pub mod workspace_collaboration_checkpoints;
 pub mod workspace_collaboration_machine;
 mod workspace_directory_rules;
+pub mod workspace_join_request_machine;
+pub mod workspace_membership_machine;
 
 pub use backlog_rules::*;
 pub use dependency_rules::*;

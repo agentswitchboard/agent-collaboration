@@ -40,15 +40,16 @@ pub use machine_revocation::{
 pub use org_workspace_settings::{
     FieldPatch, OrgWorkspaceTargetState, UpdateOrgWorkspaceSettings,
     UpdateOrgWorkspaceSettingsRefusal, UpdateOrgWorkspaceSettingsReply,
+    UpdateOrgWorkspaceSettingsRpc,
 };
 pub use workspace_join_requests::{
     JoinRequestDecision, MyJoinRequestCursor, MyJoinRequestRecord, WorkspaceJoinRequestCursor,
     WorkspaceJoinRequestOp, WorkspaceJoinRequestRecord, WorkspaceJoinRequestRefusal,
-    WorkspaceJoinRequestReply,
+    WorkspaceJoinRequestReply, WorkspaceJoinRequestRpc,
 };
 pub use workspace_membership::{
     MembershipCursor, WorkspaceMemberRecord, WorkspaceMembershipRefusal, WorkspaceMembershipReply,
-    WorkspaceMembershipRequest,
+    WorkspaceMembershipRequest, WorkspaceMembershipRpc,
 };
 
 use approval_request_protocol::ApprovalRequestId;

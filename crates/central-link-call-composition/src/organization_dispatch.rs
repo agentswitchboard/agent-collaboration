@@ -313,6 +313,9 @@ where
             match request {
                 CentralCall::WorkspaceCollaboration(_)
                 | CentralCall::WorkspaceBot(_)
+                | CentralCall::WorkspaceMembership(_)
+                | CentralCall::WorkspaceJoinRequest(_)
+                | CentralCall::UpdateOrgWorkspaceSettings(_)
                 | CentralCall::RecordOwnerDecision(_) => Ok(TypedCallResult::Refused {
                     reason: LinkCallRefusal::NotPermitted,
                 }

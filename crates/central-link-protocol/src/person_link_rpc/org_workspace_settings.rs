@@ -5,9 +5,22 @@
 
 use super::person_wire_codec::{person_wire_record, person_wire_union};
 use super::{OrganizationWorkspace, WorkspaceCreateDescription, WorkspaceCreateName};
+use fleet_identity_protocol::OrganizationId;
+use fleet_rpc::{IndependentReplyRpc, Rpc};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use workspace_ids::{RequestId, WorkspaceId};
+
+/// The Person link call that carries [`UpdateOrgWorkspaceSettings`].
+pub struct UpdateOrgWorkspaceSettingsRpc;
+
+impl IndependentReplyRpc for UpdateOrgWorkspaceSettingsRpc {}
+
+impl Rpc for UpdateOrgWorkspaceSettingsRpc {
+    type Target = OrganizationId;
+    type Request = UpdateOrgWorkspaceSettings;
+    type Reply = UpdateOrgWorkspaceSettingsReply;
+}
 
 person_wire_union! {
     tag = "patch";
