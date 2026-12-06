@@ -223,6 +223,21 @@ impl WriterFamily {
                 .await?;
                 drop(machine);
                 publish_owner_floors(fixture).await?;
+                // The Owner witnesses only inside a workspace they belong to.
+                // Its bearer is minted a second earlier so it never shares a
+                // once-only bearer identity with a later apply.
+                PersonApprovalEndpoint {
+                    client: &fixture.client,
+                    origin: fixture.host.public_origin(),
+                    now_seconds: signed::NOW_SECONDS - 1,
+                }
+                .connect(&Person::witnessing_owner(
+                    ORGANIZATION,
+                    signed::NOW_SECONDS - 1,
+                )?)
+                .await?
+                .join_as_owner(ORGANIZATION, workspace.as_str())
+                .await?;
                 Ok(Arranged {
                     decision_workspace: Some(workspace),
                     entry_id: Some(entry_id),
@@ -293,7 +308,10 @@ impl WriterFamily {
                     origin: host.public_origin(),
                     now_seconds: signed::NOW_SECONDS,
                 }
-                .connect(&Person::owner(ORGANIZATION, signed::NOW_SECONDS)?)
+                .connect(&Person::witnessing_owner(
+                    ORGANIZATION,
+                    signed::NOW_SECONDS,
+                )?)
                 .await?;
                 let answer: Value = serde_json::from_slice(
                     &person

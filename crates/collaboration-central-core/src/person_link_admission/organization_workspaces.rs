@@ -3,6 +3,7 @@ use crate::{
     AdminRefusal, OrganizationAdminResult, WorkspaceRuntime,
     organization_workspace_plans::apply_workspace_create,
     person_request::CreateWorkspaceRequest,
+    workspace_governance_store::join_request_store::{JoinRequestScope, read_pending},
     workspace_governance_store::workspace_access::{
         ActiveWorkspaces, active_role, discovers_all_workspaces,
     },
@@ -21,6 +22,7 @@ use fleet_signin::{
     authorization_floor_store::{organization_guard, person_guard},
     person_proof::{OrganizationFloor, PersonFloor, SECOND_FACTOR_WINDOW_SECONDS},
 };
+use std::collections::BTreeSet;
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn create_workspace_on_person_link(
@@ -132,9 +134,22 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             connection.person(),
         )
         .await?;
+        // Requests at or past their expiry are not live, whether or not a turn
+        // has recorded the expiry yet.
+        let now = self.execution.now()?;
+        let pending: BTreeSet<_> = read_pending(
+            self.execution.statement_host(),
+            &JoinRequestScope::Requester(connection.person()),
+        )
+        .await?
+        .into_iter()
+        .filter(|request| !request.is_due(now))
+        .map(|request| request.workspace_id)
+        .collect();
         let entry = |workspace: OrganizationWorkspace| OrganizationWorkspaceListEntry {
-            caller_membership: CallerWorkspaceMembership::for_active_role(
+            caller_membership: CallerWorkspaceMembership::for_caller(
                 joined.role(&workspace.workspace_id),
+                pending.contains(&workspace.workspace_id),
             ),
             workspace,
         };

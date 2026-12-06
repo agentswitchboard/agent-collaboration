@@ -326,6 +326,8 @@ const LAYER_POLICY: [(&str, &[&str]); 59] = [
             "fleet-runtime-ports",
             "fleet-signin",
             "workspace-ids",
+            // Membership codes decoded at reattachment (DEL-04).
+            "workspace-model",
         ],
     ),
     (

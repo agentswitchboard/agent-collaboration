@@ -7,10 +7,12 @@
 
 use central_engine_model::EngineTime;
 use fleet_identity_protocol::{
-    AttachmentGeneration, EnrollmentId, HarnessKind, OrganizationId, SessionCreateGrant,
+    AttachmentGeneration, EnrollmentId, HarnessKind, OrganizationId, SessionCreateGrant, UnixMillis,
 };
+use fleet_machine_login::AllowanceGeneration;
 use std::sync::{Arc, Mutex};
-use workspace_ids::{CentralSessionId, MachineId, SessionId, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, PersonId, SessionId, WorkspaceId};
+use workspace_model::workspace_membership::MembershipGeneration;
 
 /// Exact committed registration recorded once a consumed `CentralGrant` commits
 /// inside `RegisterFleetSession`.
@@ -102,10 +104,36 @@ pub struct ParentAttachmentFence {
     pub attachment_generation: AttachmentGeneration,
 }
 
+/// The signed-in Owner a remote-create grant was minted for, and the standing
+/// it was minted under (`workspace-collaboration/DEL-04`, D8). The target's
+/// registration re-reads every part inside its own transaction: the same
+/// active membership incarnation with `UseMachines`, the same live
+/// organization and person floors, a deadline not yet passed, and the same
+/// allowance incarnation of the target machine into the workspace.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerCreateWitness {
+    pub person_id: PersonId,
+    pub membership_generation: MembershipGeneration,
+    pub organization_revision: i64,
+    pub person_revision: i64,
+    pub valid_until_ms: UnixMillis,
+    pub allowance_generation: AllowanceGeneration,
+}
+
+/// The signed-in Person's half of an [`OwnerCreateWitness`], known at the
+/// Person link before Central reads the workspace and the machine.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerCreateCaller {
+    pub person_id: PersonId,
+    pub organization_revision: i64,
+    pub person_revision: i64,
+    pub valid_until_ms: UnixMillis,
+}
+
 /// Who authorized a single-use central remote-create grant.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CentralCreateGrantAuthority {
-    Owner,
+    Owner(OwnerCreateWitness),
     ParentSession {
         parent_central_session_id: CentralSessionId,
         parent_attachment: ParentAttachmentFence,
@@ -164,6 +192,8 @@ pub struct AuthenticatedRemoteCreateParent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RemoteCreateAuthorizationRefusal {
     AuthenticationRequired,
+    /// The Owner is not an active member of the workspace with `UseMachines`.
+    NotPermitted,
     ParentNotActive,
     ParentIsDelegate,
     WorkspaceNotFound,

@@ -559,19 +559,29 @@ where
     fn dispatch_person_create_session<'call>(
         &'call self,
         organization: &'call OrganizationId,
+        caller: collaboration_central_core::OwnerCreateAuthority,
         request: central_link_protocol::session_create_rpc::CreateRemoteSessionRequest,
     ) -> Pin<
         Box<
             dyn Future<
                     Output = Result<
-                        central_link_protocol::session_create_rpc::CreateRemoteSessionReply,
+                        collaboration_central_core::PersonCreateSessionOutcome,
                         StoreFailure,
                     >,
                 > + Send
                 + 'call,
         >,
     > {
-        self.dispatch_owner_create_session(organization, request)
+        self.dispatch_owner_create_session(
+            organization,
+            fleet_actor_identity::OwnerCreateCaller {
+                person_id: caller.person_id,
+                organization_revision: caller.organization_revision,
+                person_revision: caller.person_revision,
+                valid_until_ms: caller.valid_until_ms,
+            },
+            request,
+        )
     }
 }
 

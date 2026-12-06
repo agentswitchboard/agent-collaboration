@@ -154,6 +154,10 @@ fn positive_specimens() -> Vec<(&'static str, Value)> {
                     },
                     OrganizationWorkspaceListEntry {
                         workspace: workspace(),
+                        caller_membership: CallerWorkspaceMembership::JoinPending,
+                    },
+                    OrganizationWorkspaceListEntry {
+                        workspace: workspace(),
                         caller_membership: CallerWorkspaceMembership::NotMember,
                     },
                 ],

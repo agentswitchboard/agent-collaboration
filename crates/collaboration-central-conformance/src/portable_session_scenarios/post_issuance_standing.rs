@@ -7,14 +7,12 @@
 //!    with fresh grant for replacement enrollment.
 //! 3. Session permanently ended after issuance -> `SessionEnded`, zero storage mutations.
 use central_link_protocol::{
-    AttachmentGeneration, CentralCall, CentralCallReply, CentralLinkRpc, CorrelationId, DataFrame,
-    FrameDirection, LinkFrame, MachineLinkCloseCode, TypedCallResult, decode_text, encode_text,
+    AttachmentGeneration, CentralLinkRpc, MachineLinkCloseCode,
     person_link_rpc::{
         MachineAllowanceState, RevokeOrganizationMachineEnrollment,
         RevokeOrganizationMachineEnrollmentResult, RevokeOrganizationMachineEnrollmentRpc,
         SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
-        SetMachineWorkspaceAllowanceRpc, WorkspaceMembershipReply, WorkspaceMembershipRequest,
-        WorkspaceMembershipRpc,
+        SetMachineWorkspaceAllowanceRpc,
     },
 };
 use central_storage::{SqlValue, Statement};
@@ -23,7 +21,6 @@ use fleet_identity_protocol::{
     ReattachSessionReply,
 };
 use fleet_rpc::Envelope;
-use futures_util::SinkExt;
 use reqwest_websocket::{Message, WebSocket};
 use workspace_ids::{MachineId, WorkspaceId};
 use workspace_model::{ItemRef, WorkspaceAnswer, WorkspaceResult};
@@ -31,13 +28,14 @@ use workspace_model::{ItemRef, WorkspaceAnswer, WorkspaceResult};
 use super::{
     BoundSession, MACHINE_B, MACHINE_C, PortableSessionFixture, authorize_reattach, create_area,
     create_thread, end_session, install_owner_and_member_floors, owner_with_fresh_2fa,
-    reattach_raw, reattach_storage_snapshot, register_ordinary, text, thread_post, uuid_key,
+    owner_witness::call_person_rpc, reattach_raw, reattach_storage_snapshot, register_ordinary,
+    text, thread_post, uuid_key,
 };
 use crate::{
     ConformanceResult as Result, fixture_link_reader::read_fixture_frame, signin_fixtures::Person,
 };
 
-fn owner_with_machine_management_2fa(
+pub(super) fn owner_with_machine_management_2fa(
     organization: &OrganizationId,
     now_seconds: i64,
 ) -> Result<Person> {
@@ -47,83 +45,13 @@ fn owner_with_machine_management_2fa(
             "workspaceAdmin:allowMachine",
             "workspaceAdmin:withdrawMachine",
             "machine:revoke",
-            "workspace:joinAny",
         ]
         .map(str::to_owned),
     );
     Ok(person)
 }
 
-/// The Owner adopts a workspace they were never added to (DA-R11): letting a
-/// machine in needs that workspace's management (`workspace-collaboration/D8`).
-async fn join_as_owner(
-    socket: &mut WebSocket,
-    organization: &OrganizationId,
-    workspace_id: WorkspaceId,
-    op_key: u32,
-    corr_key: u32,
-) -> Result<()> {
-    let reply = call_person_rpc(
-        socket,
-        WorkspaceMembershipRpc::request(Envelope {
-            target: organization.clone(),
-            body: WorkspaceMembershipRequest::JoinWorkspaceAsOwner {
-                operation_id: uuid_key(op_key).parse()?,
-                workspace_id,
-            },
-        }),
-        corr_key,
-        "person join as owner reply",
-    )
-    .await?;
-    match WorkspaceMembershipRpc::take_reply(reply) {
-        Some(envelope) if matches!(*envelope.body, WorkspaceMembershipReply::Member { .. }) => {
-            Ok(())
-        }
-        other => Err(format!("expected the Owner to join, got {other:?}").into()),
-    }
-}
-
-async fn call_person_rpc(
-    socket: &mut WebSocket,
-    request: CentralCall,
-    corr_key: u32,
-    label: &'static str,
-) -> Result<CentralCallReply> {
-    let correlation: CorrelationId = uuid_key(corr_key).parse()?;
-    let frame = LinkFrame::Data(DataFrame::CallCentral {
-        correlation_id: correlation.clone(),
-        request: Box::new(request),
-    });
-    socket
-        .send(Message::Text(encode_text(
-            &frame,
-            FrameDirection::ToCentral,
-        )?))
-        .await?;
-    let next = read_fixture_frame(socket, label)
-        .await?
-        .ok_or_else(|| format!("person socket closed before {label}"))??;
-    let Message::Text(wire) = next else {
-        return Err(format!("expected text person reply for {label}, got {next:?}").into());
-    };
-    let LinkFrame::Data(DataFrame::CentralCallReply {
-        correlation_id,
-        result,
-    }) = decode_text(&wire, FrameDirection::ToRouter)?
-    else {
-        return Err(format!("unexpected person reply wire for {label}: {wire}").into());
-    };
-    if correlation_id != correlation {
-        return Err(format!("person correlation mismatch for {label}").into());
-    }
-    let TypedCallResult::Answered { reply } = *result else {
-        return Err(format!("expected answered reply for {label}, got {result:?}").into());
-    };
-    Ok(reply)
-}
-
-async fn call_person_set_allowance(
+pub(super) async fn call_person_set_allowance(
     socket: &mut WebSocket,
     organization: &OrganizationId,
     machine_id: MachineId,
@@ -209,7 +137,6 @@ pub async fn run_post_issuance_standing_changes(
             600,
         )
         .await?;
-    join_as_owner(&mut owner_sock, &org, ws.clone(), 0xd8f0, 0xd8f1).await?;
 
     // --- 2a. Target workspace allowance withdrawn after issuance ---
     let s1 = register_ordinary(&mut sock_a, &org, &ws, &machine_a, "standing-s1", 0xd810).await?;

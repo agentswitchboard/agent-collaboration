@@ -80,7 +80,31 @@ impl PersonApprovalSocket {
         let correlation = fresh_request_id(self.now_seconds)?;
         exchange(&mut self.socket, &correlation, call, organization, body).await
     }
+
+    /// An Owner adopts a workspace through `joinWorkspaceAsOwner` (DA-R11), the
+    /// way they become able to witness inside it (`workspace-collaboration/DEL-04`).
+    pub async fn join_as_owner(
+        &mut self,
+        organization: &str,
+        workspace: &str,
+    ) -> ConformanceResult<()> {
+        let request = json!({
+            "operation": "joinWorkspaceAsOwner",
+            "operationId": fresh_request_id(self.now_seconds)?,
+            "workspaceId": workspace,
+        });
+        let reply = self
+            .call(WORKSPACE_MEMBERSHIP, organization, &request)
+            .await?;
+        let answer: Value = serde_json::from_slice(&reply.answer()?)?;
+        match answer.get("result").and_then(Value::as_str) {
+            Some("member") => Ok(()),
+            _ => Err(format!("expected the Owner to join {workspace}, got {answer}").into()),
+        }
+    }
 }
+
+const WORKSPACE_MEMBERSHIP: &str = "workspaceMembership";
 
 pub async fn exchange(
     socket: &mut WebSocket,

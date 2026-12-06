@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT state, role, membership_generation\nFROM workspace_members\nWHERE workspace_id = ?1 AND person_id = ?2\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "role",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "name": "membership_generation",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "workspace_members",
+            "name": "membership_generation"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1cdc8b737ae04f65c0a8b3a76d8091d0be1e8a5ac3c005009333d68ba64c4cb1"
+}

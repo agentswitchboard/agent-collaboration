@@ -1,7 +1,7 @@
 //! Dual-host real-link integration suite for D111 Option A portable Central
 //! sessions on the Cloudflare Workerd host.
 use central_link_protocol::{DataFrame, LinkFrame, MacCallKind};
-use central_storage::{BatchOutcome, ReadOutcome, Statement};
+use central_storage::{BatchOutcome, ReadOutcome, Statement, StatementBatch};
 use collaboration_central_conformance::{
     ConformanceResult as Result,
     approval_link_scenarios::receive_frame,
@@ -11,7 +11,9 @@ use collaboration_central_conformance::{
         fencing_and_aba::run_fencing_and_aba_races,
         live_delivery_b::run_live_delivery_on_already_connected_b,
         lost_reply_recovery::run_committed_move_lost_reply_recovery,
+        owner_membership_fencing::run_owner_membership_fencing,
         parent_approval_move::run_parent_approval_three_route_move,
+        person_create_fencing::run_person_create_session_fencing,
         post_issuance_standing::run_post_issuance_standing_changes,
         starting_schedule_and_backlog::{
             run_large_backlog_reattach_on_already_connected_b,
@@ -285,6 +287,13 @@ impl PortableSessionFixture for WorkerdPortableFixture {
         Ok(self.inner.runtime().read(statement).await?)
     }
 
+    async fn write(&self, batch: StatementBatch) -> Result<()> {
+        match self.inner.runtime().run_batch(batch).await? {
+            BatchOutcome::Applied { .. } => Ok(()),
+            other => Err(format!("fixture write did not apply: {other:?}").into()),
+        }
+    }
+
     async fn read_workspace(&self, statement: Statement) -> Result<ReadOutcome> {
         let ws = self.workspace_id()?;
         Ok(self
@@ -389,6 +398,22 @@ async fn workerd_portable_session_large_backlog_on_already_connected_b() -> Resu
 async fn workerd_portable_session_lost_reply_recovery() -> Result<()> {
     let mut fixture = WorkerdPortableFixture::start().await?;
     let outcome = run_committed_move_lost_reply_recovery(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn workerd_portable_session_owner_membership_fencing() -> Result<()> {
+    let mut fixture = WorkerdPortableFixture::start().await?;
+    let outcome = run_owner_membership_fencing(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn workerd_person_create_session_fencing() -> Result<()> {
+    let mut fixture = WorkerdPortableFixture::start().await?;
+    let outcome = run_person_create_session_fencing(&mut fixture).await;
     fixture.close().await?;
     outcome
 }

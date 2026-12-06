@@ -18,8 +18,9 @@ use central_link_protocol::{
     session_lifecycle_rpc::RegisterFleetSessionRpc,
 };
 use collaboration_central_core::{
-    CentralLinkDispatcher, LinkCallCompletion, RemoteCreateExecuteFuture, RemoteCreateLookupFuture,
-    RemoteCreateMacTransport, TypedCallCarrier, ValidatedMachineConnection,
+    CentralLinkDispatcher, LinkCallCompletion, OwnerCreateAuthority, PersonCreateSessionOutcome,
+    RemoteCreateExecuteFuture, RemoteCreateLookupFuture, RemoteCreateMacTransport,
+    TypedCallCarrier, ValidatedMachineConnection,
 };
 use fleet_approvals::CommittedApprovalNotice;
 use fleet_identity_protocol::{
@@ -37,7 +38,10 @@ use crate::{
     OrganizationLinkDispatcher, OrganizationSessionTransactions, SessionApplyFuture,
     SessionApplyResult, SessionEntropyUnavailable,
     approval_delivery::{ApprovalMacCall, SelectedApprovalSocket},
-    composition_test_store::{CompositionStore, CountingIds, FixedClock, TestLoan, organization},
+    composition_test_store::{
+        ATTACHMENT_EXPIRES_MS, CompositionStore, CountingIds, FixedClock, OWNER, TestLoan,
+        organization,
+    },
 };
 
 const WORKSPACE_ID: &str = "019ac19f-aa00-7000-8000-00000000a1f0";
@@ -248,6 +252,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     let (prior_central_id, _) = store
         .register_session(&machine, "prior-session", 1, 1_000)
         .await;
+    store.seed_owner_member().await;
 
     let transport = Arc::new(ScriptedRemoteCreateTransport {
         enrollment: machine.enrollment_id().clone(),
@@ -284,6 +289,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     let unconsumed = dispatcher
         .dispatch_person_create_session(
             &organization(),
+            owner(),
             owner_create_request(
                 "019a0000-0000-7000-8000-000000005001",
                 target_machine.clone(),
@@ -294,9 +300,9 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     assert!(
         matches!(
             unconsumed,
-            CreateRemoteSessionReply::Refused {
+            PersonCreateSessionOutcome::Answered(CreateRemoteSessionReply::Refused {
                 reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
-            }
+            })
         ),
         "unconsumed grant returning prior session must be hard refused: {unconsumed:?}"
     );
@@ -323,6 +329,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     let wrong_cid = dispatcher
         .dispatch_person_create_session(
             &organization(),
+            owner(),
             owner_create_request(
                 "019a0000-0000-7000-8000-000000005002",
                 target_machine.clone(),
@@ -333,9 +340,9 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     assert!(
         matches!(
             wrong_cid,
-            CreateRemoteSessionReply::Refused {
+            PersonCreateSessionOutcome::Answered(CreateRemoteSessionReply::Refused {
                 reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
-            }
+            })
         ),
         "mismatched central_session_id must be hard refused: {wrong_cid:?}"
     );
@@ -362,6 +369,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     let wrong_sid = dispatcher
         .dispatch_person_create_session(
             &organization(),
+            owner(),
             owner_create_request(
                 "019a0000-0000-7000-8000-000000005003",
                 target_machine.clone(),
@@ -372,9 +380,9 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     assert!(
         matches!(
             wrong_sid,
-            CreateRemoteSessionReply::Refused {
+            PersonCreateSessionOutcome::Answered(CreateRemoteSessionReply::Refused {
                 reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
-            }
+            })
         ),
         "mismatched agent session_id must be hard refused: {wrong_sid:?}"
     );
@@ -398,16 +406,45 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     let exact = dispatcher
         .dispatch_person_create_session(
             &organization(),
-            owner_create_request("019a0000-0000-7000-8000-000000005004", target_machine),
+            owner(),
+            owner_create_request(
+                "019a0000-0000-7000-8000-000000005004",
+                target_machine.clone(),
+            ),
         )
         .await
         .unwrap();
     assert!(
         matches!(
             exact,
-            CreateRemoteSessionReply::Created { ref target, .. }
+            PersonCreateSessionOutcome::Answered(CreateRemoteSessionReply::Created { ref target, .. })
                 if target.session_id.as_str() == "committed-exact-ok"
         ),
         "exact committed grant settlement must succeed: {exact:?}"
     );
+
+    // Case 5: an Owner who is no longer an active member is refused before any machine is
+    // asked (no execute callback is armed, so reaching the machine would panic).
+    store
+        .execute("UPDATE workspace_members SET state = 'removed', removed_at = '1970-01-01T00:00:01.000Z', removed_by_person_id = person_id")
+        .await;
+    let unjoined = dispatcher
+        .dispatch_person_create_session(
+            &organization(),
+            owner(),
+            owner_create_request("019a0000-0000-7000-8000-000000005005", target_machine),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unjoined, PersonCreateSessionOutcome::NotPermitted);
+}
+
+fn owner() -> OwnerCreateAuthority {
+    OwnerCreateAuthority {
+        person_id: OWNER.parse().unwrap(),
+        organization_revision: 3,
+        person_revision: 4,
+        valid_until_ms: fleet_identity_protocol::UnixMillis::try_from(ATTACHMENT_EXPIRES_MS)
+            .unwrap(),
+    }
 }

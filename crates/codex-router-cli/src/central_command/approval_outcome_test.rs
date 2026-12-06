@@ -5,9 +5,16 @@ use std::sync::atomic::{AtomicI64, Ordering};
 async fn owner_decision_cli_reads_records_and_replays_on_the_real_person_link() {
     use central_person_link_client::approvals::OwnerDecisionReply;
     use central_storage::{SqlValue, Statement};
-    use collaboration_central_conformance::signin_fixtures::person_approval_races::propose_owner_decision_for_cli;
+    use collaboration_central_conformance::signin_fixtures::{
+        approval_socket::PersonApprovalEndpoint,
+        person_approval_races::propose_owner_decision_for_cli,
+    };
 
-    let fixture = Fixture::start().await;
+    // The Owner witnesses only inside a workspace they belong to (DEL-04).
+    let fixture = Fixture::with_person_claims(|person| {
+        person.permissions.push("workspace:joinAny".to_owned());
+    })
+    .await;
     let mut machine = fixture.central.connect().await.unwrap();
     assert!(matches!(
         receive_frame(&mut machine).await.unwrap(),
@@ -18,6 +25,20 @@ async fn owner_decision_cli_reads_records_and_replays_on_the_real_person_link() 
         &fixture.central.organization_id,
         &MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
     )
+    .await
+    .unwrap();
+    let now = fixture.central.clock.utc_now().timestamp();
+    let web_client = fixture.central.client().unwrap();
+    let origin = fixture.central.origin();
+    PersonApprovalEndpoint {
+        client: &web_client,
+        origin: &origin,
+        now_seconds: now,
+    }
+    .connect(&Person::witnessing_owner(ORGANIZATION, now).unwrap())
+    .await
+    .unwrap()
+    .join_as_owner(ORGANIZATION, workspace.as_str())
     .await
     .unwrap();
     let mut client = fixture.signin.client();

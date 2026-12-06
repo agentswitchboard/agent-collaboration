@@ -17,6 +17,7 @@ use workspace_ids::{MachineId, WorkspaceId};
 use super::fixtures::{
     Operation, SessionStoreFixture, WORKSPACE, id, register, registered, time, workspace,
 };
+use super::owner_create_witness::owner_witness;
 
 fn grant_request(
     agent_session_id: &str,
@@ -61,7 +62,7 @@ async fn owner_grant_is_single_use_create_only_and_bound_to_target_machine() {
             target_enrollment_id: enr_b.clone(),
             workspace_id: workspace(WORKSPACE),
             agent_program: HarnessKind::Claude,
-            authority: CentralCreateGrantAuthority::Owner,
+            authority: owner_witness(&fixture).await,
             now: time(1_000),
             expires_at: time(61_000),
         },

@@ -13,7 +13,8 @@ use central_link_protocol::{
         LookupOrganizationWorkspaceResult, MachineAllowanceState, OrganizationMachineStateFilter,
         SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceRefusal,
         SetMachineWorkspaceAllowanceResult, WorkspaceCreateDescription, WorkspaceCreateName,
-        WorkspaceMembershipReply, WorkspaceMembershipRequest,
+        WorkspaceJoinRequestOp, WorkspaceJoinRequestReply, WorkspaceMembershipReply,
+        WorkspaceMembershipRequest,
     },
 };
 use central_storage::{SqlValue, Statement};
@@ -238,7 +239,7 @@ async fn the_directory_shows_a_member_only_joined_workspaces_and_badges_discover
         let mut dir = directory(&fixture).await?;
         let (org, joined, hidden) = (dir.org.clone(), dir.joined.clone(), dir.hidden.clone());
         let missing: WorkspaceId = MISSING.parse()?;
-        use CallerWorkspaceMembership::{ActiveManager, ActiveOperator, NotMember};
+        use CallerWorkspaceMembership::{ActiveManager, ActiveOperator, JoinPending, NotMember};
 
         // A plain member pages only through the workspace they joined: the
         // hidden one never fills a page or leaves a cursor behind.
@@ -256,6 +257,25 @@ async fn the_directory_shows_a_member_only_joined_workspaces_and_badges_discover
         assert_eq!((first, next.clone()), (vec![(joined.clone(), ActiveOperator)], Some(joined.clone())));
         assert_eq!(page(&mut discoverer, &org, 0x121, next).await?, (vec![(hidden.clone(), NotMember)], None));
         assert!(matches!(lookup(&mut discoverer, &org, 0x122, &hidden).await?, LookupOrganizationWorkspaceResult::Found { .. }));
+        // Asking to join badges the workspace until the request ends.
+        let requested = call(
+            &mut discoverer,
+            0x123,
+            CentralCall::WorkspaceJoinRequest(Envelope {
+                target: org.clone(),
+                body: WorkspaceJoinRequestOp::RequestJoin {
+                    operation_id: "019f0000-0000-7000-8000-00000000e124".parse()?,
+                    workspace_id: hidden.clone(),
+                    requested_role: WorkspaceRole::WorkspaceOperator,
+                    note: None,
+                },
+            }),
+        )
+        .await?;
+        assert!(matches!(&requested, TypedCallResult::Answered { reply: CentralCallReply::WorkspaceJoinRequest(Envelope { body, .. }) }
+            if matches!(body.as_ref(), WorkspaceJoinRequestReply::Requested { .. })), "{requested:?}");
+        let (_, next) = page(&mut discoverer, &org, 0x125, None).await?;
+        assert_eq!(page(&mut discoverer, &org, 0x126, next).await?, (vec![(hidden.clone(), JoinPending)], None));
 
         // The Owner created both, so manages both.
         let (first, next) = page(&mut dir.owner, &org, 0x130, None).await?;

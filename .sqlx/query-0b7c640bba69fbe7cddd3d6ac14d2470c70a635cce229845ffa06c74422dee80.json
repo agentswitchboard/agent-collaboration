@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT s.central_session_id,s.launch_machine_id,s.launch_enrollment_id,s.launch_agent_session_id,s.current_machine_id,s.current_enrollment_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.session_kind,s.creator_kind,s.creator_actor_id,s.secret_hash,s.secret_binding_state,s.session_state,s.registered_at,s.settled_cause,s.settled_at,CASE WHEN s.session_kind = 'delegate' THEN s.creator_actor_id END AS parent_session_id FROM actor_delegates d JOIN actor_machine_sessions s ON s.central_session_id=d.parent_session_id WHERE d.delegate_session_id=? AND d.parent_session_id=?\n",
+  "query": "SELECT s.central_session_id,s.launch_machine_id,s.launch_enrollment_id,s.launch_agent_session_id,s.current_machine_id,s.current_enrollment_id,s.current_agent_session_id,s.attachment_generation,s.workspace_id,s.agent_program,s.session_kind,s.creator_kind,s.creator_actor_id,s.created_by_person_id,s.secret_hash,s.secret_binding_state,s.session_state,s.registered_at,s.settled_cause,s.settled_at,d.parent_session_id FROM actor_session_address_claims c JOIN actor_machine_sessions s ON s.central_session_id=c.central_session_id LEFT JOIN actor_delegates d ON d.delegate_session_id=s.central_session_id WHERE c.machine_id=? AND c.agent_session_id=?\n",
   "describe": {
     "columns": [
       {
@@ -147,8 +147,19 @@
         }
       },
       {
-        "name": "secret_hash",
+        "name": "created_by_person_id",
         "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "created_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "secret_hash",
+        "ordinal": 14,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -159,7 +170,7 @@
       },
       {
         "name": "secret_binding_state",
-        "ordinal": 14,
+        "ordinal": 15,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -170,7 +181,7 @@
       },
       {
         "name": "session_state",
-        "ordinal": 15,
+        "ordinal": 16,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -181,7 +192,7 @@
       },
       {
         "name": "registered_at",
-        "ordinal": 16,
+        "ordinal": 17,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -192,7 +203,7 @@
       },
       {
         "name": "settled_cause",
-        "ordinal": 17,
+        "ordinal": 18,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -203,7 +214,7 @@
       },
       {
         "name": "settled_at",
-        "ordinal": 18,
+        "ordinal": 19,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -214,9 +225,14 @@
       },
       {
         "name": "parent_session_id",
-        "ordinal": 19,
+        "ordinal": 20,
         "type_info": "Text",
-        "origin": "Expression"
+        "origin": {
+          "Table": {
+            "table": "actor_delegates",
+            "name": "parent_session_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -236,6 +252,7 @@
       false,
       false,
       true,
+      true,
       false,
       false,
       false,
@@ -245,5 +262,5 @@
       true
     ]
   },
-  "hash": "9b3922cb39481b73c63ccdc4a9f7b5f40b9053b32589639b8b72dc4f91723a07"
+  "hash": "0b7c640bba69fbe7cddd3d6ac14d2470c70a635cce229845ffa06c74422dee80"
 }

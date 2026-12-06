@@ -90,6 +90,37 @@ where
             .reattach_auth_by_operation(&request.operation_id)
             .await?
         {
+            // Live membership comes before any retained answer or conflict:
+            // a replay needs the incarnation it was issued under, so a
+            // remove and re-add (or a row from before 0028) needs a new
+            // operation.
+            let workspace = match self
+                .repository
+                .for_approval_chain(&existing.central_session_id)
+                .await?
+            {
+                SessionState::Missing => {
+                    return Err(corrupt(
+                        "actor_session_reattachment_authorizations.central_session_id",
+                    )
+                    .into());
+                }
+                SessionState::Active(session)
+                | SessionState::Detached { session, .. }
+                | SessionState::Ended { session, .. } => session.launch.workspace_id,
+            };
+            let current = self
+                .repository
+                .active_membership_generation(&workspace, &owner.person_id)
+                .await?;
+            if current.is_none() {
+                return refuse(Refusal::NotPermitted {});
+            }
+            if existing.authorized_by_person_id == owner.person_id
+                && existing.authorized_membership_generation != current
+            {
+                return refuse(Refusal::NotPermitted {});
+            }
             if existing.authorized_by_person_id == owner.person_id
                 && existing.central_session_id == request.central_session_id
                 && existing.target_machine_id == request.target_machine_id
@@ -118,6 +149,15 @@ where
             SessionState::Missing => return refuse(Refusal::SessionNotFound {}),
             SessionState::Ended { .. } => return refuse(Refusal::SessionEnded {}),
             SessionState::Active(session) | SessionState::Detached { session, .. } => session,
+        };
+        // The Owner witnesses only inside a workspace they are an active
+        // member of; the authorization pins that incarnation.
+        let Some(membership_generation) = self
+            .repository
+            .active_membership_generation(&session.launch.workspace_id, &owner.person_id)
+            .await?
+        else {
+            return refuse(Refusal::NotPermitted {});
         };
         if session.attachment.generation != request.expected_attachment_generation {
             return refuse(Refusal::StaleAttachmentGeneration {
@@ -176,6 +216,7 @@ where
             organization_revision: owner.organization_revision,
             person_revision: owner.person_revision,
             valid_until_ms: owner.valid_until_ms,
+            authorized_membership_generation: Some(membership_generation),
             state: ReattachAuthState::Issued,
             consumed_at: None,
         };
@@ -271,6 +312,21 @@ where
             SessionState::Ended { .. } => return refuse(Refusal::SessionEnded {}),
             SessionState::Active(session) | SessionState::Detached { session, .. } => session,
         };
+        // The issuer must still be the same member: removal, even followed by
+        // a re-add at a new incarnation, retires the authorization, and a row
+        // without an incarnation never authorizes.
+        let issuer_generation = self
+            .repository
+            .active_membership_generation(
+                &session.launch.workspace_id,
+                &auth.authorized_by_person_id,
+            )
+            .await?;
+        if auth.authorized_membership_generation.is_none()
+            || issuer_generation != auth.authorized_membership_generation
+        {
+            return refuse(Refusal::OwnerStandingChanged {});
+        }
         let previous_machine_id = session.attachment.machine_id.clone();
         if session.attachment.generation != auth.expected_attachment_generation {
             return refuse(Refusal::StaleAttachmentGeneration {});

@@ -21,13 +21,13 @@ use central_link_protocol::{
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
-    CentralCallWork, RemoteCreateTransportError, ValidatedMachineConnection,
-    recheck_lent_link_authority,
+    CentralCallWork, PersonCreateSessionOutcome, RemoteCreateTransportError,
+    ValidatedMachineConnection, recheck_lent_link_authority,
 };
 use fleet_actor_identity::{
     AuthenticatedRemoteCreateParent, CentralCreateGrantAuthority,
-    DEFAULT_REMOTE_CREATE_GRANT_TTL_MS, PendingCreateGrantBinding,
-    RemoteCreateAuthorizationRefusal, SessionService,
+    DEFAULT_REMOTE_CREATE_GRANT_TTL_MS, OwnerCreateCaller, OwnerCreateWitness,
+    PendingCreateGrantBinding, RemoteCreateAuthorizationRefusal, SessionService,
 };
 use fleet_identity_protocol::{OrganizationId, PresentedSessionSecret, SessionCreateGrant};
 use fleet_lent_transaction::CentralTransaction;
@@ -53,7 +53,12 @@ enum ParentPrecheckOutcome {
 }
 
 enum OwnerPrecheckOutcome {
-    Authorized { now: EngineTime },
+    Authorized {
+        witness: OwnerCreateWitness,
+        now: EngineTime,
+    },
+    /// The Owner is no longer an active member with `UseMachines`.
+    NotPermitted,
     Refused(CreateRemoteSessionRefusal),
 }
 
@@ -228,27 +233,29 @@ where
     pub(super) fn dispatch_owner_create_session<'call>(
         &'call self,
         organization: &'call OrganizationId,
+        caller: OwnerCreateCaller,
         request: CreateRemoteSessionRequest,
-    ) -> Pin<Box<dyn Future<Output = Result<CreateRemoteSessionReply, StoreFailure>> + Send + 'call>>
-    {
+    ) -> Pin<
+        Box<dyn Future<Output = Result<PersonCreateSessionOutcome, StoreFailure>> + Send + 'call>,
+    > {
+        let refused = |reason| {
+            Ok(PersonCreateSessionOutcome::Answered(
+                CreateRemoteSessionReply::Refused { reason },
+            ))
+        };
         Box::pin(async move {
             if request.delegate || request.caller_session.is_some() {
-                return Ok(CreateRemoteSessionReply::Refused {
-                    reason: CreateRemoteSessionRefusal::CallerMismatch {},
-                });
+                return refused(CreateRemoteSessionRefusal::CallerMismatch {});
             }
             let Some(workspace_id) = request.workspace_id.clone() else {
-                return Ok(CreateRemoteSessionReply::Refused {
-                    reason: CreateRemoteSessionRefusal::WorkspaceRequired {},
-                });
+                return refused(CreateRemoteSessionRefusal::WorkspaceRequired {});
             };
             if is_forbidden_remote_mode(&request.mode) {
-                return Ok(CreateRemoteSessionReply::Refused {
-                    reason: CreateRemoteSessionRefusal::FullAccessForbidden {},
-                });
+                return refused(CreateRemoteSessionRefusal::FullAccessForbidden {});
             }
 
-            // Step 1: Short SQL transaction to verify workspace active & target Mac allowance.
+            // Step 1: Short SQL transaction to read the Owner's membership, the
+            // workspace and the target Mac's allowance, and bind their standing.
             let precheck_slot: Arc<Mutex<Option<OwnerPrecheckOutcome>>> =
                 Arc::new(Mutex::new(None));
             let slot_writer = Arc::clone(&precheck_slot);
@@ -266,14 +273,18 @@ where
                                     SessionApplyFault::ApplyingClockOutOfRange,
                                 ))?;
                         let outcome = SessionService::in_transaction(loan)
-                            .authorize_owner_remote_create_workspace(
+                            .authorize_owner_remote_create(
+                                &caller,
                                 &target_machine_id,
                                 &workspace_for_check,
                             )
                             .await
                             .map_err(SessionApplyFailure::Store)?;
                         let stored = match outcome {
-                            Ok(()) => OwnerPrecheckOutcome::Authorized { now },
+                            Ok(witness) => OwnerPrecheckOutcome::Authorized { witness, now },
+                            Err(RemoteCreateAuthorizationRefusal::NotPermitted) => {
+                                OwnerPrecheckOutcome::NotPermitted
+                            }
                             Err(refusal) => {
                                 OwnerPrecheckOutcome::Refused(map_auth_refusal(refusal))
                             }
@@ -301,11 +312,12 @@ where
             else {
                 return Err(StoreFailure::Unavailable);
             };
-            let now = match precheck {
-                OwnerPrecheckOutcome::Authorized { now } => now,
-                OwnerPrecheckOutcome::Refused(reason) => {
-                    return Ok(CreateRemoteSessionReply::Refused { reason });
+            let (witness, now) = match precheck {
+                OwnerPrecheckOutcome::Authorized { witness, now } => (witness, now),
+                OwnerPrecheckOutcome::NotPermitted => {
+                    return Ok(PersonCreateSessionOutcome::NotPermitted);
                 }
+                OwnerPrecheckOutcome::Refused(reason) => return refused(reason),
             };
 
             // Step 2 (no transaction / no turn held): mint Owner grant & CallMac.
@@ -313,11 +325,12 @@ where
                 organization,
                 request,
                 workspace_id,
-                CentralCreateGrantAuthority::Owner,
+                CentralCreateGrantAuthority::Owner(witness),
                 RemoteCreateCreator::Owner {},
                 now,
             )
             .await
+            .map(PersonCreateSessionOutcome::Answered)
         })
     }
 
@@ -439,7 +452,10 @@ fn placeholder_reply(organization_id: OrganizationId) -> CentralCallReply {
 
 fn map_auth_refusal(refusal: RemoteCreateAuthorizationRefusal) -> CreateRemoteSessionRefusal {
     match refusal {
-        RemoteCreateAuthorizationRefusal::AuthenticationRequired => {
+        // A Parent never reaches the Owner's membership check; an Owner's
+        // refusal is answered `NotPermitted` on the link before this map.
+        RemoteCreateAuthorizationRefusal::AuthenticationRequired
+        | RemoteCreateAuthorizationRefusal::NotPermitted => {
             CreateRemoteSessionRefusal::AuthenticationRequired {}
         }
         RemoteCreateAuthorizationRefusal::ParentNotActive => {

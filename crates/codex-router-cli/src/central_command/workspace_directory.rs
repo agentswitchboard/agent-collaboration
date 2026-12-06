@@ -217,6 +217,7 @@ const fn membership_label(membership: CallerWorkspaceMembership) -> &'static str
         CallerWorkspaceMembership::ActiveManager => "manager",
         CallerWorkspaceMembership::ActiveOperator => "operator",
         CallerWorkspaceMembership::ActiveMember => "member",
+        CallerWorkspaceMembership::JoinPending => "request to join pending",
         CallerWorkspaceMembership::NotMember => "not a member",
     }
 }

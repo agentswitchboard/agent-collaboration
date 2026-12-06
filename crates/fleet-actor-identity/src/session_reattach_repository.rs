@@ -11,7 +11,8 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, query::query, query_as::query_as, types::Type,
 };
-use workspace_ids::{CentralSessionId, MachineId, PersonId, RequestId, SessionId};
+use workspace_ids::{CentralSessionId, MachineId, PersonId, RequestId, SessionId, WorkspaceId};
+use workspace_model::workspace_membership::{MembershipGeneration, MembershipState, WorkspaceRole};
 
 use super::{SessionRepository, require_one, store_error};
 use crate::session_row::{decode_time, parse};
@@ -35,6 +36,9 @@ pub(crate) struct StoredReattachAuth {
     pub(crate) organization_revision: i64,
     pub(crate) person_revision: i64,
     pub(crate) valid_until_ms: UnixMillis,
+    /// The issuer's membership incarnation in the session's workspace when
+    /// issued. A row without one (written before 0028) never authorizes.
+    pub(crate) authorized_membership_generation: Option<MembershipGeneration>,
     pub(crate) state: ReattachAuthState,
     pub(crate) consumed_at: Option<EngineTime>,
 }
@@ -52,6 +56,7 @@ struct ReattachAuthRow {
     organization_revision: i64,
     person_revision: i64,
     valid_until_ms: i64,
+    authorized_membership_generation: Option<i64>,
     state: String,
     consumed_at: Option<String>,
     #[expect(dead_code, reason = "selected for schema parity with table columns")]
@@ -105,6 +110,13 @@ impl ReattachAuthRow {
             person_revision: self.person_revision,
             valid_until_ms: UnixMillis::try_from(self.valid_until_ms)
                 .map_err(|_| corrupt("actor_session_reattachment_authorizations.valid_until_ms"))?,
+            authorized_membership_generation: self
+                .authorized_membership_generation
+                .map(MembershipGeneration::from_stored)
+                .transpose()
+                .map_err(|_| {
+                    corrupt("actor_session_reattachment_authorizations.authorized_membership_generation")
+                })?,
             state: state.0,
             consumed_at: state.1,
         })
@@ -120,6 +132,20 @@ struct ClaimOwnerRow {
 struct MachineExistsRow {
     #[expect(dead_code, reason = "existence probe")]
     machine_id: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct MembershipRow {
+    state: String,
+    role: String,
+    membership_generation: i64,
+}
+
+/// One person's live membership in one workspace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ActiveMembership {
+    pub(crate) generation: MembershipGeneration,
+    pub(crate) role: WorkspaceRole,
 }
 
 #[derive(sqlx::FromRow)]
@@ -288,6 +314,15 @@ where
         now: EngineTime,
     ) -> Result<(), StoreFailure> {
         let at = format_utc_millis(now);
+        // A fresh authorization always records the issuer's incarnation.
+        let membership_generation = auth
+            .authorized_membership_generation
+            .ok_or_else(|| {
+                corrupt(
+                    "actor_session_reattachment_authorizations.authorized_membership_generation",
+                )
+            })?
+            .to_stored();
         write_reattach!(
             self.tx,
             "src/queries/insert_reattach_auth.sql",
@@ -302,9 +337,54 @@ where
             auth.organization_revision,
             auth.person_revision,
             auth.valid_until_ms.0,
+            membership_generation,
             at.clone(),
             at
         )
+    }
+
+    /// The person's active membership in the workspace: its incarnation and
+    /// role. `None` when they were never a member or were removed. Every
+    /// stored value is decoded, so a damaged row fails as corrupt.
+    pub(crate) async fn active_membership(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        person_id: &PersonId,
+    ) -> Result<Option<ActiveMembership>, StoreFailure> {
+        let row = read_reattach!(
+            MembershipRow,
+            "src/queries/read_workspace_membership.sql",
+            workspace_id.as_str().to_owned(),
+            person_id.as_str().to_owned()
+        )
+        .fetch_optional(self.tx.executor())
+        .await
+        .map_err(store_error)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let generation = MembershipGeneration::from_stored(row.membership_generation)
+            .map_err(|_| corrupt("workspace_members.membership_generation"))?;
+        let role =
+            WorkspaceRole::from_stored(&row.role).map_err(|_| corrupt("workspace_members.role"))?;
+        match MembershipState::from_stored(&row.state)
+            .map_err(|_| corrupt("workspace_members.state"))?
+        {
+            MembershipState::Active => Ok(Some(ActiveMembership { generation, role })),
+            MembershipState::Removed => Ok(None),
+        }
+    }
+
+    /// The person's membership incarnation in the workspace while active.
+    pub(crate) async fn active_membership_generation(
+        &mut self,
+        workspace_id: &WorkspaceId,
+        person_id: &PersonId,
+    ) -> Result<Option<MembershipGeneration>, StoreFailure> {
+        Ok(self
+            .active_membership(workspace_id, person_id)
+            .await?
+            .map(|membership| membership.generation))
     }
 
     pub(crate) async fn consume_reattach_auth(

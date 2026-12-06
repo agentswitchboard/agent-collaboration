@@ -9,6 +9,8 @@ mod fixtures;
 #[cfg(test)]
 mod lifecycle;
 #[cfg(test)]
+mod owner_create_witness;
+#[cfg(test)]
 mod owner_revoke;
 #[cfg(test)]
 mod query_budgets;

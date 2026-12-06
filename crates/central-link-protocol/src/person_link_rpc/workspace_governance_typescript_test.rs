@@ -60,6 +60,7 @@ fn workspace_governance_typescript_matches_the_serde_wire() {
         "callerMembership",
         "\"activeManager\"",
         "\"activeOperator\"",
+        "\"joinPending\"",
         "\"notMember\"",
     ] {
         assert!(generated.contains(spelling), "missing {spelling}");

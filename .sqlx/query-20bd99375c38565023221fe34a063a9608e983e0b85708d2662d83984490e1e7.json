@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO actor_session_reattachment_authorizations (\n    authorization_id,\n    operation_id,\n    central_session_id,\n    target_machine_id,\n    target_enrollment_id,\n    target_agent_session_id,\n    expected_attachment_generation,\n    authorized_by_person_id,\n    organization_revision,\n    person_revision,\n    valid_until_ms,\n    authorized_membership_generation,\n    state,\n    consumed_at,\n    created_at,\n    updated_at\n)\nVALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', NULL, ?, ?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 14
+    },
+    "nullable": []
+  },
+  "hash": "20bd99375c38565023221fe34a063a9608e983e0b85708d2662d83984490e1e7"
+}

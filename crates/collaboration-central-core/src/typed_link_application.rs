@@ -122,6 +122,26 @@ pub struct OwnerReattachAuthority {
     pub valid_until_ms: fleet_identity_protocol::UnixMillis,
 }
 
+/// The signed-in Owner asking Central to start a session on a machine, as
+/// verified on the Person link (`workspace-collaboration/DEL-04`). The
+/// dispatcher binds it, with the Owner's membership and the machine's
+/// allowance, into the single-use create grant.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerCreateAuthority {
+    pub person_id: workspace_ids::PersonId,
+    pub organization_revision: i64,
+    pub person_revision: i64,
+    pub valid_until_ms: fleet_identity_protocol::UnixMillis,
+}
+
+/// How Central answered a signed-in Owner's `CreateSession`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PersonCreateSessionOutcome {
+    Answered(central_link_protocol::session_create_rpc::CreateRemoteSessionReply),
+    /// The Owner is not an active member of the workspace with `UseMachines`.
+    NotPermitted,
+}
+
 /// Dispatches a registered call using the machine identity verified on this connection.
 pub trait CentralLinkDispatcher: Send + Sync {
     fn plan_verified_person_actor<'call>(
@@ -237,17 +257,10 @@ pub trait CentralLinkDispatcher: Send + Sync {
     fn dispatch_person_create_session<'call>(
         &'call self,
         _organization: &'call fleet_identity_protocol::OrganizationId,
+        _caller: OwnerCreateAuthority,
         _request: central_link_protocol::session_create_rpc::CreateRemoteSessionRequest,
     ) -> Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        central_link_protocol::session_create_rpc::CreateRemoteSessionReply,
-                        StoreFailure,
-                    >,
-                > + Send
-                + 'call,
-        >,
+        Box<dyn Future<Output = Result<PersonCreateSessionOutcome, StoreFailure>> + Send + 'call>,
     > {
         Box::pin(async { Err(StoreFailure::Unavailable) })
     }
