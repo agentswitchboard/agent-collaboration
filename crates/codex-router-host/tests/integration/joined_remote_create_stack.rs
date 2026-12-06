@@ -30,6 +30,8 @@ mod parent_approval_support;
 mod parent_notice_cases;
 #[path = "joined_remote_create_stack/parent_notice_link_case.rs"]
 mod parent_notice_link_case;
+#[path = "joined_remote_create_stack/parent_notice_shutdown_case.rs"]
+mod parent_notice_shutdown_case;
 #[path = "joined_remote_create_stack/parent_notice_wire_cases.rs"]
 mod parent_notice_wire_cases;
 

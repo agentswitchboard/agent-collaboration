@@ -200,7 +200,11 @@ impl MessageUnit {
                 return Err(MessageUnitBuildError::Inbox);
             }
         };
-        let (driver_stop, driver_shutdown) = watch::channel(false);
+        // Two-stage stop. The unit's stop reaches the notice lane first: it settles every
+        // notice it took while the live link still writes. Only then does the link, with every
+        // other lane, stop; the link writes the answers already given before it closes.
+        let (driver_stop, notice_shutdown) = watch::channel(false);
+        let (link_stop, driver_shutdown) = watch::channel(false);
         let schedule_executor = if let Some((executor, central)) = schedule_executor {
             let store = match ScheduleAttemptStore::open(&database).await {
                 Ok(store) => store,
@@ -292,7 +296,7 @@ impl MessageUnit {
         let schedule_shutdown = driver_shutdown.clone();
         let approval_shutdown = driver_shutdown.clone();
         let remote_create_shutdown = driver_shutdown.clone();
-        let notice_shutdown = driver_shutdown.clone();
+        let mut unit_stop_requested = notice_shutdown.clone();
         let demux_shutdown = driver_shutdown.clone();
         let approval_central_calls = central_calls.clone();
         let notice_central_calls = central_calls.clone();
@@ -405,48 +409,43 @@ impl MessageUnit {
                         remote_create_shutdown,
                     )
                 });
-        let aux_task = if demux_task.is_some()
-            || schedule_task.is_some()
-            || approval_task.is_some()
-            || remote_create_task.is_some()
-            || notice_task.is_some()
-        {
-            Some(async move {
-                let demux = async move {
-                    if let Some(task) = demux_task {
-                        task.await;
-                    }
-                };
-                let schedule = async move {
-                    if let Some(task) = schedule_task {
-                        task.await;
-                    }
-                };
-                let approvals = async move {
-                    if let Some(task) = approval_task {
-                        task.await;
-                    }
-                };
-                let remote_create = async move {
-                    if let Some(task) = remote_create_task {
-                        task.await;
-                    }
-                };
-                let notices = async move {
-                    if let Some(task) = notice_task {
-                        task.await;
-                    }
-                };
-                tokio::join!(demux, schedule, approvals, remote_create, notices);
-            })
-        } else {
-            None
+        let aux_task = async move {
+            let demux = async move {
+                if let Some(task) = demux_task {
+                    task.await;
+                }
+            };
+            let schedule = async move {
+                if let Some(task) = schedule_task {
+                    task.await;
+                }
+            };
+            let approvals = async move {
+                if let Some(task) = approval_task {
+                    task.await;
+                }
+            };
+            let remote_create = async move {
+                if let Some(task) = remote_create_task {
+                    task.await;
+                }
+            };
+            // Stage one, then stage two: the link stops only after the unit was asked to stop
+            // and the notice lane has settled everything it took.
+            let notices_then_link = async move {
+                if let Some(task) = notice_task {
+                    task.await;
+                }
+                let _ = unit_stop_requested.wait_for(|stopped| *stopped).await;
+                link_stop.send_replace(true);
+            };
+            tokio::join!(demux, schedule, approvals, remote_create, notices_then_link);
         };
         let driver = spawn_driver_task(
             driver_stop,
             move || driver_lease.seal_ending_reports(),
             link_run,
-            aux_task,
+            Some(aux_task),
         );
         let (front, custody) = custody_task(custody, custody_events);
         Ok(Self {

@@ -63,6 +63,13 @@ impl MacCallHandle {
     pub fn try_next_call(&self) -> Option<IncomingMacCall> {
         self.intake.try_next_call()
     }
+
+    /// Stops this lane taking calls for good: every call still waiting is refused
+    /// `UnknownCall`, and every later call is handed back to its feeder, which refuses it on
+    /// the live link instead of queueing it here.
+    pub fn close_permanently(&self) {
+        self.intake.close_permanently();
+    }
 }
 
 /// Sender half for forwarding partitioned `IncomingMacCall`s to a dedicated `MacCallHandle`.
@@ -423,6 +430,12 @@ impl MacCallTable {
     #[must_use]
     pub(super) fn has_ready_answer(&self) -> bool {
         !self.ready_answers.is_empty()
+    }
+
+    /// How many given answers wait to be written.
+    #[must_use]
+    pub(super) fn ready_answer_count(&self) -> usize {
+        self.ready_answers.len()
     }
 
     /// Transition the next ready answer from `HandedOver` to `Writing` and release its open slot.

@@ -43,6 +43,7 @@ struct WireFrame {
 #[derive(Clone, Debug, Default)]
 pub(in super::super) struct WireLog {
     connections: usize,
+    closed: usize,
     frames: Vec<WireFrame>,
 }
 
@@ -50,6 +51,11 @@ impl WireLog {
     /// Physical connections relayed to Central since the tap started.
     pub(in super::super) fn connections(&self) -> usize {
         self.connections
+    }
+
+    /// Relayed connections that have since closed.
+    pub(in super::super) fn closed_connections(&self) -> usize {
+        self.closed
     }
 
     /// Run registrations the Mac sent Central.
@@ -302,6 +308,7 @@ async fn relay(socket: TcpStream, upstream: String, log: Arc<watch::Sender<WireL
             break;
         }
     }
+    log.send_modify(|log| log.closed += 1);
     let _ = router.close(None).await;
     let _ = central.close(None).await;
 }

@@ -1,9 +1,11 @@
-//! Writes one Central-to-Mac reply through the same bounded writer as work calls.
+//! Writes one Central-to-Mac reply through the same bounded writer as work calls, and on
+//! shutdown flushes the answers handlers had already given before the socket closes.
 
 use central_link_client::{LinkLocalFault, MacCallResponse, link_frame_write_deadline};
 use central_link_protocol::{DataFrame, LinkFrame, TypedCallResult};
 use futures_util::Sink;
 use router_clock::ClockInstant;
+use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{Error as WebSocketError, Message};
 
 use super::{BindingDriver, Control, Interrupted, bounded_wire_text};
@@ -94,6 +96,41 @@ where
                 lane.mac_calls.write_not_flushed(&correlation_id);
                 log::debug!("closing Central link after Mac call reply was not flushed");
                 Ok(false)
+            }
+        }
+    }
+
+    /// On shutdown, writes every Central-to-Mac answer a handler had already given before the
+    /// socket closes. A handler that settles its calls ahead of the link's stop (the notice
+    /// lane's gate, `approvals/R51`) so reaches the live link. Shutdown does not interrupt these
+    /// writes; each stays bounded by the writer's own fence, and a frame that may be half
+    /// written, a refused or unflushed write, or a changed setting ends the flush. Nothing waits
+    /// for a call that has no answer yet.
+    pub(super) async fn flush_answered_mac_calls(
+        &mut self,
+        socket: &mut (impl Sink<Message, Error = WebSocketError> + Unpin),
+        control: &Control<'_, Binding>,
+        lane: &mut AdmittedSocketLane<'_>,
+        writes: &WireWriteFence,
+    ) {
+        if writes.must_discard() {
+            return;
+        }
+        let _ = lane.mac_calls.try_poll_dropped();
+        // A stop that never comes: these writes outlive the driver's own shutdown signal.
+        let (_running, mut never_stopped) = watch::channel(false);
+        let mut settings = control.settings.clone();
+        let mut writing = Control {
+            settings: &mut settings,
+            shutdown: &mut never_stopped,
+            observed: control.observed.clone(),
+        };
+        for _ in 0..lane.mac_calls.ready_answer_count() {
+            let written = self
+                .write_mac_call_reply(socket, &mut writing, lane, writes, None)
+                .await;
+            if !matches!(written, Ok(true)) || writes.must_discard() {
+                return;
             }
         }
     }

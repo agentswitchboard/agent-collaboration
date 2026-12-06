@@ -37,10 +37,13 @@ use switchboard_coordination_ports::schedule_tools::{
     ScheduleEnd, ThreadOwnership, TimingRule,
 };
 use switchboard_message_system::{
-    CentralWorkOutcome, approval_notice_driver::ApprovalNoticeDelivery,
-    schedule_tool_port::ScheduleCoordinator, wake_tool_port::LocalSessionProofProvider,
+    CentralWorkOutcome,
+    approval_notice_driver::{ApprovalNoticeDelivery, ApprovalRequestId},
+    schedule_tool_port::ScheduleCoordinator,
+    wake_tool_port::LocalSessionProofProvider,
 };
-use workspace_ids::{ApprovalRequestId, CentralSessionId};
+use workspace_ids::ApprovalRequestId as CentralApprovalRequestId;
+use workspace_ids::CentralSessionId;
 
 use super::fixture::{TwoMacRemoteCreateStack, WireLog};
 use super::parent_approval_support::{ChildHolder, parent_proof};
@@ -161,13 +164,13 @@ fn assert_ninth_refused_alone(wire: &WireLog, stalled: &[CorrelationId], ninth: 
 }
 
 /// Each released notice settled on the wire exactly as the real Host port answered its
-/// request: `received` and `notHere` as answers, a failed forward as `centralFault`.
-fn assert_settled_as_the_host_answered(
-    stack: &TwoMacRemoteCreateStack,
+/// request (`answers`, from the notice hold): `received` and `notHere` as answers, a failed
+/// forward as `centralFault`.
+pub(super) fn assert_settled_as_the_host_answered(
+    answers: &[(ApprovalRequestId, ApprovalNoticeDelivery)],
     wire: &WireLog,
     released: &[CorrelationId],
 ) {
-    let answers = stack.mac_a.notice_hold.host_answers();
     for call in released {
         let request = wire.notice_request(call).unwrap();
         let (_, delivered) = answers
@@ -233,7 +236,7 @@ async fn answered_on_the_wire(stack: &TwoMacRemoteCreateStack, kind: MacCallKind
 async fn raise_on_mac_a(
     stack: &TwoMacRemoteCreateStack,
     session: &CentralSessionId,
-) -> ApprovalRequestId {
+) -> CentralApprovalRequestId {
     let calls = stack.mac_a.mac.system.central_calls();
     let enrollment = calls.registered_link().unwrap().enrollment().clone();
     let router_run: RouterRunId = loop {
@@ -455,7 +458,7 @@ async fn the_ninth_notice_is_refused_on_the_wire_while_every_other_kind_complete
         .wire
         .until(|log| stalled.iter().all(|call| log.mac_reply(call).is_some()))
         .await;
-    assert_settled_as_the_host_answered(stack, &wire, &stalled);
+    assert_settled_as_the_host_answered(&stack.mac_a.notice_hold.host_answers(), &wire, &stalled);
     assert_eq!(wire.mac_replies(&ninth).len(), 1);
     assert_one_connection(&wire);
 
@@ -534,7 +537,7 @@ async fn with_a_create_holding_a_call_slot_eight_notices_are_admitted_and_the_ni
     // answered, on one socket.
     let wire = stack.mac_a.wire.log();
     assert_eq!(wire.mac_replies(&ninth).len(), 1);
-    assert_settled_as_the_host_answered(&stack, &wire, &stalled);
+    assert_settled_as_the_host_answered(&stack.mac_a.notice_hold.host_answers(), &wire, &stalled);
     for create in &creates_on_wire {
         assert!(matches!(
             wire.mac_reply(create),

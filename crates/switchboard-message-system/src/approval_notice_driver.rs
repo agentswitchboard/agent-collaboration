@@ -14,7 +14,9 @@
 //! When shutdown takes it first, every later notice is refused `UnknownCall` and the Host is
 //! never asked. When a delivery holds it first, shutdown waits for that answer, so a
 //! `Received` the Host already accepted reaches the live link. Notices still queued at
-//! shutdown are refused `UnknownCall` too; none is dropped, so the link stays open.
+//! shutdown, and any that arrive after it, are refused `UnknownCall` too; none is dropped, so
+//! the link stays open. The message unit stops this lane before the link itself, and the link
+//! writes every answer already given before it closes the socket.
 
 use std::sync::Arc;
 
@@ -87,10 +89,10 @@ pub(crate) async fn run_approval_notice_calls(
             }
         }
     }
+    // Queued notices are refused now, and every later one is refused by the demux on the
+    // live link; neither reaches the Host.
+    mac_calls.close_permanently();
     gate.shut().await;
-    while let Some(call) = mac_calls.try_next_call() {
-        let _ = call.answer.refuse(LinkCallRefusal::UnknownCall);
-    }
     while deliveries.join_next().await.is_some() {}
 }
 

@@ -134,6 +134,8 @@ pub(super) fn approval_operations(
 pub(in super::super) struct NoticeHold {
     closed: watch::Sender<bool>,
     arrived: watch::Sender<usize>,
+    /// Every request the Host port was asked to deliver, in arrival order.
+    asked: std::sync::Mutex<Vec<ApprovalRequestId>>,
     /// What the real Host port answered for each request, in answer order.
     answered: std::sync::Mutex<Vec<(ApprovalRequestId, ApprovalNoticeDelivery)>>,
 }
@@ -143,8 +145,17 @@ impl NoticeHold {
         Arc::new(Self {
             closed: watch::channel(false).0,
             arrived: watch::channel(0).0,
+            asked: std::sync::Mutex::default(),
             answered: std::sync::Mutex::default(),
         })
+    }
+
+    /// Every request the Host port was asked to deliver, in arrival order.
+    pub(in super::super) fn host_asked(&self) -> Vec<ApprovalRequestId> {
+        self.asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Every answer the real Host port gave behind the hold, in answer order.
@@ -195,6 +206,10 @@ impl ApprovalNoticeDeliveryPort for HeldNoticePort {
         let hold = Arc::clone(&self.hold);
         let host = Arc::clone(&self.host);
         Box::pin(async move {
+            hold.asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(request_id.clone());
             hold.arrived.send_modify(|arrived| *arrived += 1);
             let _ = hold.closed.subscribe().wait_for(|closed| !closed).await;
             let answered = host.deliver_notice(session, request_id.clone()).await;
