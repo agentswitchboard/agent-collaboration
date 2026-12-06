@@ -190,6 +190,59 @@ impl ExternalProviderSupervisor {
             .pause_mode_write(target.clone(), value.to_owned())
     }
 
+    /// Resolves once no earlier send holds `target`'s binding against an approval notice's
+    /// prompt: no dispatch is pending for it and no live operation would refuse the notice at
+    /// admission. Waits on the binding's eligibility revision, never on time.
+    pub async fn wait_until_no_send_holds(&self, target: &collaboration_protocol::SessionRef) {
+        let cell = self.inner.uncertainty.slot(&target.endpoint);
+        let mut changes = cell.subscribe_eligibility();
+        loop {
+            changes.borrow_and_update();
+            if !self.send_holds(&cell, target) || changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn send_holds(
+        &self,
+        cell: &crate::binding_dispatch_permit::BindingUncertainty,
+        target: &collaboration_protocol::SessionRef,
+    ) -> bool {
+        use super::provider_admission_policy::{
+            AdmissionClass, AdmissionMode, AdmissionRequest, NoticeAdmissionPlacement,
+        };
+        let Some(binding) = cell.identity.get() else {
+            return false;
+        };
+        // Binding outcomes before the live index, as admission takes them.
+        let pending = cell.outcomes.get().is_some_and(|outcomes| {
+            crate::binding_dispatch_permit::lock(outcomes)
+                .pending_dispatches_for(target)
+                .next()
+                .is_some()
+        });
+        let operations = self
+            .inner
+            .live_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending
+            || !operations
+                .admission_blockers(
+                    binding,
+                    AdmissionRequest {
+                        operation: &OperationId::generate(),
+                        kind: collaboration_protocol::ProviderOperationKind::ConversationPrompt,
+                        target: Some(target),
+                        mode: AdmissionMode::deferred(AdmissionClass::Notice {
+                            placement: NoticeAdmissionPlacement::StartTurn,
+                        }),
+                    },
+                )
+                .is_empty()
+    }
+
     /// The snapshot `target`'s owner publishes now, if it has an owner.
     pub fn owner_session_snapshot_for_test(
         &self,

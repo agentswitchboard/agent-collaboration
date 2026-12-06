@@ -192,7 +192,9 @@ The provider scenarios that hold the Host at a named point (design note
 `ExternalProviderSupervisor::pause_explicit_mode_record_of`,
 `ExternalProviderSupervisor::notice_next_explicit_mode_wait`,
 `ExternalProviderSupervisor::owner_session_snapshot_for_test` (a read of the
-owner's published snapshot) and `QUEUE_RETRY_DELAY`:
+owner's published snapshot), `ExternalProviderSupervisor::wait_until_no_send_holds`
+(resolves, on the binding's eligibility revision, once no earlier send would refuse
+an approval notice's prompt) and `QUEUE_RETRY_DELAY`:
 `provider_queue_settlement` (a queued message commits only after the running
 prompt's settlement is written, on a ManualClock), `provider_persistence_overlay`
 (a settlement that fails to save answers its outcome and durable stage, through

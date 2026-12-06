@@ -53,6 +53,13 @@ async fn a_run_busy_again_before_the_drain_hands_the_batch_back_to_merge_with_a_
         pauses.before_drain_submits.until_held().await,
         vec![kept.clone()]
     );
+    // The first turn's send can still hold the binding after the run looks idle; a notice
+    // raised under that hold would join the held batch instead of starting a turn.
+    stack
+        .mac_a
+        .supervisor
+        .wait_until_no_send_holds(&parent)
+        .await;
     let direct = holder.raise(&child, 3).await;
     let direct_turn = tap.next().await;
     assert!(

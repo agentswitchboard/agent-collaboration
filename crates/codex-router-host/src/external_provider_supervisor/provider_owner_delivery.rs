@@ -74,7 +74,7 @@ impl ExternalProviderSupervisor {
             None,
         )
         .await
-        .map_err(ObservedRunSubmissionError::into_failure)
+        .or_else(ObservedRunSubmissionError::into_answer)
     }
 
     /// An approval notice's prompt on the observed run, keeping why it was refused: the run's
@@ -170,7 +170,7 @@ impl ExternalProviderSupervisor {
             Some(fence),
         )
         .await
-        .map_err(|error| Box::new(error.into_failure()))
+        .or_else(|error| error.into_answer().map_err(Box::new))
     }
 
     #[expect(
@@ -207,7 +207,7 @@ impl ExternalProviderSupervisor {
     {
         self.submit_owner_delivery_with_notice(request, admission, evidence, None, None, None)
             .await
-            .map_err(ObservedRunSubmissionError::into_failure)
+            .or_else(ObservedRunSubmissionError::into_answer)
     }
 
     #[expect(
@@ -301,7 +301,7 @@ impl ExternalProviderSupervisor {
                 || generation != run.generation
                 || notice_waits_for_session(&snapshot))
         {
-            return Ok(InputAcceptance::Unsent { reason: None });
+            return Err(ObservedRunSubmissionError::RunNotIdle);
         }
         let preview = match &request.input {
             session_event_model::ProviderTurnInput::Prompt(prompt) => {

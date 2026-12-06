@@ -16,12 +16,11 @@ use provider_session_machines::{
     },
 };
 
+use super::super::super::provider_owner_delivery::ObservedRunSubmissionError;
 use super::super::super::provider_owner_operations::owner_failure;
-use super::{
-    DrainSettlement, InputAcceptance, ObservedRunSubmissionError, batched_notice_prompt,
-    drain_settlement, single_notice_prompt,
-};
-use crate::session_owner_door::OwnerDoorError;
+use super::settlement::submission_ending;
+use super::{DrainSettlement, batched_notice_prompt, drain_settlement, single_notice_prompt};
+use crate::{session_owner_calls::InputAcceptance, session_owner_door::OwnerDoorError};
 
 const FIRST: &str = "019f0000-0000-7000-8000-000000000001";
 
@@ -76,9 +75,14 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
         DrainSettlement::Accepted
     );
     assert_eq!(
-        drain_settlement(Ok(&InputAcceptance::Unsent { reason: None })),
+        drain_settlement(Err(&ObservedRunSubmissionError::RunNotIdle)),
         DrainSettlement::BusyRace,
         "the run was not idle at submission"
+    );
+    assert_eq!(
+        drain_settlement(Ok(&InputAcceptance::Unsent { reason: None })),
+        DrainSettlement::Definite,
+        "the owner settled it with no effect, such as a dispatch mark that failed"
     );
     assert_eq!(
         drain_settlement(Ok(&InputAcceptance::QueuePlanChanged)),
@@ -134,6 +138,35 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
         DrainSettlement::Uncertain,
         "a refusal that may have taken effect is never handed back"
     );
+}
+
+/// Only a refusal for an earlier send's hold, which reserves nothing, waits for a hold's
+/// release: an ending that settled an operation of its own would otherwise wake itself.
+#[test]
+fn only_an_earlier_sends_hold_waits_for_its_release() {
+    let held = other(
+        ConversationOperationFailureKind::Busy,
+        ConversationOperationFailureStage::Validation,
+        ProviderOperationEffect::None,
+    );
+    let owner_busy = ObservedRunSubmissionError::OwnerBusy(refusal(
+        ConversationOperationFailureKind::Busy,
+        ConversationOperationFailureStage::Admission,
+        ProviderOperationEffect::None,
+    ));
+    let ending = submission_ending(Err(&held));
+    assert_eq!(ending.settlement, DrainSettlement::BusyRace);
+    assert!(ending.wait_for_hold_release);
+    for unheld in [
+        submission_ending(Err(&ObservedRunSubmissionError::RunNotIdle)),
+        submission_ending(Err(&owner_busy)),
+        submission_ending(Ok(&InputAcceptance::Unsent { reason: None })),
+        submission_ending(Ok(&InputAcceptance::Unsent {
+            reason: Some(RevokeReason::RunReplaced),
+        })),
+    ] {
+        assert!(!unheld.wait_for_hold_release, "{unheld:?}");
+    }
 }
 
 #[test]

@@ -16,13 +16,13 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use collaboration_protocol::{OperationId, ProviderOperationEffect, SessionRef};
+use collaboration_protocol::{OperationId, SessionRef};
 use futures_util::future::BoxFuture;
 use provider_session_machines::{
     SessionGeneration,
     approval_notice_queue::{AfterDrain, BusyNotices, DrainSettlement, NoticeBatch, Retained},
     session_lifecycle_machine::SessionLifecycle,
-    session_owner::{OwnerAddress, RevokeReason, SessionSnapshot},
+    session_owner::{OwnerAddress, SessionSnapshot},
     session_turn_machine::SessionTurn,
 };
 use switchboard_message_custody::handover_notice::NoticeAttemptId;
@@ -31,14 +31,14 @@ use switchboard_message_system::approval_notice_driver::{
 };
 use tokio::sync::watch;
 
-use super::super::{
-    ExternalProviderSupervisor, PromptBusyPolicy, ProviderPromptContentsRequest,
-    provider_owner_delivery::ObservedRunSubmissionError,
-};
-use crate::{
-    session_owner_calls::InputAcceptance,
-    session_owner_notice::{NoticePlacement, NoticeRun, notice_waits_for_session},
-};
+use super::super::{ExternalProviderSupervisor, PromptBusyPolicy, ProviderPromptContentsRequest};
+use crate::session_owner_notice::{NoticePlacement, NoticeRun, notice_waits_for_session};
+
+#[path = "provider_approval_notice_settlement.rs"]
+mod settlement;
+#[cfg(test)]
+use settlement::drain_settlement;
+use settlement::{SubmissionEnding, submission_ending};
 
 /// `credentials.sqlite`, installed once the Host opens it.
 pub(crate) type NoticeCredentials =
@@ -299,7 +299,7 @@ impl ApprovalNoticeAdapter {
         };
         if matches!(run_state(&snapshot, run), RunState::Idle) {
             let prompt = single_notice_prompt(request_id);
-            match self.submit(target, run, prompt).await {
+            match self.submit(target, run, prompt).await.settlement {
                 DrainSettlement::Accepted => {
                     return RunDelivery::Answered(ApprovalNoticeDelivery::Received);
                 }
@@ -362,10 +362,10 @@ impl ApprovalNoticeAdapter {
     }
 
     /// One watcher per queued run: at each idle boundary of that exact run, one batched prompt.
-    /// After a batch is handed back it waits for the run to change, or for an earlier send on
-    /// the session's binding to release its hold (which the run's snapshot does not show), so
-    /// it never spins and never sleeps through the boundary it waits for. When the run is gone
-    /// its queue is dropped; it stops once nothing waits.
+    /// After a batch is handed back it waits for the run to change; when an earlier send on the
+    /// session's binding held it, also for that hold's release, which the run's snapshot does
+    /// not show. It never spins and never sleeps through the boundary it waits for. When the
+    /// run is gone its queue is dropped; it stops once nothing waits.
     async fn drain_when_idle(
         &self,
         session: CentralSessionId,
@@ -396,10 +396,10 @@ impl ApprovalNoticeAdapter {
             }
             // Seen before the submission: a hold released after a refusal wakes the wait below.
             eligibility.borrow_and_update();
-            let settlement = match self
+            let ending = self
                 .submit(&target, run, batched_notice_prompt(&batch))
-                .await
-            {
+                .await;
+            let settlement = match ending.settlement {
                 // A refusal with no effect on a run that is no longer the session's: the run
                 // ended under the prompt, and its queue goes with it.
                 DrainSettlement::Definite if self.current_run(&target) != Some(run) => {
@@ -419,13 +419,16 @@ impl ApprovalNoticeAdapter {
             match after {
                 AfterDrain::Done => return,
                 AfterDrain::WaitForIdle => {
-                    tokio::select! {
-                        changed = snapshots.changed() => {
-                            if changed.is_err() {
-                                return self.forget_gone_run(&session, run);
-                            }
+                    let changed = if ending.wait_for_hold_release {
+                        tokio::select! {
+                            changed = snapshots.changed() => changed,
+                            Ok(()) = eligibility.changed() => Ok(()),
                         }
-                        Ok(()) = eligibility.changed() => {}
+                    } else {
+                        snapshots.changed().await
+                    };
+                    if changed.is_err() {
+                        return self.forget_gone_run(&session, run);
                     }
                 }
             }
@@ -480,7 +483,8 @@ impl ApprovalNoticeAdapter {
     }
 
     /// One id-only prompt on exactly `run`, and how it ended.
-    async fn submit(&self, target: &SessionRef, run: ParentRun, text: String) -> DrainSettlement {
+    async fn submit(&self, target: &SessionRef, run: ParentRun, text: String) -> SubmissionEnding {
+        let definite = SubmissionEnding::before_submission(DrainSettlement::Definite);
         let supervisor = &self.0.supervisor;
         let Ok(Some(record)) = supervisor
             .inner
@@ -490,17 +494,17 @@ impl ApprovalNoticeAdapter {
             .session_record(target)
             .await
         else {
-            return DrainSettlement::Definite;
+            return definite;
         };
         let Ok(content) = session_event_model::PromptContent::text(text) else {
-            return DrainSettlement::Definite;
+            return definite;
         };
         let attempt = String::from(NoticeAttemptId::mint(supervisor.inner.clock.utc_now()));
         let (Ok(operation_id), Ok(input_id)) = (
             OperationId::try_from(attempt.clone()),
             session_event_model::InputId::new(attempt),
         ) else {
-            return DrainSettlement::Definite;
+            return definite;
         };
         let submission = ProviderPromptContentsRequest {
             operation_id,
@@ -521,37 +525,7 @@ impl ApprovalNoticeAdapter {
         let accepted = supervisor
             .submit_approval_notice_on_observed_run(submission, notice_run)
             .await;
-        drain_settlement(accepted.as_ref())
-    }
-}
-
-/// How one submission on the exact run ended.
-fn drain_settlement(
-    result: Result<&InputAcceptance, &ObservedRunSubmissionError>,
-) -> DrainSettlement {
-    match result {
-        Ok(
-            InputAcceptance::Started
-            | InputAcceptance::ProviderStarted
-            | InputAcceptance::Steered { .. },
-        ) => DrainSettlement::Accepted,
-        Ok(InputAcceptance::Unsent {
-            reason: Some(RevokeReason::NotLoaded),
-        }) => DrainSettlement::Terminal,
-        Ok(InputAcceptance::Unsent { .. } | InputAcceptance::QueuePlanChanged) => {
-            DrainSettlement::BusyRace
-        }
-        // The run itself was busy (its owner with an effect or a setting change, or an earlier
-        // send still in flight): it took nothing, and the batch waits for its next idle
-        // boundary. An admission that ran out of time says nothing about the run, which may be
-        // idle: a definite refusal, and Central keeps the notices.
-        Err(error) if error.run_was_busy() => DrainSettlement::BusyRace,
-        Err(error) if error.failure().effect == ProviderOperationEffect::None => {
-            DrainSettlement::Definite
-        }
-        Ok(InputAcceptance::Unknown | InputAcceptance::Queued) | Err(_) => {
-            DrainSettlement::Uncertain
-        }
+        submission_ending(accepted.as_ref())
     }
 }
 

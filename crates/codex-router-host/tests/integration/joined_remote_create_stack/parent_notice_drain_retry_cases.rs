@@ -59,6 +59,13 @@ async fn a_full_batch_handed_back_by_a_busy_run_is_retried_once_with_the_overflo
     pauses.before_drain_submits.hold_next();
     first_turn.release().await;
     assert_eq!(pauses.before_drain_submits.until_held().await, kept);
+    // The first turn's send can still hold the binding after the run looks idle; a notice
+    // raised under that hold would join the held batch instead of starting a turn.
+    stack
+        .mac_a
+        .supervisor
+        .wait_until_no_send_holds(&parent)
+        .await;
     let direct = holder.raise(&child, 66).await;
     let direct_turn = tap.next().await;
     assert!(

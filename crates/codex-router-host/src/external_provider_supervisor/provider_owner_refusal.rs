@@ -32,6 +32,9 @@ use crate::{
 /// Why a submission on an observed run was refused.
 #[derive(Clone, Debug)]
 pub(crate) enum ObservedRunSubmissionError {
+    /// The observed run was not idle, or no longer the session's run, when the submission
+    /// reached it: nothing was admitted or sent.
+    RunNotIdle,
     /// The session's owner refused because the run was busy with an effect or a setting
     /// change in progress: nothing was sent, and the run takes input again once it is done.
     OwnerBusy(ConversationOperationFailure),
@@ -40,27 +43,45 @@ pub(crate) enum ObservedRunSubmissionError {
 }
 
 impl ObservedRunSubmissionError {
-    /// The public failure, whichever the cause.
-    pub(crate) fn into_failure(self) -> ConversationOperationFailure {
+    /// The answer for a caller that does not read the typed cause: a run found not idle is the
+    /// unsent input it always was; any other refusal is its public failure.
+    #[expect(
+        clippy::result_large_err,
+        reason = "Retains the typed conversation failure for delivery."
+    )]
+    pub(crate) fn into_answer(self) -> Result<InputAcceptance, ConversationOperationFailure> {
         match self {
-            Self::OwnerBusy(failure) | Self::Other(failure) => failure,
+            Self::RunNotIdle => Ok(InputAcceptance::Unsent { reason: None }),
+            Self::OwnerBusy(failure) | Self::Other(failure) => Err(failure),
         }
     }
 
-    /// The public failure, whichever the cause.
-    pub(crate) const fn failure(&self) -> &ConversationOperationFailure {
+    /// The public failure, when anything reached admission.
+    pub(crate) const fn failure(&self) -> Option<&ConversationOperationFailure> {
         match self {
-            Self::OwnerBusy(failure) | Self::Other(failure) => failure,
+            Self::RunNotIdle => None,
+            Self::OwnerBusy(failure) | Self::Other(failure) => Some(failure),
         }
     }
 
     /// Whether the run itself was busy, so nothing was sent and the same input can wait for
-    /// the run's next idle boundary: its owner busy with an effect or a setting change, or an
-    /// earlier send on it still in flight (refused at validation). An admission that ran out
-    /// of time is also `Busy`, but at the admission stage, and says nothing about the run.
+    /// the run's next idle boundary: not idle when submitted, its owner busy with an effect or
+    /// a setting change, or an earlier send on it still holding the binding. An admission that
+    /// ran out of time is also `Busy`, but at the admission stage, and says nothing about the
+    /// run.
     pub(crate) fn run_was_busy(&self) -> bool {
         match self {
-            Self::OwnerBusy(_) => true,
+            Self::RunNotIdle | Self::OwnerBusy(_) => true,
+            Self::Other(_) => self.earlier_send_held(),
+        }
+    }
+
+    /// Whether admission refused because an earlier send on the session still holds its
+    /// binding (`Busy` at validation, no effect). That refusal reserves nothing, and the hold
+    /// is released when that earlier send settles, which the run's own snapshot does not show.
+    pub(crate) fn earlier_send_held(&self) -> bool {
+        match self {
+            Self::RunNotIdle | Self::OwnerBusy(_) => false,
             Self::Other(failure) => {
                 failure.kind == ConversationOperationFailureKind::Busy
                     && failure.stage == ConversationOperationFailureStage::Validation
