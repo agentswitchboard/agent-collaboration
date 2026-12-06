@@ -37,8 +37,8 @@ Run from the repository root. Bind `ACP_RECORDING` and `MCP_RECORDING` to the ac
 
 ```sh
 fnm exec --using v26.13.0 node verification/observations/providers/mcp/mcp-live-record.ts "$MCP_PLAN"
-cargo run -p codex-router-test-support --example check_recording -- acp-agent "$ACP_RECORDING" --out "$LIVE_DIR/claude.check.json"
-cargo run -p codex-router-test-support --example check_recording -- mcp "$MCP_RECORDING" --out "$LIVE_DIR/mcp.check.json"
+cargo run -p acp-provider-adapters --features test-support --example check_recording -- acp-agent "$ACP_RECORDING" --out "$LIVE_DIR/claude.check.json"
+cargo run -p acp-provider-adapters --features test-support --example check_recording -- mcp "$MCP_RECORDING" --out "$LIVE_DIR/mcp.check.json"
 fnm exec --using v26.13.0 node verification/tooling/schema-audit/schema-audit-report.ts "$TAP_DIR" --live "$LIVE_DIR" --out "$AUDIT_OUTPUT"
 ```
 

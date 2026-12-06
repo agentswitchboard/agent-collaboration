@@ -99,7 +99,7 @@ new reader/ports only after the S6b fixture entry and exact target are declared.
 ## Qualification and pending integration
 
 ```sh
-pnpm --dir scripts/verification/tui exec vitest run input-consumption-readback.test.ts input-consumption-file.test.ts source-qualified-outcome.test.ts new-start-oracle.test.ts
+pnpm --dir scripts/verification/tui exec vitest run input-consumption-readback.test.ts input-consumption-file.test.ts source-qualified-outcome.test.ts preparation-readback.test.ts
 node scripts/verification/tui/journeys/flows/flow-catalogue.ts --check
 ```
 

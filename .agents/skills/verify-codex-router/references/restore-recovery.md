@@ -22,12 +22,12 @@ Scripted proof keeps the real client/connection, admission/activation and operat
 
 The permanent source homes to inspect on the declared candidate are:
 
-- [ACP restore](../../../../crates/acp-client-runtime/src/agent_session_client/provider_session_restore.rs): load/resume, history replay and optional mode application feed pending admission.
+- [ACP restore](../../../../crates/acp-client-runtime/src/owner_acp_opening_restore.rs): load/resume receipts, history replay and held setting readback feed pending admission.
 - [Connection owner](../../../../crates/acp-client-runtime/src/agent_session_client/provider_connection_task.rs): current-attempt registration, routing, grant and actor activation.
 - [Setting application](../../../../crates/acp-client-runtime/src/provider_setting_application.rs): wire response correlation and injected response wait.
 - [Race scenarios](../../../../crates/acp-client-runtime/tests/integration/simulated_races/superseded_restore.rs) and [scripted peer](../../../../crates/acp-client-runtime/tests/integration/simulated_races/scripted_line_agent.rs): causal receive/release barriers. An old test demanding LocalBusy after the deadline is superseded.
 - [Mode fixture](../../../../verification/fixtures/permission-mode-agent.ts): provider catalogs, refusals, restore setup and fast state. Check the candidate's actual load/resume fault controls rather than assuming this fixture can supply them.
-- [Saved setup](../../../../crates/collaboration-runtime/src/provider_session_record.rs) and [explicit settings](../../../../crates/codex-router-host/src/external_provider_supervisor/provider_settings_control.rs): owning E2 read/write and explicit-mode settlement.
+- [Saved setup](../../../../crates/switchboard-session-store/src/provider_session_record.rs) and [explicit settings](../../../../crates/codex-router-host/src/external_provider_supervisor/provider_settings_control.rs): owning E2 read/write and explicit-mode settlement.
 - [Tool ownership reducer](../../../../crates/provider-session-machines/src/tool_ownership.rs): observed IDs remain known for the connection lifetime. Only never-seen IDs can use unknown-ID fallback. Loading replay may refresh ownership. A retired update publishes only for its same generation, LiveIdle phase and an existing projected item; this never permits a new announcement or callback.
 
 Require permanent executable cases mapped to the observations below, exact selected-case discovery and no zero-match success. Per-request/session holds must let B and an independent session progress while A stays held. An event sink that discards every event cannot decide stale replay or activation. A method-name list without target/input identity cannot establish exact dispatch count. Return those fixture gaps before running dependent proof.
