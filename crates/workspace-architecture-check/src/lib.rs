@@ -13,4 +13,4 @@ mod workspace_scan;
 pub use cycle_baseline::{CycleBaseline, PackageGraphs, RatchetViolation};
 pub use dependency_graph::{ItemEdge, ModuleEdge, ModuleGraph, parse_use_edges};
 pub use error::ArchitectureError;
-pub use workspace_scan::{WorkspaceScan, scan_workspace};
+pub use workspace_scan::{WorkspaceScan, scan_workspace, scan_workspace_for_packages};

@@ -1,11 +1,12 @@
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use workspace_architecture_check::{CycleBaseline, scan_workspace};
+use workspace_architecture_check::{ArchitectureError, CycleBaseline, scan_workspace_for_packages};
 
 #[test]
-#[ignore = "needs cargo-modules 0.28; run by CI static job"]
+#[ignore = "needs cargo-modules 0.28.0; run by CI job Variants, Native Guard and Cycles"]
 fn module_cycles_do_not_grow() -> Result<(), Box<dyn Error>> {
     // Root/baseline overrides let the exact gate scan an origin/main snapshot
     // and permanent negative-control fixtures without altering workspace code.
@@ -29,7 +30,11 @@ fn module_cycles_do_not_grow() -> Result<(), Box<dyn Error>> {
         Err(std::env::VarError::NotPresent) => false,
         Err(error) => return Err(error.into()),
     };
-    let scan = scan_workspace(&root, jobs)?;
+    let selected = parse_package_filter()?;
+    if bless && selected.is_some() {
+        return Err(ArchitectureError::PartialBlessForbidden.into());
+    }
+    let scan = scan_workspace_for_packages(&root, jobs, selected.as_ref())?;
     let observed = CycleBaseline::from_graphs(&scan.packages);
     eprintln!(
         "TOTAL: {:.3}s, {} packages, {} targets, jobs={jobs}",
@@ -39,7 +44,11 @@ fn module_cycles_do_not_grow() -> Result<(), Box<dyn Error>> {
     );
     if baseline_path.try_exists()? {
         let baseline = CycleBaseline::read(&baseline_path)?;
-        if let Err(violation) = baseline.compare(&scan.packages)
+        let expected = match selected.as_ref() {
+            Some(packages) => baseline.scoped_to(packages),
+            None => baseline,
+        };
+        if let Err(violation) = expected.compare(&scan.packages)
             && (!bless || violation.has_growth())
         {
             eprintln!("{violation}");
@@ -54,4 +63,25 @@ fn module_cycles_do_not_grow() -> Result<(), Box<dyn Error>> {
     }
     eprintln!("module cycle ratchet PASS");
     Ok(())
+}
+
+fn parse_package_filter() -> Result<Option<BTreeSet<String>>, Box<dyn Error>> {
+    match std::env::var("ARCHITECTURE_PACKAGES") {
+        Ok(value) => {
+            let packages: BTreeSet<String> = value
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if packages.is_empty() {
+                return Err(
+                    "ARCHITECTURE_PACKAGES must list at least one workspace package".into(),
+                );
+            }
+            Ok(Some(packages))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }

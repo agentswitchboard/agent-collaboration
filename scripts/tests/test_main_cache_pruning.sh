@@ -143,7 +143,8 @@ expect_plan_failure "$fixture_root/rust-unknown-family.json" 'Unexpected rust-ca
 # Release workflow caches: several main keys, none saved by this run, are left alone.
 jq '. + [
   {id:400,key:"v0-rust-release-arm64-background-Darwin-arm64-aaaaaaaa-11111111",ref:"refs/heads/main",createdAt:"2026-10-20T01:00:00Z",sizeInBytes:10},
-  {id:401,key:"v0-rust-release-arm64-background-Darwin-arm64-aaaaaaaa-22222222",ref:"refs/heads/main",createdAt:"2026-10-27T01:00:01Z",sizeInBytes:20}
+  {id:401,key:"v0-rust-release-arm64-background-Darwin-arm64-aaaaaaaa-22222222",ref:"refs/heads/main",createdAt:"2026-10-27T01:00:01Z",sizeInBytes:20},
+  {id:402,key:"v1-rust-release-arm64-macos15-Darwin-arm64-bbbbbbbb-11111111",ref:"refs/heads/main",createdAt:"2026-10-27T01:00:01Z",sizeInBytes:30}
 ]' "$fixture_root/inventory.json" > "$fixture_root/with-release.json"
 if ! bash "$prune_script" --plan "$writers_started_at" < "$fixture_root/with-release.json" |
   jq -e '([.[].delete[].id] | sort) == [100,101,102,103,104,105,106] and all(.[]; .family | contains("rust-release-") | not)' > /dev/null; then
@@ -253,4 +254,37 @@ if GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=example/r
   exit 1
 fi
 [[ "$(wc -l < "$GH_CALLS" | tr -d ' ')" == 1 ]]
-printf 'Main cache pruning: 36 checks passed\n'
+# Each current cache writer alone decides the writer-start boundary: the other
+# writers are skipped, and a non-writer job that started earlier never counts
+# (counting it would mark the old keys as saved and refuse the plan).
+consolidated_writers=('Checks, SQLx and E2E' 'Build workspace tests' 'Build Central Worker WASM bundles')
+for deciding_writer in "${consolidated_writers[@]}"; do
+  jq -n --arg deciding "$deciding_writer" '{createdAt: "2026-10-26T00:00:00Z", jobs: (
+    [{name: "Prune superseded main caches", startedAt: "2026-10-27T02:00:00Z", conclusion: null},
+     {name: "Variants, Native Guard and Cycles", startedAt: "2026-10-26T00:00:00Z", conclusion: "success"},
+     {name: $deciding, startedAt: "2026-10-27T01:00:00Z", conclusion: "success"}]
+    + [$ARGS.positional[] | select(. != $deciding)
+       | {name: ., startedAt: "0001-01-01T00:00:00Z", conclusion: "skipped"}])}' \
+    --args "${consolidated_writers[@]}" > "$fixture_root/sole-writer.json"
+  : > "$GH_CALLS"
+  GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=example/repo \
+    GH_JOB_FIXTURE="$fixture_root/sole-writer.json" bash "$prune_script" --apply > /dev/null
+  awk '$1 == "cache" && $2 == "delete" {print $3}' "$GH_CALLS" | jq -s -e 'sort == [100,101,102,103,104,105,106]' > /dev/null
+  [[ "$(wc -l < "$GH_CALLS" | tr -d ' ')" == 10 ]]
+done
+
+# A run whose only started jobs are non-writers has no boundary and deletes nothing.
+printf '%s\n' '{"createdAt":"2026-10-26T00:00:00Z","jobs":[
+  {"name":"Prune superseded main caches","startedAt":"2026-10-27T02:00:00Z","conclusion":null},
+  {"name":"Variants, Native Guard and Cycles","startedAt":"2026-10-27T01:00:00Z","conclusion":"success"},
+  {"name":"Build workspace tests","startedAt":"0001-01-01T00:00:00Z","conclusion":"skipped"}
+]}' > "$fixture_root/non-writers.json"
+: > "$GH_CALLS"
+if GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=example/repo \
+  GH_JOB_FIXTURE="$fixture_root/non-writers.json" bash "$prune_script" --apply > /dev/null 2>&1; then
+  echo 'Apply with only non-writer jobs unexpectedly succeeded' >&2
+  exit 1
+fi
+[[ "$(wc -l < "$GH_CALLS" | tr -d ' ')" == 1 ]]
+
+printf 'Main cache pruning: 44 checks passed\n'
