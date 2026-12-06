@@ -1,9 +1,11 @@
 //! `approvals/DEL-15` V15 (R52, R53) through the real path: Central's id-only notices reach a
 //! live parent on Mac A through its real link, notice lane and `ExternalProviderSupervisor`.
 //! A busy parent keeps its notices and gets one batched prompt at its next idle boundary
-//! (the first 64, saying more arrived), while `approval_list` pages all 105; after the link
-//! reconnects, Central offers again only what the parent has not read. Each notice is
-//! awaited on Central's own count of answered notice offers, never on time.
+//! (the first 64, saying more arrived, each id once however often it was offered) and no
+//! second wake, while `approval_list` pages all 105; a notice for a parent this Mac does not
+//! hold, or whose run is closed, is `NotHere` and prompts nothing; after the link reconnects,
+//! Central offers again only what the parent has not read. Each notice is awaited on
+//! Central's own count of answered notice offers, never on time.
 #![expect(
     clippy::unwrap_used,
     reason = "Joined E2E cases fail at the unexpected boundary."
@@ -11,8 +13,14 @@
 
 use std::collections::BTreeSet;
 
+use collaboration_contracts::ProviderConversationBackend as _;
+use collaboration_protocol::{
+    ConversationCloseRequest, ConversationOperationWaitRequest, OperationId, PositiveSeconds,
+    ProviderIdentity, SessionId, SessionRef,
+};
 use router_clock::RuntimeClock as _;
 use serde_json::{Value, json};
+use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery;
 use workspace_ids::ApprovalRequestId;
 
 use super::fixture::TwoMacRemoteCreateStack;
@@ -21,6 +29,9 @@ use super::parent_approval_support::{
 };
 
 const PARENT_OPERATION: &str = "019a0000-0000-7000-8000-00000000d161";
+const CLOSE_OPERATION: &str = "019a0000-0000-7000-8000-00000000d162";
+const UNKNOWN_PARENT: &str = "019a0000-0000-7000-8000-00000000d163";
+const NOTICED_REQUEST: &str = "019a0000-0000-7000-8000-00000000d164";
 const MORE_ARRIVED: &str = "More arrived than are listed here.";
 const PAGE_HINT: &str = "following Page.next until it is null";
 /// Runtime turns given to pending I/O before the reconnect drive moves time.
@@ -75,6 +86,15 @@ async fn a_busy_parent_drains_one_batch_of_the_first_64_and_pages_all_105() {
         requests.push(holder.raise(&child, ordinal).await);
         notices_answered(&stack, u64::from(ordinal)).await;
     }
+    // The same notices offered again to the same port while the parent is still busy.
+    for duplicate in &requests[1..=2] {
+        let answer = stack
+            .mac_a
+            .notice_port
+            .deliver_notice(proof.central_session_id.clone(), duplicate.clone())
+            .await;
+        assert_eq!(answer, ApprovalNoticeDelivery::Received);
+    }
     first_turn.release().await;
     let batch = tap.next().await;
 
@@ -101,7 +121,20 @@ async fn a_busy_parent_drains_one_batch_of_the_first_64_and_pages_all_105() {
     }
     assert!(batch.text.contains(MORE_ARRIVED), "{}", batch.text);
     assert!(batch.text.contains(PAGE_HINT), "{}", batch.text);
+    for duplicate in &requests[1..=2] {
+        assert_eq!(
+            batch.text.matches(duplicate.as_str()).count(),
+            1,
+            "{duplicate}"
+        );
+    }
     batch.release().await;
+
+    // Assert: one batch drained the queue; no second wake follows it.
+    assert!(
+        tap.none_waiting().await,
+        "a second prompt followed the batch"
+    );
 
     // Assert (R50): paging from the start reaches every one of the 105, once each.
     let listed = list_all(&stack, &bearer).await;
@@ -110,6 +143,67 @@ async fn a_busy_parent_drains_one_batch_of_the_first_64_and_pages_all_105() {
     assert_eq!(listed.into_iter().collect::<BTreeSet<_>>(), expected);
 
     drop(holder);
+    stack.close().await;
+}
+
+#[tokio::test]
+async fn a_notice_for_an_unknown_or_closed_parent_is_not_here_and_prompts_nothing() {
+    // Arrange: a live parent on Mac A, listened to at the prompt tap.
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let tap = stack.mac_a.prompt_tap();
+    let (parent, parent_central, _) = stack
+        .mac_a
+        .start_operator_session(
+            PARENT_OPERATION,
+            stack.workspace_a.clone(),
+            stack.mac_a.root.path(),
+        )
+        .await;
+    let port = &stack.mac_a.notice_port;
+    let request: ApprovalRequestId = NOTICED_REQUEST.parse().unwrap();
+
+    // Act / Assert (R52): a Central session this Mac holds no credential for is not here.
+    let unknown = port
+        .deliver_notice(UNKNOWN_PARENT.parse().unwrap(), request.clone())
+        .await;
+    assert_eq!(unknown, ApprovalNoticeDelivery::NotHere);
+
+    // Act: the parent's run is closed.
+    let caller = ProviderIdentity::Session(SessionRef {
+        endpoint: stack.mac_a.endpoint.clone(),
+        session_id: SessionId::try_from("owner-bootstrap".to_owned()).unwrap(),
+    });
+    let close = OperationId::try_from(CLOSE_OPERATION.to_owned()).unwrap();
+    stack
+        .mac_a
+        .supervisor
+        .close(ConversationCloseRequest {
+            operation_id: close.clone(),
+            target: parent,
+            generation: None,
+            requested_by: caller.clone(),
+            approver: caller,
+        })
+        .await
+        .unwrap();
+    stack
+        .mac_a
+        .supervisor
+        .wait(ConversationOperationWaitRequest {
+            operation_id: close,
+            timeout_seconds: PositiveSeconds::try_from(15).unwrap(),
+        })
+        .await
+        .unwrap();
+
+    // Assert: its own Central session is not here either, and no provider was prompted.
+    let closed = port.deliver_notice(parent_central, request).await;
+    assert_eq!(closed, ApprovalNoticeDelivery::NotHere);
+    assert!(
+        tap.none_waiting().await,
+        "a closed or unknown parent was prompted"
+    );
+
     stack.close().await;
 }
 

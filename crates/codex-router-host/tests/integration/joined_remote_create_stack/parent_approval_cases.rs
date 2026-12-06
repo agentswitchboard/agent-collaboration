@@ -25,13 +25,13 @@ use super::parent_approval_support::{
 };
 
 /// Just inside, exactly at, and just past Central's 24-hour retention of an answered write.
-fn retained_age() -> TimeDelta {
+pub(super) fn retained_age() -> TimeDelta {
     TimeDelta::hours(24) - TimeDelta::milliseconds(1)
 }
-fn expired_age() -> TimeDelta {
+pub(super) fn expired_age() -> TimeDelta {
     TimeDelta::hours(24)
 }
-fn long_expired_age() -> TimeDelta {
+pub(super) fn long_expired_age() -> TimeDelta {
     TimeDelta::hours(24) + TimeDelta::milliseconds(1)
 }
 
@@ -51,7 +51,7 @@ fn decide(request: &str, operation_id: Option<&str>) -> Value {
 
 /// Sends `arguments` to `tool` while Central's reply waits after its commit, then lets the
 /// Mac's 30-second budget run out: the caller gets the lost write and its operation id.
-async fn write_with_reply_held(
+pub(super) async fn write_with_reply_held(
     stack: &TwoMacRemoteCreateStack,
     bearer: &str,
     tool: &str,

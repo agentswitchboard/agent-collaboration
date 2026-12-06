@@ -5,6 +5,7 @@ mod proof_context;
 
 mod acp_bridge_command;
 mod admission_overload_cli;
+mod approval_unreadable_reply_cli;
 mod automation_argument_errors;
 mod caller_session_token_cli;
 mod claude_background_cli;

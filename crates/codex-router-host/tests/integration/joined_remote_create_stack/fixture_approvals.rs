@@ -10,7 +10,15 @@
     reason = "Joined E2E fixture fails immediately on broken setup preconditions."
 )]
 
-use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
+use std::{
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use codex_router_host::ExternalProviderSupervisor;
 use collaboration_protocol::{EndpointRef, SessionId, SessionRef};
@@ -27,7 +35,12 @@ use switchboard_message_system::{
     },
     approval_tool_port::ApprovalCoordinator,
     test_support::RunningFixtureMac,
+    wake_tool_port::{
+        AdmittedLocalSession, LocalSessionCentralProof, LocalSessionProofProvider,
+        WakeOperationFuture,
+    },
 };
+use switchboard_session_registration::WakeSessionProof;
 use switchboard_session_store::ProviderOperationStore;
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader},
@@ -64,7 +77,31 @@ impl MessageSessionDirectory for ProviderStoreSessions {
     }
 }
 
-/// The approval family a Host composes for this Mac.
+/// The supervisor's session-proof owner, counting every lookup the approval unit makes, so a
+/// case can show a refused call never looked a proof up.
+pub(in super::super) struct CountedProofs {
+    proofs: WakeSessionProof,
+    lookups: AtomicUsize,
+}
+
+impl CountedProofs {
+    /// How many proofs the approval unit has looked up.
+    pub(in super::super) fn lookups(&self) -> usize {
+        self.lookups.load(Ordering::SeqCst)
+    }
+}
+
+impl LocalSessionProofProvider for CountedProofs {
+    fn proof_for<'call>(
+        &'call self,
+        caller: &'call AdmittedLocalSession,
+    ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        self.proofs.proof_for(caller)
+    }
+}
+
+/// The approval family a Host composes for this Mac, and its counted proof owner.
 pub(super) fn approval_operations(
     mac: &RunningFixtureMac,
     supervisor: &ExternalProviderSupervisor,
@@ -72,17 +109,24 @@ pub(super) fn approval_operations(
     endpoint: EndpointRef,
     store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<dyn RuntimeClock>,
-) -> ApprovalOperations {
+) -> (ApprovalOperations, Arc<CountedProofs>) {
     let admission = Arc::new(V0MessageAdmission::new(
         machine_id.as_str().parse().unwrap(),
         Arc::new(ProviderStoreSessions { endpoint, store }),
     ));
+    let proofs = Arc::new(CountedProofs {
+        proofs: supervisor.session_proof_for_test(),
+        lookups: AtomicUsize::new(0),
+    });
     let coordinator = ApprovalCoordinator::new(
         mac.system.central_calls(),
-        Arc::new(supervisor.session_proof_for_test()),
+        Arc::clone(&proofs) as Arc<dyn LocalSessionProofProvider>,
         clock.clone(),
     );
-    ApprovalOperations::new(admission, Arc::new(coordinator), clock)
+    (
+        ApprovalOperations::new(admission, Arc::new(coordinator), clock),
+        proofs,
+    )
 }
 
 /// A case's hold at the Host's notice port: the link, demux, notice lane and writer in front of
@@ -184,6 +228,15 @@ impl PromptTap {
         Self {
             listener: UnixListener::bind(path).unwrap(),
         }
+    }
+
+    /// True when, after the runtime has had turns to run every ready task, no prompt is
+    /// waiting at the tap.
+    pub(in super::super) async fn none_waiting(&self) -> bool {
+        for _ in 0..1_024 {
+            tokio::task::yield_now().await;
+        }
+        futures_util::FutureExt::now_or_never(self.listener.accept()).is_none()
     }
 
     /// The next prompt the peer received; its turn stays open until it is released.

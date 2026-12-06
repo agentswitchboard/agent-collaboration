@@ -177,6 +177,83 @@ async fn a_read_with_a_dropped_answer_stays_an_error() {
     assert!(result.is_err(), "{result:?}");
 }
 
+/// The id a lost write names, if the result is one.
+fn lost_id<Reply>(result: &ApprovalToolResult<Reply>) -> Option<ApprovalOperationId> {
+    if let ApprovalToolResult::Refused(ApprovalToolRefusal::AnswerLost(
+        ApprovalLostAnswer::Write { operation_id },
+    )) = result
+    {
+        Some(operation_id.clone())
+    } else {
+        None
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_reply_to_either_write_returns_its_minted_id_and_a_pre_tool_4xx_does_not() {
+    // (status line, content type, body, whether the write may have reached a tool)
+    let answers = [
+        (
+            "200 OK",
+            "application/json",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,",
+            true,
+        ),
+        ("500 Internal Server Error", "text/plain", "failed", true),
+        ("408 Request Timeout", "text/plain", "slow", true),
+        ("400 Bad Request", "text/plain", "bad request", false),
+    ];
+    for (status, content_type, body, uncertain) in answers {
+        for pass_on in [false, true] {
+            // Arrange
+            let clock = manual_clock();
+            let (api, mut calls) = ScriptedApi::start_with_clock(clock.clone()).unwrap();
+            let client = client(&api, clock).await;
+            let answered = async {
+                let call = calls.next().await.unwrap();
+                let sent = call.arguments["operationId"].as_str().unwrap().to_owned();
+                call.respond_raw(status, content_type, body);
+                sent
+            };
+
+            // Act
+            let (lost, sent) = if pass_on {
+                let arguments = ApprovalPassOnArguments {
+                    caller_session_id: None,
+                    request_id: REQUEST.parse().unwrap(),
+                    operation_id: None,
+                };
+                let (result, sent) = tokio::join!(client.approval_pass_on(arguments), answered);
+                (result.map(|result| lost_id(&result)), sent)
+            } else {
+                let (result, sent) = tokio::join!(client.approval_decide(decide(None)), answered);
+                (result.map(|result| lost_id(&result)), sent)
+            };
+
+            // Assert
+            assert_eq!(
+                uuid::Uuid::parse_str(&sent).unwrap().get_version_num(),
+                7,
+                "{sent}"
+            );
+            if uncertain {
+                assert_eq!(
+                    lost.unwrap(),
+                    Some(sent.parse().unwrap()),
+                    "{status} to {}",
+                    if pass_on { "pass-on" } else { "decide" }
+                );
+            } else {
+                assert!(
+                    matches!(&lost, Err(ClientError::Protocol(message))
+                        if *message == crate::api_connection::REQUEST_REFUSED),
+                    "{status}: {lost:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn only_uncertain_endings_become_a_lost_write() {
     let id: ApprovalOperationId = SUPPLIED_OPERATION.parse().unwrap();
@@ -187,6 +264,7 @@ fn only_uncertain_endings_become_a_lost_write() {
         ClientError::Transport(std::io::ErrorKind::ConnectionReset.into()),
         ClientError::Transport(std::io::ErrorKind::UnexpectedEof.into()),
         ClientError::Protocol("API stream ended without an answer"),
+        ClientError::Protocol(crate::api_connection::REPLY_UNREADABLE),
     ] {
         assert_eq!(recovered(uncertain).unwrap(), lost_write(id.clone()));
     }

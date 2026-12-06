@@ -383,12 +383,13 @@ async fn a_verified_caller_reaches_the_unit_as_its_own_session_and_gets_the_repl
 #[tokio::test]
 async fn the_owner_socket_gates_approval_tools_on_a_verified_session_too() {
     // Arrange
-    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    // A short per-user temp root and socket name keep the path within SUN_LEN.
+    let directory = tempfile::Builder::new().prefix("cr").tempdir().unwrap();
     {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let socket = directory.path().join("control.sock");
+    let socket = directory.path().join("c.sock");
     let (config, unit, registry) = configured(directory.path());
     let parent = registry.mint_bound(session(PARENT), None).unwrap();
     let token = parent.bearer_token().to_owned();

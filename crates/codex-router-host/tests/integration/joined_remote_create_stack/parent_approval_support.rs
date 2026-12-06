@@ -9,7 +9,10 @@
     reason = "Joined E2E helpers fail immediately on an unexpected wire or store state."
 )]
 
-use approval_request_protocol::{DeliverEndingReply, DeliverEndingRequest, RegisterRunReply};
+use approval_request_protocol::{
+    ApprovalOffer, DeliverEndingReply, DeliverEndingRequest, Label, OfferedOption, OfferedOptionId,
+    OfferedOptions, OptionEffect, OptionLifetime, Raise, RegisterRunReply,
+};
 use central_link_protocol::{
     DataFrame, LinkFrame, MacCallKind, approval_rpc::ApprovalHolderTarget,
 };
@@ -80,8 +83,19 @@ impl ChildHolder {
         stack: &TwoMacRemoteCreateStack,
         parent: &CentralSessionId,
     ) -> CentralSessionId {
+        self.numbered_delegate_of(stack, parent, 1).await
+    }
+
+    /// A delegate of `parent` registered as this holder's provider session number `number`,
+    /// so one holder can carry the children of several parents.
+    pub(super) async fn numbered_delegate_of(
+        &mut self,
+        stack: &TwoMacRemoteCreateStack,
+        parent: &CentralSessionId,
+        number: u16,
+    ) -> CentralSessionId {
         let (child, _secret) =
-            create_bound(&mut self.socket, &self.target.organization_id, 1, None)
+            create_bound(&mut self.socket, &self.target.organization_id, number, None)
                 .await
                 .unwrap();
         seed_delegate_edge(stack, &child, parent).await;
@@ -95,6 +109,43 @@ impl ChildHolder {
         ordinal: u16,
     ) -> ApprovalRequestId {
         let request = provider_raise(&self.target, child, ordinal, ProviderAsk::Approval).unwrap();
+        self.send_raise(request).await
+    }
+
+    /// Raises approval number `ordinal` whose one option (id 1) lasts `lasts`.
+    pub(super) async fn raise_lasting(
+        &mut self,
+        child: &CentralSessionId,
+        ordinal: u16,
+        lasts: OptionLifetime,
+    ) -> ApprovalRequestId {
+        let Raise::ProviderApproval {
+            request_id,
+            holder,
+            offer,
+        } = provider_raise(&self.target, child, ordinal, ProviderAsk::Approval).unwrap()
+        else {
+            panic!("an approval raise");
+        };
+        let option = OfferedOption {
+            id: OfferedOptionId::new(1).unwrap(),
+            label: Label::new("Allow always").unwrap(),
+            effect: OptionEffect::Allow,
+            lasts,
+        };
+        let offer = ApprovalOffer {
+            options: OfferedOptions::new(vec![option]).unwrap(),
+            ..offer
+        };
+        self.send_raise(Raise::ProviderApproval {
+            request_id,
+            holder,
+            offer,
+        })
+        .await
+    }
+
+    async fn send_raise(&mut self, request: Raise) -> ApprovalRequestId {
         let request_id = request.request_id().clone();
         require_receipt(
             raise(&mut self.socket, &self.target.organization_id, request)
@@ -193,6 +244,7 @@ pub(super) enum ToolAnswer {
 
 impl ToolAnswer {
     /// The returned outcome; panics on a refusal or HTTP failure.
+    #[track_caller]
     pub(super) fn returned(&self) -> &Value {
         match self {
             Self::Tool {
@@ -205,6 +257,7 @@ impl ToolAnswer {
     }
 
     /// The Hop 1 gate's own refusal, made before any approval unit ran.
+    #[track_caller]
     pub(super) fn gate_refusal(&self) -> &Value {
         match self {
             Self::Tool {
@@ -217,6 +270,7 @@ impl ToolAnswer {
     }
 
     /// The typed refusal; panics on a returned outcome or HTTP failure.
+    #[track_caller]
     pub(super) fn refused(&self) -> &Value {
         match self {
             Self::Tool {

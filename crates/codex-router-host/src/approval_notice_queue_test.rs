@@ -6,7 +6,9 @@
 //! (`overflowed = taken || arrived || unique > 64`), every other drain ending clears only the
 //! taken batch, an older run's batch never reaches or discards a replacement run's queue, and
 //! a notice resolved on an older run that lands after a later run kept ids is refused without
-//! touching them. The property history delivers such stale arrivals out of order.
+//! touching them. An acknowledged id is never dropped unprompted: a later run's queue keeps
+//! what the replaced run kept, and a replaced or closed run's unprompted batch comes back to
+//! be kept for the live run. The property history delivers stale arrivals out of order.
 
 use hegel::generators as gs;
 
@@ -76,7 +78,6 @@ fn every_other_drain_ending_clears_only_the_taken_batch_without_retrying_it() {
     for settlement in [
         DrainSettlement::Definite,
         DrainSettlement::Uncertain,
-        DrainSettlement::Terminal,
         DrainSettlement::Accepted,
     ] {
         // Arrange
@@ -95,7 +96,26 @@ fn every_other_drain_ending_clears_only_the_taken_batch_without_retrying_it() {
 }
 
 #[test]
-fn an_older_runs_batch_never_reaches_or_discards_the_replacement_runs_queue() {
+fn a_run_that_closes_under_its_drain_hands_back_every_id_it_kept() {
+    // Arrange: id 1 is out for draining and id 2 arrived meanwhile; both were acknowledged.
+    let mut notices = BusyNotices::<&str, u8, u32>::default();
+    let _ = notices.retain(&PARENT, FIRST_RUN, 1);
+    let taken = notices.take(&PARENT, FIRST_RUN).unwrap();
+    let _ = notices.retain(&PARENT, FIRST_RUN, 2);
+
+    // Act
+    let after = notices.settle(&PARENT, FIRST_RUN, taken, DrainSettlement::Terminal);
+
+    // Assert: the queue is gone and both ids come back to be kept for the current run.
+    let AfterDrain::Orphaned(orphaned) = after else {
+        panic!("{after:?}");
+    };
+    assert_eq!(orphaned.ids(), [1, 2]);
+    assert!(notices.pending(&PARENT, FIRST_RUN).is_none());
+}
+
+#[test]
+fn an_older_runs_batch_never_reaches_the_replacement_queue_and_comes_back_unprompted() {
     // Arrange: the first run's batch is out; the run is replaced and a notice arrives for it.
     let mut notices = BusyNotices::<&str, u8, u32>::default();
     let _ = notices.retain(&PARENT, FIRST_RUN, 1);
@@ -107,13 +127,55 @@ fn an_older_runs_batch_never_reaches_or_discards_the_replacement_runs_queue() {
 
     // Act: the old drain settles as a busy race, then the old run is discarded.
     let after = notices.settle(&PARENT, FIRST_RUN, stale, DrainSettlement::BusyRace);
-    notices.discard(&PARENT, FIRST_RUN);
+    let discarded = notices.discard(&PARENT, FIRST_RUN);
 
-    // Assert
-    assert_eq!(after, AfterDrain::Done);
+    // Assert: the replacement's queue is untouched, and the unprompted batch comes back.
+    assert_eq!(after, AfterDrain::Orphaned(NoticeBatch::single(1)));
+    assert_eq!(discarded, None);
     assert!(notices.take(&PARENT, FIRST_RUN).is_none());
     let replacement = notices.take(&PARENT, REPLACEMENT_RUN).unwrap();
     assert_eq!(replacement.ids(), [9]);
+}
+
+#[test]
+fn a_later_runs_queue_keeps_what_the_replaced_run_had_acknowledged() {
+    // Arrange: the first run acknowledged 1 and 2; the owner replaced it before it drained.
+    let mut notices = BusyNotices::<&str, u8, u32>::default();
+    let _ = notices.retain(&PARENT, FIRST_RUN, 1);
+    let _ = notices.retain(&PARENT, FIRST_RUN, 2);
+
+    // Act
+    let started = notices.retain(&PARENT, REPLACEMENT_RUN, 9);
+
+    // Assert
+    assert_eq!(started, Retained::StartedQueue);
+    assert_eq!(
+        notices.take(&PARENT, REPLACEMENT_RUN).unwrap().ids(),
+        [1, 2, 9]
+    );
+}
+
+#[test]
+fn a_gone_runs_discard_answers_its_kept_ids_and_a_replacement_keeps_them_once() {
+    // Arrange: the first run kept 1 and 2, the replacement already kept 2 and 3.
+    let mut gone = BusyNotices::<&str, u8, u32>::default();
+    let _ = gone.retain(&PARENT, FIRST_RUN, 1);
+    let _ = gone.retain(&PARENT, FIRST_RUN, 2);
+    let mut notices = BusyNotices::<&str, u8, u32>::default();
+    let _ = notices.retain(&PARENT, REPLACEMENT_RUN, 2);
+    let _ = notices.retain(&PARENT, REPLACEMENT_RUN, 3);
+
+    // Act
+    let kept = gone.discard(&PARENT, FIRST_RUN).unwrap();
+    let joined = notices.retain_batch(&PARENT, REPLACEMENT_RUN, kept);
+
+    // Assert: each id waits once, in arrival order; the gone run keeps nothing.
+    assert_eq!(joined, Retained::Joined);
+    assert_eq!(
+        notices.take(&PARENT, REPLACEMENT_RUN).unwrap().ids(),
+        [2, 3, 1]
+    );
+    assert_eq!(gone.discard(&PARENT, FIRST_RUN), None);
 }
 
 #[test]
@@ -183,20 +245,23 @@ impl Oracle {
         }
     }
 
-    /// A notice for a later run starts that run's queue (a batch still out for the replaced
-    /// run can no longer land anywhere); a notice for an earlier run than the queue's own is
-    /// refused and changes nothing.
+    /// A notice for a later run starts that run's queue, which keeps every id the replaced run
+    /// had acknowledged (a batch still out for the replaced run comes back through its
+    /// settlement); a notice for an earlier run than the queue's own is refused and changes
+    /// nothing.
     fn retain(&mut self, run: u8, id: u32) -> bool {
+        self.retain_batch(run, &[id], false)
+    }
+
+    fn retain_batch(&mut self, run: u8, ids: &[u32], overflowed: bool) -> bool {
         match self.run {
             Some(current) if run < current => return false,
-            Some(current) if run == current => {}
-            Some(_) | None => {
-                self.run = Some(run);
-                self.pending.clear();
-                self.overflowed = false;
-            }
+            Some(_) | None => self.run = Some(run),
         }
-        Self::add(&mut self.pending, &mut self.overflowed, id);
+        self.overflowed |= overflowed;
+        for id in ids {
+            Self::add(&mut self.pending, &mut self.overflowed, *id);
+        }
         true
     }
 
@@ -213,12 +278,11 @@ impl Oracle {
         true
     }
 
-    fn settle(&mut self, busy_race: bool) {
-        let Some((run, ids, overflowed)) = self.out.take() else {
-            return;
-        };
+    /// Settles the batch out; a busy race on a replaced run answers that batch, unprompted.
+    fn settle(&mut self, busy_race: bool) -> Option<(Vec<u32>, bool)> {
+        let (run, ids, overflowed) = self.out.take()?;
         if self.run != Some(run) {
-            return;
+            return busy_race.then_some((ids, overflowed));
         }
         if busy_race {
             let mut merged = ids;
@@ -232,6 +296,7 @@ impl Oracle {
         if self.pending.is_empty() && !self.overflowed {
             self.run = None;
         }
+        None
     }
 }
 
@@ -297,8 +362,19 @@ fn every_history_matches_the_queue_oracle(case: hegel::TestCase) {
                     } else {
                         DrainSettlement::Uncertain
                     };
-                    let _ = notices.settle(&PARENT, taken_run, batch, settlement);
-                    oracle.settle(busy_race);
+                    let after = notices.settle(&PARENT, taken_run, batch, settlement);
+                    let orphaned = oracle.settle(busy_race);
+                    // The watcher keeps an unprompted batch of a replaced run for the live run.
+                    match (after, orphaned) {
+                        (AfterDrain::Orphaned(batch), Some((ids, flag))) => {
+                            assert_eq!(batch.ids(), ids.as_slice());
+                            assert_eq!(batch.overflowed(), flag);
+                            let _ = notices.retain_batch(&PARENT, run, batch);
+                            assert!(oracle.retain_batch(run, &ids, flag));
+                        }
+                        (AfterDrain::Done | AfterDrain::WaitForIdle, None) => {}
+                        (after, orphaned) => panic!("{after:?} against {orphaned:?}"),
+                    }
                 }
             }
         }

@@ -287,8 +287,29 @@ fn transport_failure(
         StreamableHttpError::Client(source) => {
             ClientError::Transport(std::io::Error::other(source.to_string()))
         }
-        StreamableHttpError::UnexpectedServerResponse(_) => ClientError::Protocol(REQUEST_REFUSED),
+        // rmcp reports a non-2xx answer and an unreadable 2xx body through the same variant.
+        // Only a 4xx other than 408 proves the request was refused before any tool ran.
+        StreamableHttpError::UnexpectedServerResponse(detail)
+            if refused_before_any_tool(detail) =>
+        {
+            ClientError::Protocol(REQUEST_REFUSED)
+        }
+        StreamableHttpError::UnexpectedServerResponse(_) => ClientError::Protocol(REPLY_UNREADABLE),
         StreamableHttpError::AuthRequired(_) => ClientError::Protocol(BEARER_REFUSED),
         _ => ClientError::Protocol("API transport failed"),
     }
+}
+
+/// The request reached the API, which answered something this client could not read: a
+/// server error, a timeout status, or a malformed success. A write may have taken effect.
+pub(crate) const REPLY_UNREADABLE: &str = "API reply could not be read";
+
+/// Whether rmcp's `HTTP {status}: {body}` detail names a client-error status that the API
+/// answers before any tool runs: any 4xx except 408 Request Timeout.
+fn refused_before_any_tool(detail: &str) -> bool {
+    detail
+        .strip_prefix("HTTP ")
+        .and_then(|rest| rest.get(..3))
+        .and_then(|code| code.parse::<u16>().ok())
+        .is_some_and(|status| (400..=499).contains(&status) && status != 408)
 }

@@ -16,6 +16,10 @@ mod interactive_admission_guard_cases;
 mod parent_approval_cases;
 #[path = "joined_remote_create_stack/parent_approval_cli_case.rs"]
 mod parent_approval_cli_case;
+#[path = "joined_remote_create_stack/parent_approval_matrix_cases.rs"]
+mod parent_approval_matrix_cases;
+#[path = "joined_remote_create_stack/parent_approval_probes.rs"]
+mod parent_approval_probes;
 #[path = "joined_remote_create_stack/parent_approval_support.rs"]
 mod parent_approval_support;
 #[path = "joined_remote_create_stack/parent_notice_cases.rs"]

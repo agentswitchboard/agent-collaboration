@@ -136,6 +136,17 @@ impl ExternalProviderSupervisor {
     }
 }
 
+/// The run `snapshot` shows live, if any.
+fn live_run(snapshot: &SessionSnapshot) -> Option<ParentRun> {
+    let SessionLifecycle::Live { generation } = snapshot.lifecycle else {
+        return None;
+    };
+    Some(ParentRun {
+        owner: snapshot.owner,
+        generation,
+    })
+}
+
 /// Where the parent's run stands for one notice.
 enum RunState {
     Idle,
@@ -234,33 +245,36 @@ impl ApprovalNoticeAdapter {
                 DrainSettlement::BusyRace => {}
             }
         }
+        let batch = NoticeBatch::single(request_id.clone());
         RunDelivery::Answered(
-            match self.retain_for_run(session, target, run, request_id, snapshots) {
+            match self.retain_for_run(session, target, run, batch, snapshots) {
                 Retained::StartedQueue | Retained::Joined => ApprovalNoticeDelivery::Received,
                 Retained::Stale => return RunDelivery::RunReplaced,
             },
         )
     }
 
-    /// Keeps the id for `run` only while `run` is still the session's live run and no later
-    /// run owns its queue; the first notice of a run's queue starts that run's watcher.
+    /// Keeps `batch` for `run` only while `run` is the session's live run and no later run
+    /// owns its queue; the first notice of a run's queue starts that run's watcher.
+    ///
+    /// The owner can still replace `run` between this check and the keep, since its snapshot
+    /// does not share the queue lock. That run's watcher is the barrier: it finds the run gone
+    /// and moves every id it kept onto the session's current run (`hand_over`), so an id
+    /// answered `Received` is never left on a run that can no longer drain.
     fn retain_for_run(
         &self,
         session: &CentralSessionId,
         target: &SessionRef,
         run: ParentRun,
-        request_id: &ApprovalRequestId,
+        batch: NoticeBatch<ApprovalRequestId>,
         snapshots: watch::Receiver<SessionSnapshot>,
     ) -> Retained {
-        // Checked under the queue lock against the owner the session has now: a run replaced
-        // since it was resolved (a new generation, or a new owner) keeps nothing, so
-        // `Received` is never answered for a run that can no longer drain.
         let retained = {
             let mut queues = self.queues();
             if self.current_run(target) != Some(run) {
                 return Retained::Stale;
             }
-            queues.retain(session, run, request_id.clone())
+            queues.retain_batch(session, run, batch)
         };
         if retained == Retained::StartedQueue {
             // The watcher owns the first idle boundary after this notice.
@@ -276,8 +290,9 @@ impl ApprovalNoticeAdapter {
     }
 
     /// One watcher per queued run: at each idle boundary of that exact run, one batched prompt.
-    /// It waits for the run to change after every attempt, so it never spins, and it stops
-    /// when the run is gone or nothing waits.
+    /// It waits for the run to change after every attempt, so it never spins. When the run is
+    /// gone, every id it still kept moves to the session's current run; it stops once nothing
+    /// waits.
     async fn drain_when_idle(
         &self,
         session: CentralSessionId,
@@ -288,14 +303,10 @@ impl ApprovalNoticeAdapter {
         loop {
             let state = run_state(&snapshots.borrow_and_update(), run);
             match state {
-                RunState::Gone => {
-                    self.queues().discard(&session, run);
-                    return;
-                }
+                RunState::Gone => return self.forget_gone_run(&session, &target, run),
                 RunState::Busy => {
                     if snapshots.changed().await.is_err() {
-                        self.queues().discard(&session, run);
-                        return;
+                        return self.forget_gone_run(&session, &target, run);
                     }
                     continue;
                 }
@@ -305,20 +316,77 @@ impl ApprovalNoticeAdapter {
             let Some(batch) = taken else {
                 return;
             };
-            let settlement = self
+            let settlement = match self
                 .submit(&target, run, batched_notice_prompt(&batch))
-                .await;
+                .await
+            {
+                // A refusal with no effect on a run that is no longer the session's: the run
+                // ended under the prompt, so its ids belong to the current run.
+                DrainSettlement::Definite if self.current_run(&target) != Some(run) => {
+                    DrainSettlement::Terminal
+                }
+                settlement @ (DrainSettlement::Accepted
+                | DrainSettlement::BusyRace
+                | DrainSettlement::Definite
+                | DrainSettlement::Uncertain
+                | DrainSettlement::Terminal) => settlement,
+            };
             let after = self.queues().settle(&session, run, batch, settlement);
             match after {
                 AfterDrain::Done => return,
+                AfterDrain::Orphaned(batch) => {
+                    return self.hand_over(&session, &target, run, batch);
+                }
                 AfterDrain::WaitForIdle => {
                     if snapshots.changed().await.is_err() {
-                        self.queues().discard(&session, run);
-                        return;
+                        return self.forget_gone_run(&session, &target, run);
                     }
                 }
             }
         }
+    }
+
+    /// Forgets the gone `run`'s queue and moves what it still kept to the current run.
+    fn forget_gone_run(&self, session: &CentralSessionId, target: &SessionRef, run: ParentRun) {
+        let kept = self.queues().discard(session, run);
+        if let Some(batch) = kept {
+            self.hand_over(session, target, run, batch);
+        }
+    }
+
+    /// Keeps `batch`, already acknowledged for the gone run `gone`, for the session's current
+    /// live run, which must be later than `gone`. With no such run (the session closed), the
+    /// ids stay only in Central, which holds every request until it is answered and offers it
+    /// again on reconnect.
+    fn hand_over(
+        &self,
+        session: &CentralSessionId,
+        target: &SessionRef,
+        gone: ParentRun,
+        batch: NoticeBatch<ApprovalRequestId>,
+    ) {
+        for _ in 0..RUN_RESOLUTION_ATTEMPTS {
+            let Some(owner) = self
+                .0
+                .supervisor
+                .owner_door(&target.endpoint)
+                .and_then(|door| door.existing(target))
+            else {
+                return;
+            };
+            let snapshots = owner.snapshots();
+            let current = live_run(&snapshots.borrow());
+            let Some(current) = current.filter(|current| *current > gone) else {
+                return;
+            };
+            match self.retain_for_run(session, target, current, batch.clone(), snapshots) {
+                Retained::StartedQueue | Retained::Joined => return,
+                Retained::Stale => {}
+            }
+        }
+        tracing::warn!(
+            "approval notices for a replaced run found no stable run; Central re-offers them"
+        );
     }
 
     /// The live run of the owner the session has now, if any.
@@ -328,14 +396,7 @@ impl ApprovalNoticeAdapter {
             .supervisor
             .owner_door(&target.endpoint)
             .and_then(|door| door.existing(target))?;
-        let snapshot = owner.snapshots().borrow().clone();
-        let SessionLifecycle::Live { generation } = snapshot.lifecycle else {
-            return None;
-        };
-        Some(ParentRun {
-            owner: snapshot.owner,
-            generation,
-        })
+        live_run(&owner.snapshots().borrow())
     }
 
     fn queues(

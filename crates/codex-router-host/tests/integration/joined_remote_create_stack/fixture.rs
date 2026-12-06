@@ -13,7 +13,7 @@ pub(super) use peer::{captured_token_for, post_mcp_http};
 mod approvals;
 #[path = "fixture_controls.rs"]
 mod controls;
-use approvals::{NoticeHold, PromptTap};
+use approvals::{CountedProofs, NoticeHold, PromptTap};
 
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
@@ -86,7 +86,7 @@ pub(super) struct MacNode {
     application: collaboration_service::CollaborationApplication,
     pub(super) mcp_addr: SocketAddr,
     /// A CLI service directory served on its owner socket with the same Hop 1
-    /// authenticator. It lives under a short `/tmp` root, apart from `router_root`,
+    /// authenticator. It lives under a short per-user temp root, apart from `router_root`,
     /// because a Unix socket path is limited to `SUN_LEN`.
     pub(super) service_directory: std::path::PathBuf,
     served_api: ServedCollaborationApi,
@@ -96,6 +96,11 @@ pub(super) struct MacNode {
     prompt_tap_path: std::path::PathBuf,
     /// A hold in front of the Host's approval-notice port; open unless a case closes it.
     pub(super) notice_hold: Arc<NoticeHold>,
+    /// The same notice port the link delivers to, so a case can offer it a notice again.
+    pub(super) notice_port:
+        Arc<dyn switchboard_message_system::approval_notice_driver::ApprovalNoticeDeliveryPort>,
+    /// Every session-proof lookup the approval unit made.
+    pub(super) proof_lookups: Arc<CountedProofs>,
     pub(super) root: tempfile::TempDir,
     api_shutdown: CancellationToken,
     api_task: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -196,6 +201,7 @@ impl MacNode {
         let (notice_port, notice_hold) = approvals::held_notice_port(
             supervisor.approval_notice_delivery_port_for_test(notice_credentials.clone()),
         );
+        let notice_port_for_cases = Arc::clone(&notice_port);
         let mac = enrolled
             .start_with_events(
                 dial,
@@ -225,7 +231,7 @@ impl MacNode {
         supervisor
             .start_central_registration_reconciliation_for_test(mac.system.status())
             .await;
-        let approvals = approvals::approval_operations(
+        let (approvals, proof_lookups) = approvals::approval_operations(
             &mac,
             &supervisor,
             machine_id.clone(),
@@ -254,7 +260,8 @@ impl MacNode {
         // proves anything until every stored one is bearer-required.
         interactive.reload_bearers().await.unwrap();
 
-        let service_root = tempfile::tempdir_in("/tmp").unwrap();
+        // A short per-user temp root keeps the served socket's path within SUN_LEN.
+        let service_root = tempfile::Builder::new().prefix("cr").tempdir().unwrap();
         // The CLI reads its caller's token beside the service directory, under an owner-only root.
         std::fs::set_permissions(
             service_root.path(),
@@ -344,6 +351,8 @@ impl MacNode {
             capture_path,
             prompt_tap_path,
             notice_hold,
+            notice_port: notice_port_for_cases,
+            proof_lookups,
             root,
             api_shutdown,
             api_task,
