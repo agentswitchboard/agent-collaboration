@@ -190,6 +190,14 @@ impl ExternalProviderSupervisor {
             .pause_mode_write(target.clone(), value.to_owned())
     }
 
+    /// The snapshot `target`'s owner publishes now, if it has an owner.
+    pub fn owner_session_snapshot_for_test(
+        &self,
+        target: &collaboration_protocol::SessionRef,
+    ) -> Option<provider_session_machines::session_owner::SessionSnapshot> {
+        self.owner_session_snapshot(target)
+    }
+
     pub fn notice_next_explicit_mode_wait(
         &self,
         target: &collaboration_protocol::SessionRef,

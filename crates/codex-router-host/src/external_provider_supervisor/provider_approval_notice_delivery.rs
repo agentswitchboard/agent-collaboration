@@ -209,8 +209,17 @@ fn run_state(snapshot: &SessionSnapshot, run: ParentRun) -> RunState {
     {
         return RunState::Gone;
     }
+    // Idle exactly when the owner would admit an idle-only prompt: no turn, nothing queued or
+    // in flight, and no setting change under way. A setting's end changes the snapshot even
+    // when nothing else does, so a watcher waiting on it wakes.
     match snapshot.turn {
-        SessionTurn::Idle if !notice_waits_for_session(snapshot) => RunState::Idle,
+        SessionTurn::Idle
+            if !notice_waits_for_session(snapshot)
+                && !snapshot.setting_in_progress
+                && snapshot.queue.is_empty() =>
+        {
+            RunState::Idle
+        }
         SessionTurn::Idle | SessionTurn::Running { .. } | SessionTurn::Cancelling { .. } => {
             RunState::Busy
         }

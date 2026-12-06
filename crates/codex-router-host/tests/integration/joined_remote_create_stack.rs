@@ -36,6 +36,8 @@ mod parent_notice_drain_cases;
 mod parent_notice_drain_retry_cases;
 #[path = "joined_remote_create_stack/parent_notice_link_case.rs"]
 mod parent_notice_link_case;
+#[path = "joined_remote_create_stack/parent_notice_setting_wait_case.rs"]
+mod parent_notice_setting_wait_case;
 #[path = "joined_remote_create_stack/parent_notice_shutdown_case.rs"]
 mod parent_notice_shutdown_case;
 #[path = "joined_remote_create_stack/parent_notice_wire_cases.rs"]

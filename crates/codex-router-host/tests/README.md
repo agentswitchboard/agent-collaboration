@@ -83,7 +83,12 @@ parent drains one batched prompt of the first 64 of 105 notices, that
 request is offered again. `parent_notice_link_case` (V14) holds the Host port so
 eight notices stall on the shared link: the ninth is refused without closing
 it, and Central's `CreateSession` for Mac A still completes meanwhile. Notices
-are awaited on Central's count of answered offers. `parent_approval_cli_case` is
+are awaited on Central's count of answered offers.
+`parent_notice_setting_wait_case` (M4) holds a parent's explicit mode change at
+its record write, with the turn idle and the mode confirmed: notices are kept,
+a batch the owner refuses as busy with that change settles as a busy race, and
+the write's receipt alone wakes one accepted retry on the same run.
+`parent_approval_cli_case` is
 ignored by default and runs the compiled `agent-collaboration approval` CLI with
 an externally provisioned `SWITCHBOARD_MCP_BEARER_TOKEN`; run it as
 `interactive_admission_cli_case` above, filtering on `parent_approval_cli_case`.
@@ -185,8 +190,9 @@ The provider scenarios that hold the Host at a named point (design note
 §11.8) use the crate's `test-support` feature, which exposes only
 `ExternalProviderSupervisor::pause_terminal_write_of`,
 `ExternalProviderSupervisor::pause_explicit_mode_record_of`,
-`ExternalProviderSupervisor::notice_next_explicit_mode_wait` and
-`QUEUE_RETRY_DELAY`:
+`ExternalProviderSupervisor::notice_next_explicit_mode_wait`,
+`ExternalProviderSupervisor::owner_session_snapshot_for_test` (a read of the
+owner's published snapshot) and `QUEUE_RETRY_DELAY`:
 `provider_queue_settlement` (a queued message commits only after the running
 prompt's settlement is written, on a ManualClock), `provider_persistence_overlay`
 (a settlement that fails to save answers its outcome and durable stage, through
