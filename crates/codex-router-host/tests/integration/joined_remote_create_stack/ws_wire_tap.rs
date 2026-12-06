@@ -86,10 +86,9 @@ impl WireLog {
             == count(FrameDirection::ToRouter, &LinkFrame::Pong)
     }
 
-    /// Whether Central has answered every token renewal the Mac sent.
-    pub(in super::super) fn renewals_answered(&self) -> bool {
-        let sent = self
-            .frames
+    /// Token renewals the Mac sent.
+    pub(in super::super) fn renewal_requests(&self) -> usize {
+        self.frames
             .iter()
             .filter(|wire| {
                 matches!(
@@ -97,7 +96,12 @@ impl WireLog {
                     LinkFrame::Data(DataFrame::RenewMachineToken { .. })
                 )
             })
-            .count();
+            .count()
+    }
+
+    /// Whether Central has answered every token renewal the Mac sent.
+    pub(in super::super) fn renewals_answered(&self) -> bool {
+        let sent = self.renewal_requests();
         let answered = self
             .frames
             .iter()
@@ -241,6 +245,11 @@ impl WireTap {
         self.log.borrow().clone()
     }
 
+    /// Every later change of the log.
+    pub(in super::super) fn subscribe(&self) -> watch::Receiver<WireLog> {
+        self.log.subscribe()
+    }
+
     /// Resolves with the log once `reached` holds for it; never on time.
     pub(in super::super) async fn until(&self, reached: impl Fn(&WireLog) -> bool) -> WireLog {
         let mut log = self.log.subscribe();
@@ -313,7 +322,8 @@ async fn relay(socket: TcpStream, upstream: String, log: Arc<watch::Sender<WireL
     let _ = central.close(None).await;
 }
 
-/// Records and relays one message; `false` once the relay should end.
+/// Relays and then records one message, so a recorded frame has already been handed on;
+/// `false` once the relay should end.
 async fn forward<Socket>(
     log: &watch::Sender<WireLog>,
     to: &mut WebSocketStream<Socket>,
@@ -325,10 +335,12 @@ where
 {
     match message {
         Message::Text(text) => {
-            if let Ok(frame) = decode_text(text.as_str(), direction) {
+            let decoded = decode_text(text.as_str(), direction);
+            let relayed = to.send(Message::Text(text)).await.is_ok();
+            if let Ok(frame) = decoded {
                 log.send_modify(|log| log.frames.push(WireFrame { direction, frame }));
             }
-            to.send(Message::Text(text)).await.is_ok()
+            relayed
         }
         Message::Binary(bytes) => to.send(Message::Binary(bytes)).await.is_ok(),
         Message::Close(close) => {

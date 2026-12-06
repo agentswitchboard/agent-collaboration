@@ -86,6 +86,8 @@ pub use external_provider_runtime::{
     ExternalProviderRuntime, ExternalProviderRuntimeError,
 };
 mod external_provider_supervisor;
+#[cfg(any(test, feature = "test-support"))]
+pub use external_provider_supervisor::NoticeDeliveryPauses;
 pub use external_provider_supervisor::{
     ConnectionShutdown, ExternalProviderBinding, ExternalProviderSupervisor, HarnessConnection,
     ManagedAcpNoticeAdapter, PromptRefusal, PromptSelectionRefusal, ProviderPromptContentsRequest,

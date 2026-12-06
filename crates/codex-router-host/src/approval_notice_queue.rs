@@ -7,15 +7,18 @@
 //! per run, with `overflowed` set once one more arrived. The queue is pinned to the exact run
 //! (owner and generation) it was filled for. At the next idle boundary the whole batch is taken
 //! for one prompt; notices that arrive meanwhile start a fresh batch for the same run. A busy
-//! race hands the taken batch back and it merges with the fresh one inside the same cap. Any
-//! other drain ending clears only the taken batch: Central still holds every request, pullable
-//! with `approval_list` and re-offered on reconnect, so nothing is retried here. A batch taken
-//! for a run that has since been replaced never touches the replacement's queue, and a notice
-//! that arrives late for an earlier run than the queue's own is refused, never kept over it.
-//! A queue forgotten because its run is gone hands back the ids it still kept, which were
-//! already acknowledged, so the caller can keep them for the session's current run.
+//! race hands the taken batch back and it merges with the fresh one inside the same cap. An
+//! accepted batch also settles every fresh arrival it already named, so a duplicate offered
+//! while the prompt was out never wakes the run a second time. Any other drain ending clears
+//! only the taken batch: Central still holds every request, pullable with `approval_list` and
+//! re-offered on reconnect, so nothing is retried here.
 //!
-//! Nothing here is durable: Central owns unread notice debt (`approvals/D40`).
+//! A queue belongs to one run. When the session's run is replaced, the replaced run's queue,
+//! and any batch it has out, is dropped: it never reaches the replacement, and it never
+//! discards the replacement's queue. A notice that arrives late for an earlier run than the
+//! queue's own is refused, never kept over it.
+//!
+//! Nothing here is durable: Central alone owns unread notice debt (`approvals/D40`).
 
 use std::collections::BTreeMap;
 
@@ -39,13 +42,6 @@ impl<Id> Default for NoticeBatch<Id> {
 }
 
 impl<Id: Eq> NoticeBatch<Id> {
-    /// A batch of exactly one notice.
-    pub(crate) fn single(id: Id) -> Self {
-        let mut batch = Self::default();
-        batch.add(id);
-        batch
-    }
-
     /// Keeps `id` once; past the cap, only records that more arrived.
     fn add(&mut self, id: Id) {
         if self.ids.contains(&id) {
@@ -65,6 +61,11 @@ impl<Id: Eq> NoticeBatch<Id> {
             self.add(id);
         }
         self
+    }
+
+    /// Drops every id `settled` names; whether more arrived stays as it was.
+    fn remove_settled(&mut self, settled: &Self) {
+        self.ids.retain(|id| !settled.ids.contains(id));
     }
 
     pub(crate) fn ids(&self) -> &[Id] {
@@ -97,15 +98,12 @@ pub(crate) enum DrainSettlement {
 }
 
 /// What the run's watcher does after a drain settles.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum AfterDrain<Id> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AfterDrain {
     /// More notices wait for this run: wait for its next idle boundary.
     WaitForIdle,
-    /// Nothing waits for this run.
+    /// Nothing waits for this run, or the run closed or was replaced.
     Done,
-    /// The run closed or was replaced and these acknowledged ids never reached a prompt:
-    /// the watcher keeps them for the session's current run.
-    Orphaned(NoticeBatch<Id>),
 }
 
 /// Whether retaining a notice started a queue that needs a watcher for its run.
@@ -139,17 +137,10 @@ impl<Key, Run, Id> Default for BusyNotices<Key, Run, Id> {
 
 impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
     /// Keeps `id` for `run`. Runs are ordered: a queue kept for an earlier run of the session
-    /// is discarded first, and a notice resolved on an earlier run than the queue's own is
-    /// refused as `Stale`, so a late arrival for a replaced run never erases the later run's
-    /// acknowledged ids.
-    #[cfg(test)]
+    /// is dropped, with any batch it has out, and `run` starts its own; a notice resolved on
+    /// an earlier run than the queue's own is refused as `Stale`, so a late arrival for a
+    /// replaced run never erases the later run's acknowledged ids.
     pub(crate) fn retain(&mut self, key: &Key, run: Run, id: Id) -> Retained {
-        self.retain_batch(key, run, NoticeBatch::single(id))
-    }
-
-    /// Keeps every id of `batch` (and its overflow) for `run`, as `retain` keeps one: how a
-    /// replaced run's kept ids move onto the session's current run.
-    pub(crate) fn retain_batch(&mut self, key: &Key, run: Run, batch: NoticeBatch<Id>) -> Retained {
         let fresh = || SessionNotices {
             run,
             pending: NoticeBatch::default(),
@@ -159,11 +150,8 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
             Some(session) if session.run == run => (session, Retained::Joined),
             Some(session) if session.run > run => return Retained::Stale,
             Some(session) => {
-                // The earlier run's kept ids were acknowledged: they move to this run. A batch
-                // that run has out comes back through its own settlement.
-                let kept = std::mem::take(&mut session.pending);
+                // The earlier run's queue never reaches this run.
                 *session = fresh();
-                session.pending = kept;
                 (session, Retained::StartedQueue)
             }
             None => (
@@ -171,7 +159,7 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
                 Retained::StartedQueue,
             ),
         };
-        session.pending = std::mem::take(&mut session.pending).merge(batch);
+        session.pending.add(id);
         retained
     }
 
@@ -193,42 +181,30 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
         run: Run,
         batch: NoticeBatch<Id>,
         settlement: DrainSettlement,
-    ) -> AfterDrain<Id> {
-        let not_prompted = match settlement {
-            DrainSettlement::BusyRace | DrainSettlement::Definite | DrainSettlement::Terminal => {
-                Some(batch)
-            }
-            DrainSettlement::Accepted | DrainSettlement::Uncertain => None,
-        };
+    ) -> AfterDrain {
         let Some(session) = self
             .sessions
             .get_mut(key)
             .filter(|session| session.run == run)
         else {
-            // The run was replaced: its old batch never touches the replacement's queue. One
-            // that had no effect goes back to the watcher, to be kept for the current run.
-            return not_prompted.map_or(AfterDrain::Done, AfterDrain::Orphaned);
+            // The run was replaced: its old batch is dropped and never touches the
+            // replacement's queue.
+            return AfterDrain::Done;
         };
         session.draining = false;
-        match (settlement, not_prompted) {
-            (DrainSettlement::BusyRace, Some(batch)) => {
+        match settlement {
+            DrainSettlement::BusyRace => {
                 let arrived = std::mem::take(&mut session.pending);
                 session.pending = batch.merge(arrived);
             }
-            (DrainSettlement::Terminal, Some(batch)) => {
+            // The run read every id the batch named: an arrival it already named is settled.
+            DrainSettlement::Accepted => session.pending.remove_settled(&batch),
+            DrainSettlement::Terminal => {
                 // The run closed: nothing it kept can drain on it.
-                let arrived = std::mem::take(&mut session.pending);
                 self.sessions.remove(key);
-                return AfterDrain::Orphaned(batch.merge(arrived));
+                return AfterDrain::Done;
             }
-            (
-                DrainSettlement::Accepted
-                | DrainSettlement::Definite
-                | DrainSettlement::Uncertain
-                | DrainSettlement::BusyRace
-                | DrainSettlement::Terminal,
-                _,
-            ) => {}
+            DrainSettlement::Definite | DrainSettlement::Uncertain => {}
         }
         if session.pending.is_empty() {
             self.sessions.remove(key);
@@ -238,22 +214,15 @@ impl<Key: Ord + Clone, Run: Ord + Copy, Id: Eq> BusyNotices<Key, Run, Id> {
         }
     }
 
-    /// Forgets `run`'s queue once that run is gone and answers the ids it still kept, which
-    /// were already acknowledged: the caller moves them onto the session's current run. A
-    /// newer run's queue stays, and `None` is answered for it.
-    pub(crate) fn discard(&mut self, key: &Key, run: Run) -> Option<NoticeBatch<Id>> {
+    /// Drops `run`'s queue once that run is gone; a later run's queue stays.
+    pub(crate) fn discard(&mut self, key: &Key, run: Run) {
         if self
             .sessions
             .get(key)
             .is_some_and(|session| session.run == run)
         {
-            return self
-                .sessions
-                .remove(key)
-                .map(|session| session.pending)
-                .filter(|pending| !pending.is_empty());
+            self.sessions.remove(key);
         }
-        None
     }
 
     /// The ids waiting for `run`, not counting a batch out for draining.

@@ -145,6 +145,67 @@ async fn a_busy_parent_drains_one_batch_of_the_first_64_and_pages_all_105() {
 }
 
 #[tokio::test]
+async fn a_duplicate_offered_while_the_batched_prompt_is_in_flight_wakes_the_parent_once() {
+    // Arrange: a live parent, busy on its first notice's turn, keeps a second notice.
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let tap = stack.mac_a.prompt_tap();
+    let (parent, _, _) = stack
+        .mac_a
+        .start_operator_session(
+            PARENT_OPERATION,
+            stack.workspace_a.clone(),
+            stack.mac_a.root.path(),
+        )
+        .await;
+    let proof = parent_proof(&stack, &parent).await;
+    let mut holder = ChildHolder::open(&stack).await;
+    let child = holder.delegate_of(&stack, &proof.central_session_id).await;
+    let first = holder.raise(&child, 1).await;
+    let first_turn = tap.next().await;
+    assert!(first_turn.text.contains(first.as_str()));
+    notices_answered(&stack, 1).await;
+    let kept = holder.raise(&child, 2).await;
+    notices_answered(&stack, 2).await;
+    // The batched prompt's settlement waits until the case lets it go: until then the batch
+    // is out and its submission in flight.
+    let settling = &stack.mac_a.notice_pauses.before_drain_settles;
+    settling.hold_next();
+
+    // Act: the idle boundary drains the kept notice as one batched prompt.
+    first_turn.release().await;
+    let batch = tap.next().await;
+    assert!(batch.text.contains(kept.as_str()), "{}", batch.text);
+    // Central offers the kept notice again while its batch is in flight.
+    let again = stack
+        .mac_a
+        .notice_port
+        .deliver_notice(proof.central_session_id.clone(), kept.clone())
+        .await;
+    assert_eq!(again, ApprovalNoticeDelivery::Received);
+    settling.release();
+    batch.release().await;
+    assert_eq!(settling.until_held().await, vec![kept.clone()]);
+
+    // Assert: the run's next prompt is a later notice's own, never a second wake for the
+    // duplicate, and nothing follows it.
+    let later = holder.raise(&child, 3).await;
+    let next = tap.next().await;
+    assert!(next.text.contains(later.as_str()), "{}", next.text);
+    assert!(!next.text.contains(kept.as_str()), "{}", next.text);
+    next.release().await;
+    assert!(tap.none_waiting().await, "a second prompt followed");
+    let batches_naming_kept = settling
+        .arrivals()
+        .iter()
+        .filter(|batch| batch.contains(&kept))
+        .count();
+    assert_eq!(batches_naming_kept, 1, "{:?}", settling.arrivals());
+
+    drop(holder);
+    stack.close().await;
+}
+
+#[tokio::test]
 async fn a_notice_for_an_unknown_or_closed_parent_is_not_here_and_prompts_nothing() {
     // Arrange: a live parent on Mac A, listened to at the prompt tap.
     let stack = TwoMacRemoteCreateStack::start().await;

@@ -17,7 +17,7 @@ mod controls;
 mod link_kinds;
 #[path = "ws_wire_tap.rs"]
 mod wire_tap;
-use approvals::{CountedProofs, NoticeHold, PromptTap};
+use approvals::{CountedProofs, NoticeHold, NoticePauses, PromptTap};
 use link_kinds::LinkKinds;
 pub(super) use wire_tap::WireLog;
 use wire_tap::WireTap;
@@ -103,6 +103,8 @@ pub(super) struct MacNode {
     prompt_tap_path: std::path::PathBuf,
     /// A hold in front of the Host's approval-notice port; open unless a case closes it.
     pub(super) notice_hold: Arc<NoticeHold>,
+    /// The pause points inside the Host's notice port behind the hold; open unless armed.
+    pub(super) notice_pauses: Arc<NoticePauses>,
     /// The same notice port the link delivers to, so a case can offer it a notice again.
     pub(super) notice_port:
         Arc<dyn switchboard_message_system::approval_notice_driver::ApprovalNoticeDeliveryPort>,
@@ -210,8 +212,12 @@ impl MacNode {
         let approval_link = kinds.approval_link.clone();
         // As the Host composes it: the notice port reads `credentials.sqlite` once it opens.
         let notice_credentials = Arc::new(std::sync::OnceLock::new());
+        let notice_pauses = NoticePauses::open();
         let (notice_port, notice_hold) = approvals::held_notice_port(
-            supervisor.approval_notice_delivery_port_for_test(notice_credentials.clone()),
+            supervisor.approval_notice_delivery_port_with_pauses_for_test(
+                notice_credentials.clone(),
+                notice_pauses.clone(),
+            ),
         );
         let notice_port_for_cases = Arc::clone(&notice_port);
         let mac = enrolled
@@ -365,6 +371,7 @@ impl MacNode {
             capture_path,
             prompt_tap_path,
             notice_hold,
+            notice_pauses,
             notice_port: notice_port_for_cases,
             proof_lookups,
             wire,

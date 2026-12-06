@@ -222,6 +222,100 @@ impl ApprovalNoticeDeliveryPort for HeldNoticePort {
     }
 }
 
+/// One pause point inside the Host's notice port. Every delivery passes through it; only the
+/// one arrival after [`Self::hold_next`] waits there, until [`Self::release`].
+pub(in super::super) struct NoticePause {
+    armed: std::sync::Mutex<bool>,
+    open: watch::Sender<bool>,
+    /// The ids each arrival carried, and whether it was the held one, in arrival order.
+    arrivals: watch::Sender<Vec<(Vec<ApprovalRequestId>, bool)>>,
+}
+
+impl NoticePause {
+    fn open() -> Self {
+        Self {
+            armed: std::sync::Mutex::new(false),
+            open: watch::channel(true).0,
+            arrivals: watch::channel(Vec::new()).0,
+        }
+    }
+
+    fn pass(&self, ids: Vec<ApprovalRequestId>) -> BoxFuture<'static, ()> {
+        let held = std::mem::take(
+            &mut *self
+                .armed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let mut open = self.open.subscribe();
+        self.arrivals
+            .send_modify(|arrivals| arrivals.push((ids, held)));
+        Box::pin(async move {
+            if held {
+                let _ = open.wait_for(|open| *open).await;
+            }
+        })
+    }
+
+    /// The next arrival waits here until [`Self::release`].
+    pub(in super::super) fn hold_next(&self) {
+        self.open.send_replace(false);
+        *self
+            .armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    }
+
+    pub(in super::super) fn release(&self) {
+        self.open.send_replace(true);
+    }
+
+    /// The ids of the held arrival, once it is here.
+    pub(in super::super) async fn until_held(&self) -> Vec<ApprovalRequestId> {
+        let mut arrivals = self.arrivals.subscribe();
+        let seen = arrivals
+            .wait_for(|arrivals| arrivals.iter().any(|(_, held)| *held))
+            .await
+            .unwrap();
+        seen.iter().find(|(_, held)| *held).unwrap().0.clone()
+    }
+
+    /// The ids of every arrival so far, in arrival order.
+    pub(in super::super) fn arrivals(&self) -> Vec<Vec<ApprovalRequestId>> {
+        self.arrivals
+            .borrow()
+            .iter()
+            .map(|(ids, _)| ids.clone())
+            .collect()
+    }
+}
+
+/// The Host notice port's two pause points: after a notice resolved a busy run and before it
+/// is kept, and after a batched prompt's submission ended and before its settlement.
+pub(in super::super) struct NoticePauses {
+    pub(in super::super) before_retain: NoticePause,
+    pub(in super::super) before_drain_settles: NoticePause,
+}
+
+impl NoticePauses {
+    pub(super) fn open() -> Arc<Self> {
+        Arc::new(Self {
+            before_retain: NoticePause::open(),
+            before_drain_settles: NoticePause::open(),
+        })
+    }
+}
+
+impl codex_router_host::NoticeDeliveryPauses for NoticePauses {
+    fn before_retain(&self, request_id: &ApprovalRequestId) -> BoxFuture<'static, ()> {
+        self.before_retain.pass(vec![request_id.clone()])
+    }
+
+    fn before_drain_settles(&self, batch: &[ApprovalRequestId]) -> BoxFuture<'static, ()> {
+        self.before_drain_settles.pass(batch.to_vec())
+    }
+}
+
 /// The Host's notice port behind a case-controlled hold.
 pub(super) fn held_notice_port(
     host: Arc<dyn ApprovalNoticeDeliveryPort>,

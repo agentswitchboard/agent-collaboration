@@ -43,6 +43,8 @@ where
         let Some((correlation_id, response)) = lane.mac_calls.begin_write() else {
             return Ok(true);
         };
+        // Kept so an interrupted write that staged nothing can hand the answer back.
+        let unwritten = response.clone();
         let result = match response {
             MacCallResponse::Answered(reply) => TypedCallResult::Answered { reply: *reply },
             MacCallResponse::Refused(reason) => TypedCallResult::Refused { reason },
@@ -84,6 +86,12 @@ where
                 lane.mark_local_fault(LinkLocalFault::DeliveryConsumerStalled);
                 Ok(false)
             }
+            // Interrupted before the transport took a byte (no frame staged, nothing to
+            // discard): the answer is still whole, and waits for the next write.
+            Some(Err(interrupted)) if !writes.must_discard() => {
+                lane.mac_calls.write_untouched(correlation_id, unwritten);
+                Err(interrupted)
+            }
             Some(Err(interrupted)) => {
                 lane.mac_calls.write_not_flushed(&correlation_id);
                 Err(interrupted)
@@ -102,7 +110,8 @@ where
 
     /// On shutdown, writes every Central-to-Mac answer a handler had already given before the
     /// socket closes. A handler that settles its calls ahead of the link's stop (the notice
-    /// lane's gate, `approvals/R51`) so reaches the live link. Shutdown does not interrupt these
+    /// lane's gate, `approvals/R51`) so reaches the live link, and so does an answer whose
+    /// write the stop interrupted before its first byte. Shutdown does not interrupt these
     /// writes; each stays bounded by the writer's own fence, and a frame that may be half
     /// written, a refused or unflushed write, or a changed setting ends the flush. Nothing waits
     /// for a call that has no answer yet.

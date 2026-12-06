@@ -2,7 +2,8 @@
 
 use std::{future::Future, pin::Pin, time::Duration};
 
-use central_link_client::EnrollmentEnd;
+/// Why an enrollment ended, as [`LeaseSource::end`] receives it.
+pub use central_link_client::EnrollmentEnd;
 use central_link_protocol::MachineTokenText;
 pub use central_link_protocol::{WorkLinkEnrollment, approval_rpc::ApprovalServiceTarget};
 

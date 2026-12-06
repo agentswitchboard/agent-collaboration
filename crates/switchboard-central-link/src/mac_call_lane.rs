@@ -255,6 +255,9 @@ pub(super) struct MacCallTable {
     open_notices: BTreeSet<CorrelationId>,
     pending_receivers: Vec<(CorrelationId, MacCallAnswerReceiver)>,
     ready_answers: VecDeque<(CorrelationId, MacCallResponse)>,
+    /// The notice whose answer is being written, if the write in progress is a notice's: it
+    /// holds a notice slot again should its write be given up untouched.
+    writing_notice: Option<CorrelationId>,
     dropped: Option<CorrelationId>,
 }
 
@@ -445,8 +448,31 @@ impl MacCallTable {
             return None;
         }
         self.open_count = self.open_count.saturating_sub(1);
-        self.open_notices.remove(&correlation_id);
+        self.writing_notice = self
+            .open_notices
+            .remove(&correlation_id)
+            .then(|| correlation_id.clone());
         Some((correlation_id, response))
+    }
+
+    /// The write begun for `correlation_id` was given up before the transport accepted any of
+    /// its bytes (a stop or a settings change interrupted it while the sink was not ready):
+    /// the answer goes back first in line, holding its open slot again, so the next write of
+    /// ready answers (the stop's flush) still sends it.
+    pub(super) fn write_untouched(
+        &mut self,
+        correlation_id: CorrelationId,
+        response: MacCallResponse,
+    ) {
+        if !self.apply(&correlation_id, MacCallEvent::WriteUntouched) {
+            return;
+        }
+        self.open_count += 1;
+        if self.writing_notice.as_ref() == Some(&correlation_id) {
+            self.open_notices.insert(correlation_id.clone());
+        }
+        self.writing_notice = None;
+        self.ready_answers.push_front((correlation_id, response));
     }
 
     pub(super) fn write_flushed(&mut self, correlation_id: &CorrelationId) {

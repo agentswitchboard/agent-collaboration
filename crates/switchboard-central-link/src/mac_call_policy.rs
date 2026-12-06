@@ -48,6 +48,9 @@ pub enum MacCallEvent {
     RefuseByLink,
     HandOver,
     BeginWrite,
+    /// The write was given up before the transport accepted any of its bytes: the answer
+    /// waits to be written again.
+    WriteUntouched,
     FlushCompleted,
     WriteNotFlushed,
     AnswerDropped,
@@ -60,6 +63,7 @@ impl EventTag for MacCallEvent {
             Self::RefuseByLink => "refuse_by_link",
             Self::HandOver => "hand_over",
             Self::BeginWrite => "begin_write",
+            Self::WriteUntouched => "write_untouched",
             Self::FlushCompleted => "flush_completed",
             Self::WriteNotFlushed => "write_not_flushed",
             Self::AnswerDropped => "answer_dropped",
@@ -108,6 +112,7 @@ impl StateMachine for MacCallPolicy {
                 Ok((Phase::Ended, vec![Effect::CloseConnection]))
             }
             (Phase::HandedOver, Event::ConnectionEnded) => Ok((Phase::Ended, vec![])),
+            (Phase::Writing, Event::WriteUntouched) => Ok((Phase::HandedOver, vec![])),
             (Phase::Writing, Event::FlushCompleted) => Ok((Phase::Written, vec![])),
             (Phase::Writing, Event::WriteNotFlushed) => {
                 Ok((Phase::Ended, vec![Effect::CloseConnection]))
@@ -118,6 +123,7 @@ impl StateMachine for MacCallPolicy {
             (
                 Phase::Unseen,
                 Event::BeginWrite
+                | Event::WriteUntouched
                 | Event::FlushCompleted
                 | Event::WriteNotFlushed
                 | Event::AnswerDropped
@@ -128,6 +134,7 @@ impl StateMachine for MacCallPolicy {
                 Event::RefuseByLink
                 | Event::HandOver
                 | Event::BeginWrite
+                | Event::WriteUntouched
                 | Event::FlushCompleted
                 | Event::WriteNotFlushed
                 | Event::AnswerDropped,
@@ -136,6 +143,7 @@ impl StateMachine for MacCallPolicy {
                 Phase::HandedOver,
                 Event::RefuseByLink
                 | Event::HandOver
+                | Event::WriteUntouched
                 | Event::FlushCompleted
                 | Event::WriteNotFlushed,
             )
@@ -153,6 +161,7 @@ impl StateMachine for MacCallPolicy {
             edge("handed_over", "begin_write", "writing", false),
             edge("handed_over", "answer_dropped", "ended", true),
             edge("handed_over", "connection_ended", "ended", true),
+            edge("writing", "write_untouched", "handed_over", false),
             edge("writing", "flush_completed", "written", false),
             edge("writing", "write_not_flushed", "ended", true),
             edge("writing", "connection_ended", "ended", true),

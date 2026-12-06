@@ -6,8 +6,10 @@
 //! The one clock is driven across the hour as the Routers live through it: time moves to the
 //! earliest wait still outstanding, never past it, so each Mac renews its machine bearer on its
 //! own schedule; after each of Mac A's renewals, observed on its wire, Central grants every Mac
-//! a fresh bearer and the delegate's holder socket renews its own. Mac A keeps its one physical
-//! connection and its one run registration throughout.
+//! a fresh bearer and the delegate's holder socket renews its own. Time moves only while Mac
+//! A's link has no lease acquisition in flight and nothing it sent is unanswered, so real I/O
+//! under load can never be outrun by the manual clock. Mac A keeps its one physical connection
+//! and its one run registration throughout.
 #![expect(
     clippy::unwrap_used,
     reason = "Joined E2E case fails immediately on a broken fixture precondition."
@@ -36,18 +38,33 @@ const IDLE_TURNS_BEFORE_TIME_MOVES: u32 = 256;
 
 type Instant = chrono::DateTime<chrono::Utc>;
 
-/// Gives the runtime turns to finish pending I/O, then waits until Central has answered every
-/// heartbeat and token renewal Mac A sent: moving time past one still in flight would read as a
-/// silent link and make Mac A redial.
-async fn settle(stack: &TwoMacRemoteCreateStack) {
+/// Waits until Mac A's link is quiet in the one clock's sense, so moving time cannot outrun it:
+/// no lease acquisition is in flight (it does real store I/O), every acquisition since the
+/// drive began has put its renewal on the wire, and Central has answered every heartbeat and
+/// renewal Mac A sent. `dial_leases` counts the acquisitions that dialled rather than renewed.
+/// A redial ends the case at once.
+async fn settle(stack: &TwoMacRemoteCreateStack, dial_leases: usize) {
     for _ in 0..IDLE_TURNS_BEFORE_TIME_MOVES {
         tokio::task::yield_now().await;
     }
-    stack
-        .mac_a
-        .wire
-        .until(|log| log.heartbeats_answered() && log.renewals_answered())
-        .await;
+    let mut leases = stack.mac_a.mac.lease_acquisitions.clone();
+    let mut wire = stack.mac_a.wire.subscribe();
+    loop {
+        let acquired = *leases.borrow_and_update();
+        let log = wire.borrow_and_update().clone();
+        assert_eq!(log.connections(), 1, "Mac A redialled while time moved");
+        if acquired.begun == acquired.finished
+            && acquired.finished <= dial_leases + log.renewal_requests()
+            && log.heartbeats_answered()
+            && log.renewals_answered()
+        {
+            return;
+        }
+        tokio::select! {
+            changed = leases.changed() => changed.unwrap(),
+            changed = wire.changed() => changed.unwrap(),
+        }
+    }
 }
 
 /// Hands both Macs a bearer Central grants now, and renews the holder socket's, so the next
@@ -82,9 +99,14 @@ async fn live_until(
         link.enrollment().enrollment_id.as_str().to_owned()
     });
     let checkpoint = stack.clock.wait_checkpoint();
+    let dial_leases = {
+        let acquired = *stack.mac_a.mac.lease_acquisitions.borrow();
+        assert_eq!(acquired.begun, acquired.finished, "a lease is in flight");
+        acquired.finished - stack.mac_a.wire.log().renewal_requests()
+    };
     let mut renewed = 0;
     loop {
-        settle(stack).await;
+        settle(stack, dial_leases).await;
         let renewals = stack.mac_a.wire.log().renewals();
         if renewals > renewed {
             renewed = renewals;
