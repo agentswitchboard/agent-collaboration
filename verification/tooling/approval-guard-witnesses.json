@@ -111,7 +111,8 @@
           "workerd": {
             "testFile": "verification/targets/workerd-approval-store.test.ts",
             "testName": "Workerd approval endings and a run replacement roll back after every guarded write",
-            "expectedFailureSignal": "expected:\n    kind: 'authorityRefused'\n    refusal:\n      kind: 'runRetired'"
+            "expectedFailureSignal": "expected:\n    kind: 'authorityRefused'\n    refusal:\n      kind: 'runRetired'",
+            "expectedFailureIn": "assertionOperands"
           }
         }
       ]
@@ -296,7 +297,8 @@
           "workerd": {
             "testFile": "verification/targets/workerd-approval-store.test.ts",
             "testName": "Workerd approvals reopen with exact receipts, real parent routing and one accepted decision",
-            "expectedFailureSignal": "expected:\n    kind: 'contentsDiffer'\n  actual:\n    kind: 'receipt'"
+            "expectedFailureSignal": "expected:\n    kind: 'contentsDiffer'\n  actual:\n    kind: 'receipt'",
+            "expectedFailureIn": "assertionOperands"
           }
         }
       ]
@@ -1747,7 +1749,8 @@
           "workerd": {
             "testFile": "verification/targets/workerd-approval-store.test.ts",
             "testName": "Workerd approvals time out only selected rows and seek the deadline index at scale",
-            "expectedFailureSignal": "expected:\n    kind: 'tooLate'\n  actual:\n    ending:"
+            "expectedFailureSignal": "expected:\n    kind: 'tooLate'\n  actual:\n    ending:",
+            "expectedFailureIn": "assertionOperands"
           }
         },
         {
@@ -1760,7 +1763,8 @@
           "workerd": {
             "testFile": "verification/targets/workerd-approval-store.test.ts",
             "testName": "Workerd touches approval after its deadline and before its projected alarm mark",
-            "expectedFailureSignal": "expected:\n    kind: 'tooLate'\n  actual:\n    answer:"
+            "expectedFailureSignal": "expected:\n    kind: 'tooLate'\n  actual:\n    answer:",
+            "expectedFailureIn": "assertionOperands"
           },
           "testSelector": "approval_atomicity_session::a_fresh_late_session_decision_rolls_back_its_timeout_and_reply",
           "expectedFailureSignal": "left: SavedDecision { decision: ApprovalDecision { answer: Approval { option_id: OfferedOptionId(1) }, by: Session { session: CentralSessionId(\"019ac19f-aa00-7000-8000-0000000f4240\") } } }"

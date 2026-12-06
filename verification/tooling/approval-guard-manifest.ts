@@ -10,11 +10,20 @@ const guardIdPattern = /^G(\d{2})$/;
  * A Workerd witness run with `node --test` against the `test-support` Worker bundle rebuilt
  * from the mutated scratch source under real workerd. `testFile` is relative to the
  * repository root; `testName` must match exactly one case.
+ *
+ * The case must fail on an assertion (`ERR_ASSERTION`), and `expectedFailureIn` says which
+ * part of that assertion carries `expectedFailureSignal`:
+ * - `assertionMessage` (the default): the assertion's own message begins with the signal. The
+ *   comparison Node appends to a message, the operands and the stack are not read.
+ * - `assertionOperands`: an assertion written without a message (such as `deepStrictEqual`)
+ *   is named by its values; the signal is matched in the `expected:` and `actual:` YAML
+ *   lines, as the TAP reporter prints them, and nowhere else.
  */
 const workerdNodeWitnessSchema = z.strictObject({
   testFile: z.string().min(1),
   testName: z.string().min(1),
   expectedFailureSignal: z.string().min(1),
+  expectedFailureIn: z.enum(["assertionMessage", "assertionOperands"]).default("assertionMessage"),
 });
 
 /**

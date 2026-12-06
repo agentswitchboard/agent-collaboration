@@ -19,7 +19,7 @@ import {
   nextestTestIdentity,
 } from "./approval-guard-nextest.ts";
 import { countOccurrences } from "./approval-guard-seal-checks.ts";
-import { classifyTapCase, type TapCaseRun } from "./approval-guard-tap.ts";
+import { assertionShowsSignal, classifyTapCase, type TapCaseRun } from "./approval-guard-tap.ts";
 import type { WitnessStatus, WitnessWorkspace } from "./approval-guard-witness.ts";
 import type { CommandResult } from "./process-command.ts";
 
@@ -324,14 +324,19 @@ function witnessSite(
       verdict.excerpt,
     );
   }
-  // The signal counts only inside the named case's own failure diagnostic.
+  // The signal counts only in the named case's own failed assertion: its message, or the
+  // operands of an assertion the manifest names by its values.
+  const { expectedFailureSignal, expectedFailureIn } = site.witness;
   const run = classifyTapCase(ran.value, site.witness.testName);
   switch (run.verdict) {
     case "passed":
       return outcome("failed_to_catch", built.ms, ran.ms, run.excerpt);
     case "failed":
       return outcome(
-        run.diagnostic.includes(site.witness.expectedFailureSignal) ? "proven" : "wrong_signal",
+        run.assertion !== undefined &&
+          assertionShowsSignal(run.assertion, expectedFailureSignal, expectedFailureIn)
+          ? "proven"
+          : "wrong_signal",
         built.ms,
         ran.ms,
         run.excerpt,

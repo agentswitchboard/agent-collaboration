@@ -136,6 +136,9 @@ async fn run_control(
     };
     if let Some(applied) = early {
         drop(apply);
+        // Release before joining shutdown: a batch that still reaches the
+        // armed point must not wait on this hold while the close waits on it.
+        held.release();
         owner.close().await?;
         return Err(format!(
             "the {family:?} control answered instead of holding at {cut:?}: {applied:?}"

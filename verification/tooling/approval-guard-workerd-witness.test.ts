@@ -15,6 +15,18 @@ import {
 import type { WitnessWorkspace } from "./approval-guard-witness.ts";
 import { classifyTapCase, parseTapSummary } from "./approval-guard-tap.ts";
 import {
+  doubleQuotedMessageRed,
+  genuineAssertionRed,
+  messagelessDeepEqualRed,
+  nodeTapValueWitnessName,
+  nodeTapValueWitnessSignal,
+  nodeTapWitnessName,
+  nodeTapWitnessSignal,
+  setupTypeErrorRed,
+  signalOnlyInOperandRed,
+  signalOnlyInStackRed,
+} from "./approval-guard-tap-node-fixtures.ts";
+import {
   buildWorkerdReceipt,
   witnessWorkerdSites,
   workerdBuildCommand,
@@ -29,6 +41,7 @@ const witness = {
   testFile: "verification/targets/workerd-approval-store.test.ts",
   testName: "Workerd refuses another organization",
   expectedFailureSignal: "expected:\n    kind: 'runNotRegistered'",
+  expectedFailureIn: "assertionOperands" as const,
 };
 
 /** A `node --test` TAP report holding `points`, with its closing summary. */
@@ -241,7 +254,8 @@ test("a case run is read from the named case's own TAP test point", () => {
   const failed = classifyTapCase(caseFailedWithSignal, witness.testName);
   assert.equal(failed.verdict, "failed");
   assert.ok(
-    failed.verdict === "failed" && failed.diagnostic.includes(witness.expectedFailureSignal),
+    failed.verdict === "failed" &&
+      failed.assertion?.operands.includes(witness.expectedFailureSignal) === true,
   );
   assert.equal(
     verdict({ status: 0, stdout: tap("", { pass: 0, fail: 0 }), stderr: "" }),
@@ -368,6 +382,114 @@ test("a cancelled named case is not proven by a signal on stderr", (context) => 
 
 test("a different failing case is not proven by a signal on stderr", (context) => {
   assert.deepEqual(removalStatus(context, otherCaseFailedWithSignalOnStderr), ["runner_error"]);
+});
+
+/**
+ * One removal of a witness named `testName`: a clean baseline that passes, then the rebuilt
+ * bundle's run `removedRun`, real Node TAP. Returns the site's status and the run's exit code.
+ */
+function realTapRemoval(
+  context: TestContext,
+  named: { testName: string; signal: string; part: "assertionMessage" | "assertionOperands" },
+  removedRun: CommandResult,
+): { statuses: string[]; exitCode: number } {
+  const passed: CommandResult = {
+    status: 0,
+    stdout: tap(point(true, named.testName, []), { pass: 1, fail: 0 }),
+    stderr: "",
+  };
+  const { workspace: scratch } = workspace(context, (source) =>
+    source.includes("organization == 1") ? passed : removedRun,
+  );
+  const realWitness = {
+    testFile: "verification/targets/workerd-approval-guard-witnesses.test.ts",
+    testName: named.testName,
+    expectedFailureSignal: named.signal,
+    expectedFailureIn: named.part,
+  };
+  const run = witnessWorkerdSites(scratch, [site({ witness: realWitness })]);
+  return {
+    statuses: run.outcomes.map((outcome) => outcome.status),
+    exitCode: workerdExitCode(run),
+  };
+}
+
+const g83 = {
+  testName: nodeTapWitnessName,
+  signal: nodeTapWitnessSignal,
+  part: "assertionMessage",
+} as const;
+
+// Reviewer Round 2, B1: real Node 26 TAP. Only the intended assertion's own message proves a
+// message witness; the same signal in an operand, Node's appended diff, a setup error or a
+// stack frame does not.
+test("real TAP: the intended assertion's message proves its witness", (context) => {
+  assert.deepEqual(realTapRemoval(context, g83, genuineAssertionRed), {
+    statuses: ["proven"],
+    exitCode: 0,
+  });
+});
+
+test("real TAP: a signal only in an unrelated assertion's operand and diff proves nothing", (context) => {
+  assert.deepEqual(realTapRemoval(context, g83, signalOnlyInOperandRed), {
+    statuses: ["wrong_signal"],
+    exitCode: 1,
+  });
+});
+
+test("real TAP: a setup TypeError quoting the signal is not an assertion and proves nothing", (context) => {
+  assert.deepEqual(realTapRemoval(context, g83, setupTypeErrorRed), {
+    statuses: ["wrong_signal"],
+    exitCode: 1,
+  });
+});
+
+test("real TAP: a signal only in a stack frame of an unrelated assert.fail proves nothing", (context) => {
+  assert.deepEqual(realTapRemoval(context, g83, signalOnlyInStackRed), {
+    statuses: ["wrong_signal"],
+    exitCode: 1,
+  });
+});
+
+test("real TAP: a message-less comparison proves only a witness that names its operands", (context) => {
+  const named = { testName: nodeTapValueWitnessName, signal: nodeTapValueWitnessSignal };
+  assert.deepEqual(
+    realTapRemoval(context, { ...named, part: "assertionOperands" }, messagelessDeepEqualRed),
+    { statuses: ["proven"], exitCode: 0 },
+  );
+  assert.deepEqual(
+    realTapRemoval(context, { ...named, part: "assertionMessage" }, messagelessDeepEqualRed),
+    { statuses: ["wrong_signal"], exitCode: 1 },
+  );
+  // An operand witness never reads the message, the diff or the stack.
+  assert.deepEqual(
+    realTapRemoval(
+      context,
+      { ...g83, part: "assertionOperands", signal: "fixture response: ready'\n  actual:" },
+      signalOnlyInOperandRed,
+    ),
+    { statuses: ["proven"], exitCode: 0 },
+  );
+  assert.deepEqual(
+    realTapRemoval(context, { ...g83, part: "assertionOperands" }, signalOnlyInStackRed),
+    { statuses: ["wrong_signal"], exitCode: 1 },
+  );
+});
+
+test("real TAP: a failed assertion's message is read through the reporter's quoting", () => {
+  const assertionOf = (result: CommandResult, testName: string) => {
+    const run = classifyTapCase(result, testName);
+    return run.verdict === "failed" ? run.assertion : "not failed";
+  };
+  assert.deepEqual(assertionOf(doubleQuotedMessageRed, "apostrophe"), {
+    message: "a foreign holder's request",
+    operands: "",
+  });
+  assert.deepEqual(assertionOf(genuineAssertionRed, nodeTapWitnessName), {
+    message: nodeTapWitnessSignal,
+    operands: "  expected: false\n  actual: true",
+  });
+  assert.equal(assertionOf(setupTypeErrorRed, nodeTapWitnessName), undefined);
 });
 
 test("a green, wrongly red, unbuildable or baseline-red removal is never proven", (context) => {
