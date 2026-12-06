@@ -58,6 +58,8 @@ pub use machine_allowance_fixture::REPLACE_FIXTURE_ALLOWANCES_SQL;
 #[cfg(all(feature = "signin-test-support", not(target_arch = "wasm32")))]
 pub mod signin_fixtures;
 #[cfg(feature = "signin-test-support")]
+pub mod workspace_membership_schema_fixture;
+#[cfg(feature = "signin-test-support")]
 pub mod workspace_schema_fixture;
 
 /// The error-boxing result every shared fixture and host scenario returns.
