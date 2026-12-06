@@ -326,6 +326,10 @@ async fn run_in_transaction(
     Ok((rows_affected, publication))
 }
 
+#[cfg(feature = "test-support")]
+#[path = "statement_store_crash_cut.rs"]
+pub(crate) mod crash_cut;
+
 /// Runs `batch` atomically on `connection`'s storage.
 pub(crate) async fn run_batch(
     connection: &DoConnection,

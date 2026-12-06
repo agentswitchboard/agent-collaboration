@@ -341,6 +341,7 @@ impl DurableObject for StorageCaseObject {
         if request.path() == "/approval-store" {
             return super::approval_store_witness::apply_fixture(
                 &self.state,
+                &self.env,
                 &self.connection,
                 &self.approvals_opened,
                 request,

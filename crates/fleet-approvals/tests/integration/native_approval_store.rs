@@ -24,6 +24,9 @@ use workspace_ids::ActorIdentityId;
 #[path = "native_approval_store_commit.rs"]
 mod native_approval_store_commit;
 use native_approval_store_commit::NativeApprovalCommit;
+#[path = "native_approval_crash_cut.rs"]
+mod crash_cut;
+pub use crash_cut::{CrashCut, CrashCutAttachment};
 #[path = "native_approval_due_evidence.rs"]
 mod due_evidence;
 #[path = "native_approval_session_facts.rs"]
@@ -230,6 +233,9 @@ pub struct NativeApprovalStoreFixture {
     workspace: PathBuf,
     pub clock: StoreClock,
     ids: AtomicU64,
+    /// A crash-cut child attaches to its parent's workspace and never removes it.
+    owns_workspace: bool,
+    armed_crash_cut: std::sync::Mutex<Option<CrashCut>>,
 }
 
 impl NativeApprovalStoreFixture {
@@ -244,6 +250,8 @@ impl NativeApprovalStoreFixture {
             workspace,
             clock: StoreClock(AtomicI64::new(0)),
             ids: AtomicU64::new(1_000_000),
+            owns_workspace: true,
+            armed_crash_cut: std::sync::Mutex::new(None),
         };
         let pool = fixture.reopen_pool().await;
         fleet_storage_schema::workspace_migrations::central_migrator()
@@ -449,6 +457,7 @@ impl NativeApprovalStoreFixture {
             fixture: self,
             fail_after_write,
             read_fault,
+            crash_cut: self.take_crash_cut(),
             run_command,
             evidence: &mut evidence,
         })
@@ -503,7 +512,9 @@ impl NativeApprovalStoreFixture {
 
 impl Drop for NativeApprovalStoreFixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.workspace);
+        if self.owns_workspace {
+            let _ = std::fs::remove_dir_all(&self.workspace);
+        }
     }
 }
 

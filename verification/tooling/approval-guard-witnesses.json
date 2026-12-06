@@ -107,7 +107,14 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_atomicity::first_raise_forward_decide_delivery_and_run_replacement_roll_back_at_every_write",
-          "expectedFailureSignal": "a raise by a replaced run was not refused as retired"
+          "expectedFailureSignal": "a raise by a replaced run was not refused as retired",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-store.test.ts",
+            "testName": "Workerd approval endings and a run replacement roll back after every guarded write",
+            "expectedFailureIn": "assertionOperands",
+            "expectedFailureSignal": "expected:\n    kind: 'authorityRefused'\n    refusal:\n      kind: 'runRetired'",
+            "expectedActualSignal": "actual:\n    ending:\n      kind: 'cancelled'"
+          }
         }
       ]
     },
@@ -123,7 +130,12 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::reopened_store_preserves_the_first_receipt_and_fences_other_holders_and_contents",
-          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"approval_requests.request_kind\" } })"
+          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"approval_requests.request_kind\" } })",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-guard-witnesses.test.ts",
+            "testName": "Workerd fences another holder from a corrupt request it does not hold",
+            "expectedFailureSignal": "a foreign holder decoded another holder's corrupt request"
+          }
         },
         {
           "site": "holder read other holder",
@@ -133,7 +145,12 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::reopened_store_preserves_the_first_receipt_and_fences_other_holders_and_contents",
-          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"approval_requests.request_kind\" } })"
+          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"approval_requests.request_kind\" } })",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-guard-witnesses.test.ts",
+            "testName": "Workerd fences another holder from a corrupt request it does not hold",
+            "expectedFailureSignal": "a foreign holder decoded another holder's corrupt request"
+          }
         }
       ]
     },
@@ -277,7 +294,14 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::an_equal_raise_replays_the_first_window_and_changed_contents_leave_the_row_alone",
-          "expectedFailureSignal": "a raise with changed contents replayed the first receipt"
+          "expectedFailureSignal": "a raise with changed contents replayed the first receipt",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-store.test.ts",
+            "testName": "Workerd approvals reopen with exact receipts, real parent routing and one accepted decision",
+            "expectedFailureIn": "assertionOperands",
+            "expectedFailureSignal": "expected:\n    kind: 'contentsDiffer'",
+            "expectedActualSignal": "actual:\n    kind: 'receipt'"
+          }
         }
       ]
     },
@@ -707,7 +731,12 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
-          "expectedFailureSignal": "a stop with other contents replayed the stop marker"
+          "expectedFailureSignal": "a stop with other contents replayed the stop marker",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-store.test.ts",
+            "testName": "Workerd approvals reopen with exact receipts, real parent routing and one accepted decision",
+            "expectedFailureSignal": "a command whose guarded write 1 of 1 failed still committed"
+          }
         }
       ]
     },
@@ -1718,7 +1747,14 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::a_page_times_out_only_its_rows_and_held_alarms_cannot_restore_waiting",
-          "expectedFailureSignal": "left: Standing { ending: EndingView(ProviderApproval { ending: Standing { ending: TimedOut } }) }"
+          "expectedFailureSignal": "left: Standing { ending: EndingView(ProviderApproval { ending: Standing { ending: TimedOut } }) }",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-store.test.ts",
+            "testName": "Workerd approvals time out only selected rows and seek the deadline index at scale",
+            "expectedFailureIn": "assertionOperands",
+            "expectedFailureSignal": "expected:\n    kind: 'tooLate'",
+            "expectedActualSignal": "actual:\n    ending:\n      ending:\n        ending:\n          kind: 'timedOut'"
+          }
         },
         {
           "site": "decide deadline",
@@ -1727,6 +1763,13 @@
           "replace": "        ApprovalState::Waiting { .. } if false => {\n            let (next, effects) = finish(",
           "package": "fleet-approvals",
           "testTarget": "integration",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-store.test.ts",
+            "testName": "Workerd touches approval after its deadline and before its projected alarm mark",
+            "expectedFailureIn": "assertionOperands",
+            "expectedFailureSignal": "expected:\n    kind: 'tooLate'",
+            "expectedActualSignal": "\n    kind: 'savedDecision'"
+          },
           "testSelector": "approval_atomicity_session::a_fresh_late_session_decision_rolls_back_its_timeout_and_reply",
           "expectedFailureSignal": "left: SavedDecision { decision: ApprovalDecision { answer: Approval { option_id: OfferedOptionId(1) }, by: Session { session: CentralSessionId(\"019ac19f-aa00-7000-8000-0000000f4240\") } } }"
         }
@@ -2113,7 +2156,12 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::a_rollback_cannot_override_deadline_and_alarm_tokens_are_exact",
-          "expectedFailureSignal": "assertion failed: run_event(&mut book, alarm(HOUR), HOUR - 1).is_empty()"
+          "expectedFailureSignal": "assertion failed: run_event(&mut book, alarm(HOUR), HOUR - 1).is_empty()",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-guard-witnesses.test.ts",
+            "testName": "Workerd applies an approval alarm only once its clock reaches the deadline",
+            "expectedFailureSignal": "an alarm applied before its deadline timed the request out"
+          }
         }
       ]
     },
@@ -3645,7 +3693,12 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_compare_and_set::retiring_a_run_that_reads_active_but_is_retired_changes_no_row",
-          "expectedFailureSignal": "a retired run was retired again"
+          "expectedFailureSignal": "a retired run was retired again",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-guard-witnesses.test.ts",
+            "testName": "Workerd never retires a run again when its read reports it active",
+            "expectedFailureSignal": "a retired run was retired again"
+          }
         },
         {
           "site": "retire organization",
@@ -4434,6 +4487,61 @@
           "testTarget": "integration",
           "testSelector": "guard_witness_sql_pages::people_visible_page_skips_an_ending_past_its_cutoff",
           "expectedFailureSignal": "the visible People page listed an ending past its cutoff"
+        }
+      ]
+    }
+  ],
+  "workerdHostGuards": [
+    {
+      "id": "W01",
+      "title": "Durable Object transaction rolls back a failed callback",
+      "removals": [
+        {
+          "site": "failed callback rejects the storage transaction",
+          "file": "crates/sqlx-durable-object/src/transaction.rs",
+          "find": "                    if failed {\n                        // Any error will do: rejecting is what rolls back.",
+          "replace": "                    if false {\n                        // Any error will do: rejecting is what rolls back.",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-store.test.ts",
+            "testName": "Workerd approvals reopen with exact receipts, real parent routing and one accepted decision",
+            "expectedFailureSignal": "a command whose guarded write 1 of 4 failed left rows after reopening"
+          }
+        }
+      ]
+    },
+    {
+      "id": "W02",
+      "title": "Durable Object transaction returns a failed callback's own error",
+      "removals": [
+        {
+          "site": "callback error wins over the rejected commit",
+          "file": "crates/sqlx-durable-object/src/transaction.rs",
+          "find": "                (_, Some(Err(error))) => Err(error),",
+          "replace": "                (Ok(()), Some(Err(error))) => Err(error),",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-store.test.ts",
+            "testName": "Workerd approvals reopen with exact receipts, real parent routing and one accepted decision",
+            "expectedFailureSignal": "a command whose guarded write 1 of 4 failed did not return its own store failure"
+          }
+        }
+      ]
+    },
+    {
+      "id": "W03",
+      "title": "Central approval transaction publishes the engine alarm with its commit",
+      "removals": [
+        {
+          "site": "approval commit publishes the alarm",
+          "file": "crates/collaboration-central-cloudflare/src/workspace_approval_transactions.rs",
+          "find": "                if (wrote || alarm_dirty.into_inner()) && alarm.publishes_with_commit() {",
+          "replace": "                if false && (wrote || alarm_dirty.into_inner()) && alarm.publishes_with_commit() {",
+          "workerd": {
+            "package": "collaboration-central-cloudflare",
+            "testTarget": "integration",
+            "testSelector": "workspace_requests::machine_link::approval_calls::workerd_engine_delivers_or_recovers_approval_timeout_and_applies_stop_owed",
+            "features": ["test-support"],
+            "expectedFailureSignal": "the object did not dispatch a due approval alarm"
+          }
         }
       ]
     }

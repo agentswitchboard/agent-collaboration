@@ -26,7 +26,10 @@ use router_clock::{ManualClock, RuntimeClock};
 use runtime_primitives::SyncTime;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use workspace_ids::SessionRef;
 use workspace_model::{Caller, WorkspaceId, WorkspaceRequest};
 
@@ -52,6 +55,7 @@ pub(super) struct Fixture {
     pub client: reqwest::Client,
     keys: signed::SignInKeys,
     _plan_root: tempfile::TempDir,
+    persistence: Option<PathBuf>,
     session_proof: tokio::sync::OnceCell<SessionRequestProof>,
 }
 
@@ -98,7 +102,7 @@ impl Fixture {
         persistent: bool,
     ) -> Result<Self> {
         let keys = signed::SignInKeys::start().await?;
-        let (host, clock, root) = open_sign_in_runtime(
+        let (host, clock, root, persistence) = open_sign_in_runtime(
             Some(&keys.url),
             fixture_link_calls,
             private_keys_probe,
@@ -163,8 +167,19 @@ impl Fixture {
             client,
             keys,
             _plan_root: root,
+            persistence,
             session_proof: tokio::sync::OnceCell::new(),
         })
+    }
+
+    /// The sign-in plan the host was started with.
+    pub(super) fn plan(&self) -> PathBuf {
+        self._plan_root.path().join(SIGN_IN_PLAN)
+    }
+
+    /// The persistent fixture's store directory, which outlives its host.
+    pub(super) fn persistence(&self) -> Option<&Path> {
+        self.persistence.as_deref()
     }
 
     pub fn link_url(&self, organization: &str) -> String {
@@ -222,19 +237,28 @@ pub(super) async fn open_sign_in(
     fixture_link_calls: bool,
     private_keys_probe: bool,
 ) -> Result<(WorkerdHost, Arc<ManualClock>, tempfile::TempDir)> {
-    open_sign_in_runtime(fixture_url, fixture_link_calls, private_keys_probe, false).await
+    let (host, clock, root, _) =
+        open_sign_in_runtime(fixture_url, fixture_link_calls, private_keys_probe, false).await?;
+    Ok((host, clock, root))
 }
+
+const SIGN_IN_PLAN: &str = "sign-in-plan.json";
 
 async fn open_sign_in_runtime(
     fixture_url: Option<&str>,
     fixture_link_calls: bool,
     private_keys_probe: bool,
     persistent: bool,
-) -> Result<(WorkerdHost, Arc<ManualClock>, tempfile::TempDir)> {
+) -> Result<(
+    WorkerdHost,
+    Arc<ManualClock>,
+    tempfile::TempDir,
+    Option<PathBuf>,
+)> {
     let root = tempfile::Builder::new()
         .prefix("c2-machine-link-")
         .tempdir()?;
-    let plan = root.path().join("sign-in-plan.json");
+    let plan = root.path().join(SIGN_IN_PLAN);
     let mut settings = json!({"textBindings":{
         "CENTRAL_SIGN_IN_ISSUER":signed::ISSUER,"CENTRAL_SIGN_IN_AUDIENCE":signed::AUDIENCE,
         "CENTRAL_MACHINE_AUDIENCE":signed::MACHINE_AUDIENCE,
@@ -258,17 +282,20 @@ async fn open_sign_in_runtime(
     let clock = Arc::new(ManualClock::starting_at(SyncTime::from_unix_millis(
         signed::NOW_SECONDS * 1000,
     ))?);
-    let host = if persistent {
+    let (host, persistence) = if persistent {
         let storage = tempfile::Builder::new()
             .prefix("storage-")
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir_in(root.path())?;
         let persistence = storage.keep().canonicalize()?;
-        WorkerdHost::open_persistent_c2(clock.clone(), &plan, persistence).await?
+        (
+            WorkerdHost::open_persistent_c2(clock.clone(), &plan, persistence.clone()).await?,
+            Some(persistence),
+        )
     } else {
-        WorkerdHost::open_c2(clock.clone(), &plan).await?
+        (WorkerdHost::open_c2(clock.clone(), &plan).await?, None)
     };
-    Ok((host, clock, root))
+    Ok((host, clock, root, persistence))
 }
 
 pub(super) async fn post<Answer: DeserializeOwned>(

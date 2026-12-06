@@ -53,20 +53,15 @@ pub fn translate_permission_request(
         .subject
         .as_ref()
         .map(|subject| {
+            // R13: provider tool-call ids stay Mac-local and never enter the Central subject.
             let text = match subject {
                 ApprovalSubject::ToolCall { tool_call } => {
-                    format!(
-                        "{}: {} ({})",
-                        tool_call.kind, tool_call.title, tool_call.tool_call_id
-                    )
+                    format!("{}: {}", tool_call.kind, tool_call.title)
                 }
                 ApprovalSubject::Command { command, cwd } => {
                     format!("{command} ({cwd})")
                 }
-                ApprovalSubject::Plan {
-                    tool_call_id,
-                    plan_item_id,
-                } => format!("plan:{plan_item_id} ({tool_call_id})"),
+                ApprovalSubject::Plan { plan_item_id, .. } => format!("plan:{plan_item_id}"),
             };
             Subject::new(text)
         })

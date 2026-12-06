@@ -20,6 +20,9 @@ pub enum PausePoint {
     AfterReads,
     /// After the store applied the batch, before the drain.
     AfterStoreApplied,
+    /// Every statement of a store batch applied inside its open transaction,
+    /// before `COMMIT` (crash cuts).
+    BeforeStoreCommit,
     /// The workspace request has returned from execute.
     BeforeWorkspaceRequestApplying,
     BeforeCentralMailApplying,

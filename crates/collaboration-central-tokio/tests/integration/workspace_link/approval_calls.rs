@@ -533,6 +533,21 @@ async fn tokio_provider_session_end_and_routing() -> Result<()> {
 }
 
 #[tokio::test]
+async fn tokio_machine_raise_needs_its_workspace_allowance_and_reads_back_exact_provenance()
+-> Result<()> {
+    let fixture = NativeApprovalFixture {
+        link: start_session_link_fixture(signed_clock()?).await?,
+        before_alarm: Cell::new(0),
+        delivery_answer: RefCell::default(),
+        before_write: RefCell::default(),
+        notice_recovery: RefCell::default(),
+    };
+    let result = collaboration_central_conformance::approval_machine_provenance_scenarios::machine_raise_needs_its_workspace_allowance_and_reads_back_exact_provenance(&fixture).await;
+    fixture.link.close().await?;
+    result
+}
+
+#[tokio::test]
 async fn tokio_provider_deadline_precedes_actions_and_ends_on_cadence() -> Result<()> {
     use collaboration_central_conformance::approval_provider_scenarios::{
         ProviderAsk, ProviderExpiryTrigger, provider_deadline,
@@ -655,6 +670,11 @@ mod approval_carrier_replacement;
 mod parent_approval_calls;
 #[path = "person_approval_races.rs"]
 mod person_approval_races;
+
+#[path = "approval_governance_model.rs"]
+mod approval_governance_model;
+#[path = "approval_governance_oracle.rs"]
+mod approval_governance_oracle;
 
 #[path = "approval_capability_calls.rs"]
 mod approval_capability_calls;

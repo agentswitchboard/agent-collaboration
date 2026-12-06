@@ -180,6 +180,8 @@ impl CentralObject {
             witness_env: SendWrapper::new(self.env.clone()),
             #[cfg(feature = "test-support")]
             witnesses: self.witnesses.clone(),
+            #[cfg(feature = "test-support")]
+            crash_cut: self.controls.store_crash_cut.clone(),
             connection: Arc::new(SendWrapper::new(connection)),
             state: self.state.clone(),
             clock: self.clock.clone(),

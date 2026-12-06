@@ -16,6 +16,10 @@ import {
 } from "../../../../verification/targets/workerd-storage.ts";
 import { constructMiniflareWithOwnedSignalShutdown } from "../../../../verification/test-support/miniflare-signal-shutdown.ts";
 import { C2WitnessRecorder } from "../../../../verification/observations/central/c2-witness.ts";
+import {
+  StatementCrashCutBarrier,
+  WorkerdSpawnCapture,
+} from "../../../../verification/targets/workerd-statement-crash-cut.ts";
 const arguments_ = process.argv.slice(2);
 const witnessIndex = arguments_.indexOf("--c2-witness");
 const witness = witnessIndex === -1 ? undefined : new C2WitnessRecorder();
@@ -70,6 +74,8 @@ for (const selected of linkBundle === undefined ? [bundle] : [bundle, linkBundle
   }
 }
 const organizations = new Set<string>();
+const crashCut = plan?.approvalCrashCut === true ? new StatementCrashCutBarrier() : undefined;
+const spawnCapture = crashCut === undefined ? undefined : new WorkerdSpawnCapture();
 const host = await WorkerdStorage.start(
   {
     ...bundle,
@@ -77,6 +83,7 @@ const host = await WorkerdStorage.start(
     durableObjects: { ...bundle.durableObjects, CENTRAL: "CentralObject" },
     ...(witness === undefined ? {} : { c2Witness: witness }),
     ...(ordinaryProbe ? { c2OrdinaryAcceptProbe: true } : {}),
+    ...(crashCut === undefined ? {} : { approvalCrashCut: crashCut.handler }),
   },
   plan === undefined || linkBundle === undefined
     ? undefined
@@ -104,7 +111,18 @@ const host = await WorkerdStorage.start(
     createRuntime: constructMiniflareWithOwnedSignalShutdown,
     ...(persistenceDirectory === undefined ? {} : { persistenceDirectory }),
   },
-);
+).finally(() => spawnCapture?.stop());
+const workerd = spawnCapture?.workerd();
+
+/** Disposes the host; after a crash cut killed workerd, its lost runtime is expected. */
+async function closeHost(): Promise<void> {
+  crashCut?.release();
+  if (workerd?.exited() === true) {
+    await host.close().catch(() => undefined);
+    return;
+  }
+  await host.close();
+}
 
 async function control(
   organization: string,
@@ -124,6 +142,10 @@ async function answer(line: string): Promise<unknown> {
   }
   const parsed = workerdBridgeCommandSchema.safeParse(input);
   if (!parsed.success) return { answer: "refused", error: "invalid bridge command" };
+  if ("crashCutContinue" in parsed.data) {
+    if (crashCut === undefined) return { answer: "refused", error: "crash cut not enabled" };
+    return { answer: "crashCutContinued", held: crashCut.continueHeld() };
+  }
   if ("jwksRequests" in parsed.data && plan !== undefined)
     return { answer: "jwksRequests", ...host.observeJwksRequests() };
   if ("jwksRequests" in parsed.data || milliseconds === undefined)
@@ -242,7 +264,7 @@ try {
   await runCommands();
 } catch (error: unknown) {
   try {
-    await host.close();
+    await closeHost();
   } catch (cleanup: unknown) {
     throw new AggregateError([error, cleanup], "Bridge command and cleanup failed", {
       cause: error,
@@ -250,4 +272,4 @@ try {
   }
   throw error;
 }
-await host.close();
+await closeHost();
