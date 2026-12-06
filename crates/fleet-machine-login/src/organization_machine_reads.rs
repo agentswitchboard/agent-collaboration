@@ -34,6 +34,17 @@ impl MachineListFilter {
     }
 }
 
+/// Which workspaces' machines and allowances a page shows
+/// (`data-and-access-spec` DA-R1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MachineWorkspaceScope {
+    /// Every machine and every active allowance.
+    Every,
+    /// Only machines with an active allowance in one of these workspaces, and
+    /// only those allowances. An empty set shows nothing.
+    Joined(Vec<WorkspaceId>),
+}
+
 /// A machine that has completed at least one enrollment.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OrganizationMachineRecord {
@@ -64,35 +75,57 @@ pub struct OrganizationMachineRecordPage {
     pub next: Option<MachineId>,
 }
 
-/// Reads up to `limit` machines after `after` in machine id order.
+/// Reads up to `limit` machines after `after` in machine id order, within `scope`.
 pub async fn read_organization_machine_page(
     host: &impl CentralStore,
     after: Option<&MachineId>,
     limit: u16,
     filter: MachineListFilter,
+    scope: &MachineWorkspaceScope,
 ) -> Result<OrganizationMachineRecordPage, StoreFailure> {
     let cursor = after.map_or("", MachineId::as_str);
     let fetched = i64::from(limit) + 1;
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    let _ = sqlx::query_file_as!(
-        StoredMachinePageRow,
-        "src/queries/read_organization_machine_page.sql",
-        filter.stored(),
-        cursor,
-        fetched,
+    let fetched_value = SqlValue::Integer(
+        SafeInteger::new(fetched).map_err(|_| corrupt("login_machines.page_limit"))?,
     );
-    let rows = host
-        .read(Statement {
-            sql: include_str!("queries/read_organization_machine_page.sql"),
-            args: vec![
-                text(filter.stored()),
-                text(cursor),
-                SqlValue::Integer(
-                    SafeInteger::new(fetched).map_err(|_| corrupt("login_machines.page_limit"))?,
-                ),
-            ],
-        })
-        .await?;
+    let statement = match scope {
+        MachineWorkspaceScope::Every => {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _ = sqlx::query_file_as!(
+                StoredMachinePageRow,
+                "src/queries/read_organization_machine_page.sql",
+                filter.stored(),
+                cursor,
+                fetched,
+            );
+            Statement {
+                sql: include_str!("queries/read_organization_machine_page.sql"),
+                args: vec![text(filter.stored()), text(cursor), fetched_value],
+            }
+        }
+        MachineWorkspaceScope::Joined(workspaces) => {
+            let workspaces = workspace_set(workspaces)?;
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _ = sqlx::query_file_as!(
+                StoredMachinePageRow,
+                "src/queries/read_joined_organization_machine_page.sql",
+                filter.stored(),
+                cursor,
+                fetched,
+                workspaces,
+            );
+            Statement {
+                sql: include_str!("queries/read_joined_organization_machine_page.sql"),
+                args: vec![
+                    text(filter.stored()),
+                    text(cursor),
+                    fetched_value,
+                    text(&workspaces),
+                ],
+            }
+        }
+    };
+    let rows = host.read(statement).await?;
     let mut machines = rows
         .rows
         .iter()
@@ -104,13 +137,20 @@ pub async fn read_organization_machine_page(
     } else {
         None
     };
-    attach_allowances(host, &mut machines).await?;
+    attach_allowances(host, &mut machines, scope).await?;
     Ok(OrganizationMachineRecordPage { machines, next })
+}
+
+/// A workspace set as the JSON array the scoped queries read with `json_each`.
+fn workspace_set(workspaces: &[WorkspaceId]) -> Result<String, StoreFailure> {
+    let ids: Vec<&str> = workspaces.iter().map(WorkspaceId::as_str).collect();
+    serde_json::to_string(&ids).map_err(|_| corrupt("login_machine_allowances.workspace_id"))
 }
 
 async fn attach_allowances(
     host: &impl CentralStore,
     machines: &mut [OrganizationMachineRecord],
+    scope: &MachineWorkspaceScope,
 ) -> Result<(), StoreFailure> {
     if machines.is_empty() {
         return Ok(());
@@ -120,18 +160,35 @@ async fn attach_allowances(
         .map(|machine| machine.machine_id.as_str())
         .collect();
     let ids = serde_json::to_string(&ids).map_err(|_| corrupt("login_machines.machine_id"))?;
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    let _ = sqlx::query_file_as!(
-        StoredPageAllowanceRow,
-        "src/queries/read_machine_page_allowances.sql",
-        ids,
-    );
-    let rows = host
-        .read(Statement {
-            sql: include_str!("queries/read_machine_page_allowances.sql"),
-            args: vec![text(&ids)],
-        })
-        .await?;
+    let statement = match scope {
+        MachineWorkspaceScope::Every => {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _ = sqlx::query_file_as!(
+                StoredPageAllowanceRow,
+                "src/queries/read_machine_page_allowances.sql",
+                ids,
+            );
+            Statement {
+                sql: include_str!("queries/read_machine_page_allowances.sql"),
+                args: vec![text(&ids)],
+            }
+        }
+        MachineWorkspaceScope::Joined(workspaces) => {
+            let workspaces = workspace_set(workspaces)?;
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            let _ = sqlx::query_file_as!(
+                StoredPageAllowanceRow,
+                "src/queries/read_joined_machine_page_allowances.sql",
+                ids,
+                workspaces,
+            );
+            Statement {
+                sql: include_str!("queries/read_joined_machine_page_allowances.sql"),
+                args: vec![text(&ids), text(&workspaces)],
+            }
+        }
+    };
+    let rows = host.read(statement).await?;
     let mut by_machine: BTreeMap<String, Vec<MachineWorkspaceAllowanceRecord>> = BTreeMap::new();
     for row in &rows.rows {
         let stored = StoredPageAllowanceRow::from_store(&rows, row)?;

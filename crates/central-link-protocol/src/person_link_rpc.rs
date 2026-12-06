@@ -10,6 +10,7 @@ mod person_wire_codec;
 #[cfg(test)]
 #[path = "person_link_rpc_test.rs"]
 mod tests;
+mod workspace_directory_list;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "person_link_rpc/workspace_governance_typescript_compile_test.rs"]
@@ -41,6 +42,9 @@ pub use org_workspace_settings::{
     FieldPatch, OrgWorkspaceTargetState, UpdateOrgWorkspaceSettings,
     UpdateOrgWorkspaceSettingsRefusal, UpdateOrgWorkspaceSettingsReply,
     UpdateOrgWorkspaceSettingsRpc,
+};
+pub use workspace_directory_list::{
+    CallerWorkspaceMembership, OrganizationWorkspaceListEntry, OrganizationWorkspacePage,
 };
 pub use workspace_join_requests::{
     JoinRequestDecision, MyJoinRequestCursor, MyJoinRequestRecord, WorkspaceJoinRequestCursor,
@@ -132,14 +136,6 @@ impl From<PersonWorkspacePageLimit> for u16 {
     fn from(limit: PersonWorkspacePageLimit) -> Self {
         limit.0
     }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OrganizationWorkspacePage {
-    pub workspaces: Vec<OrganizationWorkspace>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub next: Option<WorkspaceId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

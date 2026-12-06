@@ -339,7 +339,9 @@ async fn workerd_person_list_pages_bound_durable_object_rows_read() -> Result<()
         if !matches!(seeded, BatchOutcome::Applied { .. }) {
             return Err(format!("directory seed refused: {seeded:?}").into());
         }
-        let owner = Person::owner(ORG, NOW_SECONDS)?;
+        // The Owner discovers every workspace, joined or not (DA-R1).
+        let mut owner = Person::owner(ORG, NOW_SECONDS)?;
+        owner.permissions.push("workspace:discover".to_owned());
         let mut socket = dial(
             &host.public_client,
             &host.person_url(ORG),
@@ -370,7 +372,7 @@ async fn workerd_person_list_pages_bound_durable_object_rows_read() -> Result<()
         let late_reads: Option<Vec<u64>> = directory
             .control("workspace-page-read-observations", &false)
             .await?;
-        if late.pointer("/workspaces/0/workspaceId")
+        if late.pointer("/workspaces/0/workspace/workspaceId")
             != Some(&Value::from("019f0000-0000-7000-8000-000000000101"))
             || late.get("next") != Some(&Value::from("019f0000-0000-7000-8000-000000000101"))
         {

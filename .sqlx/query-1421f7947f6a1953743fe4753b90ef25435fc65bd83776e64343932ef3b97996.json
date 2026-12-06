@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT r.approval_request_id,\n       r.bot_id,\n       r.bot_session_id,\n       p.origin_kind,\n       p.workspace_id,\n       p.machine_id,\n       r.summary,\n       r.state,\n       p.created_at,\n       p.updated_at,\n       a.actor_kind AS bot_actor_kind,\n       b.workspace_id AS bot_workspace_id,\n       s.bot_session_id AS joined_session_id,\n       s.bot_id AS joined_session_bot_id,\n       s.workspace_id AS joined_session_workspace_id\nFROM workspace_bot_approval_requests r\nLEFT JOIN approval_requests p ON p.approval_row_id = r.approval_request_id\nLEFT JOIN actor_workspace_bots b ON b.bot_id = r.bot_id\nLEFT JOIN actor_identities a ON a.actor_id = b.bot_id\nLEFT JOIN workspace_bot_internal_sessions s ON s.bot_session_id = r.bot_session_id\nWHERE (?1 IS NULL OR r.bot_id = ?1)\n  AND (?2 IS NULL OR p.workspace_id = ?2 OR b.workspace_id = ?2 OR s.workspace_id = ?2)\n  AND (?3 IS NULL OR r.approval_request_id > ?3)\nORDER BY r.approval_request_id ASC\nLIMIT ?4\n",
+  "query": "SELECT r.approval_request_id,\n       r.bot_id,\n       r.bot_session_id,\n       p.origin_kind,\n       p.workspace_id,\n       p.machine_id,\n       r.summary,\n       r.state,\n       p.created_at,\n       p.updated_at,\n       a.actor_kind AS bot_actor_kind,\n       b.workspace_id AS bot_workspace_id,\n       s.bot_session_id AS joined_session_id,\n       s.bot_id AS joined_session_bot_id,\n       s.workspace_id AS joined_session_workspace_id\nFROM workspace_bot_approval_requests r\nLEFT JOIN approval_requests p ON p.approval_row_id = r.approval_request_id\nLEFT JOIN actor_workspace_bots b ON b.bot_id = r.bot_id\nLEFT JOIN actor_identities a ON a.actor_id = b.bot_id\nLEFT JOIN workspace_bot_internal_sessions s ON s.bot_session_id = r.bot_session_id\nWHERE (?1 IS NULL OR r.bot_id = ?1)\n  AND (?2 IS NULL OR p.workspace_id = ?2 OR b.workspace_id = ?2 OR s.workspace_id = ?2)\n  AND (?3 IS NULL OR r.approval_request_id > ?3)\n  -- A person sees only approvals of bots in their workspaces, chosen before the limit.\n  AND (?5 IS NULL OR b.workspace_id IN (SELECT value FROM json_each(?5)))\nORDER BY r.approval_request_id ASC\nLIMIT ?4\n",
   "describe": {
     "columns": [
       {
@@ -170,7 +170,7 @@
       }
     ],
     "parameters": {
-      "Right": 4
+      "Right": 5
     },
     "nullable": [
       false,
@@ -190,5 +190,5 @@
       true
     ]
   },
-  "hash": "9d671418f76121b429b32f0653954265e4224f362277f80e74b0784c9ba45cd6"
+  "hash": "1421f7947f6a1953743fe4753b90ef25435fc65bd83776e64343932ef3b97996"
 }

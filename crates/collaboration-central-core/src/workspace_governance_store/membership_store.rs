@@ -123,6 +123,43 @@ pub(crate) async fn read_member_page(
     decode_rows(&rows)
 }
 
+/// Every membership one person holds or held, in workspace order.
+pub(crate) async fn read_person_memberships(
+    host: &impl CentralStore,
+    organization: &str,
+    person: &PersonId,
+) -> Result<Vec<MemberRow>, StoreFailure> {
+    const SQL: &str = select_members!(" WHERE m.person_id=? ORDER BY m.workspace_id");
+    let rows = host
+        .read(Statement {
+            sql: SQL,
+            args: vec![text(organization), text(person)],
+        })
+        .await?;
+    decode_rows(&rows)
+}
+
+/// One person's membership row in one workspace, active or removed.
+pub(crate) async fn read_membership(
+    host: &impl CentralStore,
+    organization: &str,
+    workspace: &WorkspaceId,
+    person: &PersonId,
+) -> Result<Option<MemberRow>, StoreFailure> {
+    const SQL: &str = select_members!(" WHERE m.workspace_id=? AND m.person_id=?");
+    let rows = host
+        .read(Statement {
+            sql: SQL,
+            args: vec![text(organization), text(workspace), text(person)],
+        })
+        .await?;
+    match decode_rows(&rows)?.as_slice() {
+        [] => Ok(None),
+        [row] => Ok(Some(row.clone())),
+        _ => Err(corrupt("workspace_members.workspace_person")),
+    }
+}
+
 fn decode_rows(rows: &ReadOutcome) -> Result<Vec<MemberRow>, StoreFailure> {
     rows.rows.iter().map(|row| decode_row(rows, row)).collect()
 }

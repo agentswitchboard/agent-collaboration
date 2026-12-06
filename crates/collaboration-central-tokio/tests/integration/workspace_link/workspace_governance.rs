@@ -25,7 +25,8 @@ use serde_json::json;
 use workspace_ids::WorkspaceId;
 use workspace_model::workspace_membership::{MembershipAddedVia, WorkspaceRole};
 
-async fn call(
+/// One typed call on a person socket and its correlated answer.
+pub(super) async fn call(
     socket: &mut WebSocket,
     serial: u16,
     request: CentralCall,

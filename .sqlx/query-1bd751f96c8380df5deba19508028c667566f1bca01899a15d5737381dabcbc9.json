@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT allowance.machine_id, allowance.workspace_id, allowance.updated_at,\n       workspace.name AS workspace_name\nFROM login_machine_allowances AS allowance\nLEFT JOIN directory_workspaces AS workspace\n    ON workspace.workspace_id = allowance.workspace_id\nWHERE allowance.state = 'active'\n  AND allowance.machine_id IN (SELECT value FROM json_each(?1))\n  AND allowance.workspace_id IN (SELECT value FROM json_each(?2))\nORDER BY allowance.machine_id, allowance.workspace_id\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "machine_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machine_allowances",
+            "name": "machine_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machine_allowances",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machine_allowances",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "workspace_name",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "directory_workspaces",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "1bd751f96c8380df5deba19508028c667566f1bca01899a15d5737381dabcbc9"
+}

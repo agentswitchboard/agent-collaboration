@@ -33,6 +33,7 @@ mod transport_contract;
 mod typed_call_holder;
 mod typed_call_write_state;
 mod typed_calls;
+mod workspace_access;
 mod workspace_bot;
 mod workspace_collaboration;
 mod workspace_governance;

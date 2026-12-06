@@ -61,10 +61,12 @@ pub(super) async fn check_allow_refusal(
             workspace,
             json!({"kind":"machineNotFound"}),
         ),
+        // Allowing needs the workspace's management (D8), checked before the
+        // workspace is looked up: an unknown workspace answers like a hidden one.
         MachineManagementCase::RefusedForUnknownWorkspace => (
             FIRST_MACHINE,
             UNKNOWN_WORKSPACE,
-            json!({"kind":"workspaceNotFound"}),
+            json!({"kind":"notPermitted"}),
         ),
         MachineManagementCase::ListsPagesAndFilters
         | MachineManagementCase::ListRefusedWithoutView

@@ -8,7 +8,7 @@ use central_link_protocol::{
     CorrelationId, LinkCallRefusal,
     person_link_rpc::{
         CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, DecidePersonApproval,
-        ListOrganizationWorkspaces, ListPersonApprovals, OrganizationWorkspace,
+        ListOrganizationWorkspaces, ListPersonApprovals, OrganizationWorkspaceListEntry,
         PERSON_WORKSPACE_PAGE_LIMIT, PersonWorkspacePageLimit, ReadPersonApproval,
         WorkspaceCreateDescription, WorkspaceCreateName,
     },
@@ -132,7 +132,10 @@ impl PersonLinkClient {
         .await
     }
 
-    pub async fn list_workspaces(&mut self) -> Result<Vec<OrganizationWorkspace>, PersonLinkError> {
+    /// Every workspace the person may see, each with their own membership.
+    pub async fn list_workspaces(
+        &mut self,
+    ) -> Result<Vec<OrganizationWorkspaceListEntry>, PersonLinkError> {
         let limit = PersonWorkspacePageLimit::try_from(PERSON_WORKSPACE_PAGE_LIMIT)
             .map_err(|_| PersonLinkError::WorkspaceCursor)?;
         let operation = RequestId::try_from(clock_uuid(self.clock.now().unix_millis()).to_string())

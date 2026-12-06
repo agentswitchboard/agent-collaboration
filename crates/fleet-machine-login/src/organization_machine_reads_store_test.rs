@@ -36,6 +36,45 @@ impl MigratedStore {
         machine
     }
 
+    /// A directory workspace numbered `suffix`.
+    async fn workspace(&self, suffix: u16) -> String {
+        let workspace = id(suffix);
+        sqlx::query(
+            "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,?,'active',?,?)",
+        )
+        .bind(&workspace)
+        .bind(format!("Workspace {suffix}"))
+        .bind(AT)
+        .bind(AT)
+        .execute(self.0.pool())
+        .await
+        .unwrap();
+        workspace
+    }
+
+    async fn allowance(&self, machine: &str, workspace: &str, row: u16, state: &str) {
+        sqlx::query(
+            "INSERT INTO login_machine_allowances (allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) VALUES (?,?,?,?,?,'person',?,?)",
+        )
+        .bind(id(row))
+        .bind(machine)
+        .bind(workspace)
+        .bind(state)
+        .bind(id(row + 1000))
+        .bind(AT)
+        .bind(AT)
+        .execute(self.0.pool())
+        .await
+        .unwrap();
+    }
+
+    /// An enrolled machine with its live enrollment.
+    async fn enrolled(&self, suffix: u16) -> String {
+        let machine = self.machine(suffix, "enrolled", 1).await;
+        self.approval(&machine, suffix + 100, "enrolled", 0).await;
+        machine
+    }
+
     /// An approval of `machine` at `base_generation`; a completed one names
     /// its client.
     async fn approval(&self, machine: &str, approval: u16, state: &str, base_generation: i64) {
@@ -91,7 +130,86 @@ fn id(suffix: u16) -> String {
 }
 
 async fn page(store: &MigratedStore) -> Result<OrganizationMachineRecordPage, StoreFailure> {
-    read_organization_machine_page(store, None, 100, MachineListFilter::All).await
+    read_organization_machine_page(
+        store,
+        None,
+        100,
+        MachineListFilter::All,
+        &MachineWorkspaceScope::Every,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_joined_scope_pages_only_machines_allowed_into_it_and_only_those_allowances() {
+    // Arrange: machine 1 is allowed into the joined and a hidden workspace,
+    // machine 2 only into the hidden one, machine 3 into the joined one, and
+    // machine 4's joined allowance is withdrawn.
+    let store = MigratedStore::open().await;
+    let joined = store.workspace(50).await;
+    let hidden = store.workspace(51).await;
+    let first = store.enrolled(1).await;
+    let hidden_only = store.enrolled(2).await;
+    let third = store.enrolled(3).await;
+    let withdrawn = store.enrolled(4).await;
+    store.allowance(&first, &joined, 500, "active").await;
+    store.allowance(&first, &hidden, 501, "active").await;
+    store.allowance(&hidden_only, &hidden, 502, "active").await;
+    store.allowance(&third, &joined, 503, "active").await;
+    store.allowance(&withdrawn, &joined, 504, "withdrawn").await;
+    let scope = MachineWorkspaceScope::Joined(vec![WorkspaceId::try_from(joined.clone()).unwrap()]);
+    let read = |after: Option<MachineId>| {
+        let scope = scope.clone();
+        let store = &store;
+        async move {
+            read_organization_machine_page(store, after.as_ref(), 1, MachineListFilter::All, &scope)
+                .await
+                .unwrap()
+        }
+    };
+
+    // Act: page one machine at a time.
+    let page_one = read(None).await;
+    let page_two = read(page_one.next.clone()).await;
+
+    // Assert: the hidden-only machine never fills a page or moves its cursor.
+    let listed = |page: &OrganizationMachineRecordPage| -> Vec<(String, Vec<String>)> {
+        page.machines
+            .iter()
+            .map(|machine| {
+                (
+                    machine.machine_id.as_str().to_owned(),
+                    machine
+                        .allowed_workspaces
+                        .iter()
+                        .map(|allowance| allowance.workspace_id.as_str().to_owned())
+                        .collect(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        listed(&page_one),
+        vec![(first.clone(), vec![joined.clone()])]
+    );
+    assert_eq!(
+        page_one.next.as_ref().map(MachineId::as_str),
+        Some(first.as_str())
+    );
+    assert_eq!(listed(&page_two), vec![(third, vec![joined])]);
+    assert_eq!(page_two.next, None);
+    let unscoped = page(&store).await.unwrap();
+    assert_eq!(unscoped.machines.len(), 4);
+    let nothing = read_organization_machine_page(
+        &store,
+        None,
+        100,
+        MachineListFilter::All,
+        &MachineWorkspaceScope::Joined(Vec::new()),
+    )
+    .await
+    .unwrap();
+    assert!(nothing.machines.is_empty() && nothing.next.is_none());
 }
 
 #[tokio::test]

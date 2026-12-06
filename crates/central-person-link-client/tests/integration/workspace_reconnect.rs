@@ -170,7 +170,7 @@ async fn lists_every_page_once_after_real_central_ends_authority() {
         assert!(first_page.request.after.is_none());
         assert_eq!(
             first_next.request.after.as_ref(),
-            Some(&first.get(99).unwrap().workspace_id)
+            Some(&first.get(99).unwrap().workspace.workspace_id)
         );
         assert_eq!(expired.request, replay.request);
         assert_ne!(expired.correlation, replay.correlation);
@@ -251,7 +251,7 @@ async fn creates_a_workspace_and_surfaces_refusals_on_real_central() {
     assert!(
         listed
             .iter()
-            .any(|row| row.workspace_id == workspace.workspace_id)
+            .any(|row| row.workspace.workspace_id == workspace.workspace_id)
     );
 
     let duplicate = client.create_workspace(name, description).await.unwrap();
@@ -281,13 +281,17 @@ async fn creates_a_workspace_and_surfaces_refusals_on_real_central() {
     central.close().await.unwrap();
 }
 
+/// The listed names are the expected ones, and the owner who created each
+/// workspace is its manager.
 fn assert_rows(
-    rows: &[central_link_protocol::person_link_rpc::OrganizationWorkspace],
+    rows: &[central_link_protocol::person_link_rpc::OrganizationWorkspaceListEntry],
     expected: &[String],
 ) {
-    let mut actual: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+    let mut actual: Vec<_> = rows.iter().map(|row| row.workspace.name.as_str()).collect();
     actual.sort_unstable();
     assert_eq!(actual, expected);
+    assert!(rows.iter().all(|row| row.caller_membership
+        == central_link_protocol::person_link_rpc::CallerWorkspaceMembership::ActiveManager));
 }
 
 async fn seed_directory(

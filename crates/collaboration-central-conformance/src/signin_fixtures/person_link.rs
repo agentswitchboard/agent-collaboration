@@ -452,10 +452,13 @@ pub async fn check_workspace_list(
         if correlation_id != correlation(serial)?
             || answer.target.as_str() != organization
             || !matches!(answer.body.workspaces.as_slice(), [one]
-                if one.workspace_id.as_str() == id.as_str()
-                    && one.name.as_str() == *name
-                    && one.description.as_str().is_empty()
-                    && one.state == OrganizationWorkspaceState::Active)
+                if one.workspace.workspace_id.as_str() == id.as_str()
+                    && one.workspace.name.as_str() == *name
+                    && one.workspace.description.as_str().is_empty()
+                    && one.workspace.state == OrganizationWorkspaceState::Active
+                    // The creator is each workspace's first manager.
+                    && one.caller_membership
+                        == central_link_protocol::person_link_rpc::CallerWorkspaceMembership::ActiveManager)
             || answer
                 .body
                 .next

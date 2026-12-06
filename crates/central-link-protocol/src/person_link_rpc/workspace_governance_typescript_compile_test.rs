@@ -6,8 +6,9 @@ use super::closed_wire_test_support::{
     WORKSPACE, parse,
 };
 use super::{
-    FieldPatch, MembershipCursor, MyJoinRequestRecord, OrgWorkspaceTargetState,
-    OrganizationWorkspace, OrganizationWorkspaceState, UpdateOrgWorkspaceSettings,
+    CallerWorkspaceMembership, FieldPatch, MembershipCursor, MyJoinRequestRecord,
+    OrgWorkspaceTargetState, OrganizationWorkspace, OrganizationWorkspaceListEntry,
+    OrganizationWorkspacePage, OrganizationWorkspaceState, UpdateOrgWorkspaceSettings,
     UpdateOrgWorkspaceSettingsRefusal, UpdateOrgWorkspaceSettingsReply, WorkspaceJoinRequestOp,
     WorkspaceJoinRequestRecord, WorkspaceJoinRequestReply, WorkspaceMemberRecord,
     WorkspaceMembershipRefusal, WorkspaceMembershipReply, WorkspaceMembershipRequest,
@@ -143,7 +144,39 @@ fn positive_specimens() -> Vec<(&'static str, Value)> {
                 reason: UpdateOrgWorkspaceSettingsRefusal::EmptyPatch {},
             }),
         ),
+        (
+            "OrganizationWorkspacePage",
+            wire(&OrganizationWorkspacePage {
+                workspaces: vec![
+                    OrganizationWorkspaceListEntry {
+                        workspace: workspace(),
+                        caller_membership: CallerWorkspaceMembership::ActiveOperator,
+                    },
+                    OrganizationWorkspaceListEntry {
+                        workspace: workspace(),
+                        caller_membership: CallerWorkspaceMembership::NotMember,
+                    },
+                ],
+                next: Some(parse(WORKSPACE)),
+            }),
+        ),
+        (
+            "OrganizationWorkspacePage",
+            wire(&OrganizationWorkspacePage {
+                workspaces: Vec::new(),
+                next: None,
+            }),
+        ),
     ]
+}
+
+fn workspace() -> OrganizationWorkspace {
+    OrganizationWorkspace {
+        workspace_id: parse(WORKSPACE),
+        name: parse("Release"),
+        description: parse("Release"),
+        state: OrganizationWorkspaceState::Active,
+    }
 }
 
 /// Forms Rust refuses that TypeScript must refuse too: stored spellings, an
@@ -169,6 +202,18 @@ fn negative_specimens() -> Vec<(&'static str, Value)> {
         (
             "UpdateOrgWorkspaceSettingsReply",
             json!({"result": "updated", "workspace": {"workspaceId": WORKSPACE, "name": "Release", "description": "", "state": "archived"}, "supersededJoinRequests": 2}),
+        ),
+        (
+            "OrganizationWorkspacePage",
+            json!({"workspaces": [{"workspace": {"workspaceId": WORKSPACE, "name": "Release", "description": "", "state": "active"}, "callerMembership": "active_manager"}], "next": null}),
+        ),
+        (
+            "OrganizationWorkspacePage",
+            json!({"workspaces": [{"workspace": {"workspaceId": WORKSPACE, "name": "Release", "description": "", "state": "active"}}], "next": null}),
+        ),
+        (
+            "OrganizationWorkspacePage",
+            json!({"workspaces": [{"workspaceId": WORKSPACE, "name": "Release", "description": "", "state": "active"}], "next": null}),
         ),
     ]
 }

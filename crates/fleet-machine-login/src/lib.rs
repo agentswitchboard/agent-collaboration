@@ -16,8 +16,8 @@ pub use machine_login_service::{
     MachineLoginPlan, MachineLoginService, PersonWorkspaceAllowance, PreparedEnrollmentRevocation,
 };
 pub use organization_machine_reads::{
-    MachineListFilter, MachineWorkspaceAllowanceRecord, OrganizationMachineRecord,
-    OrganizationMachineRecordPage,
+    MachineListFilter, MachineWorkspaceAllowanceRecord, MachineWorkspaceScope,
+    OrganizationMachineRecord, OrganizationMachineRecordPage,
 };
 
 mod session_enrollment_reads;

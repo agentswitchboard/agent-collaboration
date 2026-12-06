@@ -13,7 +13,8 @@ use central_link_protocol::{
         MachineAllowanceState, RevokeOrganizationMachineEnrollment,
         RevokeOrganizationMachineEnrollmentResult, RevokeOrganizationMachineEnrollmentRpc,
         SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
-        SetMachineWorkspaceAllowanceRpc,
+        SetMachineWorkspaceAllowanceRpc, WorkspaceMembershipReply, WorkspaceMembershipRequest,
+        WorkspaceMembershipRpc,
     },
 };
 use central_storage::{SqlValue, Statement};
@@ -46,10 +47,41 @@ fn owner_with_machine_management_2fa(
             "workspaceAdmin:allowMachine",
             "workspaceAdmin:withdrawMachine",
             "machine:revoke",
+            "workspace:joinAny",
         ]
         .map(str::to_owned),
     );
     Ok(person)
+}
+
+/// The Owner adopts a workspace they were never added to (DA-R11): letting a
+/// machine in needs that workspace's management (`workspace-collaboration/D8`).
+async fn join_as_owner(
+    socket: &mut WebSocket,
+    organization: &OrganizationId,
+    workspace_id: WorkspaceId,
+    op_key: u32,
+    corr_key: u32,
+) -> Result<()> {
+    let reply = call_person_rpc(
+        socket,
+        WorkspaceMembershipRpc::request(Envelope {
+            target: organization.clone(),
+            body: WorkspaceMembershipRequest::JoinWorkspaceAsOwner {
+                operation_id: uuid_key(op_key).parse()?,
+                workspace_id,
+            },
+        }),
+        corr_key,
+        "person join as owner reply",
+    )
+    .await?;
+    match WorkspaceMembershipRpc::take_reply(reply) {
+        Some(envelope) if matches!(*envelope.body, WorkspaceMembershipReply::Member { .. }) => {
+            Ok(())
+        }
+        other => Err(format!("expected the Owner to join, got {other:?}").into()),
+    }
 }
 
 async fn call_person_rpc(
@@ -177,6 +209,7 @@ pub async fn run_post_issuance_standing_changes(
             600,
         )
         .await?;
+    join_as_owner(&mut owner_sock, &org, ws.clone(), 0xd8f0, 0xd8f1).await?;
 
     // --- 2a. Target workspace allowance withdrawn after issuance ---
     let s1 = register_ordinary(&mut sock_a, &org, &ws, &machine_a, "standing-s1", 0xd810).await?;
