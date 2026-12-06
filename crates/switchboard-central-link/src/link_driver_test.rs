@@ -24,6 +24,9 @@ mod renewal_lane;
 #[path = "control_write_test.rs"]
 mod control_write;
 
+#[cfg(feature = "driver-waits")]
+#[path = "driver_wait_test.rs"]
+mod driver_wait;
 #[path = "registration_write_test.rs"]
 mod registration_write;
 #[path = "welcome_identity_test.rs"]

@@ -4,9 +4,9 @@ use collaboration_service::collaboration_application::message_operations::{
     MessageCallerAdmission, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
 };
 use collaboration_service::collaboration_application::{
-    keep_warm_operations::KeepWarmOperations, link_tool_operations::LinkToolOperations,
-    message_operations::MessageOperations, schedule_operations::ScheduleOperations,
-    wake_operations::WakeOperations,
+    approval_operations::ApprovalOperations, keep_warm_operations::KeepWarmOperations,
+    link_tool_operations::LinkToolOperations, message_operations::MessageOperations,
+    schedule_operations::ScheduleOperations, wake_operations::WakeOperations,
 };
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::message_tools::{
@@ -19,6 +19,7 @@ use switchboard_message_custody::{
         RecipientSessionDirectory, RecipientSessionSources,
     },
 };
+use switchboard_message_system::approval_tool_port::ApprovalCoordinator;
 use switchboard_message_system::keep_warm_tool_port::{
     KeepWarmCoordinator, KeepWarmRuntimePolicyClient,
 };
@@ -52,6 +53,7 @@ pub(super) struct HostMessageServices {
     pub(super) wakes: WakeOperations,
     pub(super) schedules: ScheduleOperations,
     pub(super) keep_warm: KeepWarmOperations,
+    pub(super) approvals: ApprovalOperations,
     pub(super) interactive_admission:
         Option<Arc<switchboard_session_registration::InteractiveSessionAdmissionService>>,
 }
@@ -85,6 +87,7 @@ pub(super) async fn start_message_services(
             wakes: WakeOperations::default(),
             schedules: ScheduleOperations::default(),
             keep_warm: KeepWarmOperations::default(),
+            approvals: ApprovalOperations::default(),
             interactive_admission: None,
         });
     };
@@ -148,7 +151,13 @@ pub(super) async fn start_message_services(
     if let Some(approvals) = &composed_approvals {
         events = events.with_approval_link(approvals.link_bridge.clone());
     }
+    // `credentials.sqlite` opens after the message system starts; the notice port reads it
+    // through this slot and answers `Failed` (Central re-offers) until it is installed.
+    let notice_credentials: crate::external_provider_supervisor::NoticeCredentials = Arc::default();
     if let Some(supervisor) = &inventories.provider_supervisor {
+        events = events.with_approval_notice_delivery(
+            supervisor.approval_notice_delivery_port(Arc::clone(&notice_credentials)),
+        );
         let notice_supervisor = supervisor.clone();
         let wake_supervisor = supervisor.clone();
         let wake_proof = proof_provider.clone();
@@ -187,6 +196,7 @@ pub(super) async fn start_message_services(
         .await
         .map_err(io::Error::other)?,
     ));
+    let _notice_store_installed = notice_credentials.set(Arc::clone(&credentials_store));
     let _installed = interactive_sessions.set(
         switchboard_session_registration::InteractiveSessionCredentials::new(
             system.central_calls(),
@@ -238,6 +248,11 @@ pub(super) async fn start_message_services(
         proof_provider.clone(),
         clock.clone(),
     );
+    let approval = ApprovalCoordinator::new(
+        system.central_calls(),
+        proof_provider.clone(),
+        clock.clone(),
+    );
     let warm_hooks: Vec<std::sync::Weak<crate::provider_cache_warm::ProviderCacheWarm>> =
         inventories
             .provider_cache_warms
@@ -270,7 +285,8 @@ pub(super) async fn start_message_services(
         messages: MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
         link_tools: LinkToolOperations::new(admission.clone(), Arc::new(front), clock.clone()),
         wakes: WakeOperations::new(admission.clone(), Arc::new(wake), clock.clone()),
-        schedules: ScheduleOperations::new(admission.clone(), Arc::new(schedule), clock),
+        schedules: ScheduleOperations::new(admission.clone(), Arc::new(schedule), clock.clone()),
+        approvals: ApprovalOperations::new(admission.clone(), Arc::new(approval), clock),
         keep_warm: KeepWarmOperations::new(admission, Arc::new(keep_warm)),
         interactive_admission: Some(interactive_admission),
     })

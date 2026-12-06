@@ -47,6 +47,11 @@ enum ScriptedAnswer {
     Result(Value),
     ToolError(Value),
     JsonRpcError(Value),
+    Raw {
+        status: &'static str,
+        content_type: &'static str,
+        body: &'static str,
+    },
 }
 
 impl ScriptedApi {
@@ -128,6 +133,16 @@ impl ScriptedCall {
         let _ignored = self.answer.send(ScriptedAnswer::JsonRpcError(error));
     }
 
+    /// Answers the call with exactly this HTTP status line, content type and body bytes, as
+    /// a broken or failing server would.
+    pub fn respond_raw(self, status: &'static str, content_type: &'static str, body: &'static str) {
+        let _ignored = self.answer.send(ScriptedAnswer::Raw {
+            status,
+            content_type,
+            body,
+        });
+    }
+
     /// Closes the call's connection without any answer: the response is lost.
     pub fn lose_response(self) {
         drop(self.answer);
@@ -167,7 +182,22 @@ async fn answer_connection(mut stream: UnixStream, calls: mpsc::UnboundedSender<
     let Ok(answer) = answered.await else {
         return;
     };
+    if let ScriptedAnswer::Raw {
+        status,
+        content_type,
+        body,
+    } = answer
+    {
+        let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ignored = stream.write_all(response.as_bytes()).await;
+        let _ignored = stream.shutdown().await;
+        return;
+    }
     let message = match answer {
+        ScriptedAnswer::Raw { .. } => return,
         ScriptedAnswer::Result(result) => json!({"jsonrpc":"2.0","id":id,"result":{
             "content":[{"type":"text","text":result.to_string()}],
             "structuredContent":result,

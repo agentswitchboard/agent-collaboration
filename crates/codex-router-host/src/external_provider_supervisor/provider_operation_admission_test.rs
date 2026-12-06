@@ -35,6 +35,28 @@ fn session(id: &str) -> SessionRef {
     }
 }
 
+/// An admission that ran out of time publishes `Busy` at the admission stage with no effect,
+/// the same public failure a busy session owner gives. It says nothing about the run, so an
+/// approval drain refused this way is definite (`approvals/R53`), never a busy race.
+#[test]
+fn an_expired_admission_is_a_no_effect_refusal_and_not_a_busy_run() {
+    // Act
+    let expired = super::admission_expired(&OperationId::generate(), Some(&session("s1")));
+
+    // Assert
+    assert_eq!(
+        expired.kind,
+        collaboration_protocol::ConversationOperationFailureKind::Busy
+    );
+    assert_eq!(
+        expired.stage,
+        collaboration_protocol::ConversationOperationFailureStage::Admission
+    );
+    assert_eq!(expired.effect, ProviderOperationEffect::None);
+    let error = super::super::provider_owner_delivery::ObservedRunSubmissionError::from(expired);
+    assert!(!error.run_was_busy());
+}
+
 /// Oracle: D1 spec R15 — the same ID with the same kind and session is the
 /// same request; a different kind or a different session is not.
 #[test]

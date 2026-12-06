@@ -26,13 +26,15 @@ use workspace_ids::{MachineId, RouterRunId};
 use super::{MacCallArrival, MacCallHandle, MacCallIntake, MacCallTable};
 use crate::mac_call_policy::{MAX_OPEN_MAC_CALLS, MAX_SEEN_MAC_CALLS};
 
-fn correlation(index: usize) -> CorrelationId {
+pub(super) fn correlation(index: usize) -> CorrelationId {
     format!("01934a50-1000-7000-8000-{index:012x}")
         .parse()
         .unwrap()
 }
 
-fn registered_connection(run_suffix: u32) -> (RegisteredConnection, MachineId, RouterRunId) {
+pub(super) fn registered_connection(
+    run_suffix: u32,
+) -> (RegisteredConnection, MachineId, RouterRunId) {
     let clock = Arc::new(ManualClock::new("2030-01-01T00:00:00Z".parse().unwrap()));
     let machine: MachineId = "01934a50-1000-7000-8000-000000000002".parse().unwrap();
     let run: RouterRunId = format!("01934a50-1000-7000-8000-{run_suffix:012x}")
@@ -87,7 +89,7 @@ fn registered_connection(run_suffix: u32) -> (RegisteredConnection, MachineId, R
     )
 }
 
-fn ending_target(machine: &MachineId, run: &RouterRunId) -> ApprovalHolderTarget {
+pub(super) fn ending_target(machine: &MachineId, run: &RouterRunId) -> ApprovalHolderTarget {
     serde_json::from_value(json!({
         "organizationId": "01934a50-1000-7000-8000-000000000001",
         "machineId": machine,
@@ -97,7 +99,7 @@ fn ending_target(machine: &MachineId, run: &RouterRunId) -> ApprovalHolderTarget
     .unwrap()
 }
 
-fn ending_call(target: ApprovalHolderTarget) -> Box<MacCall> {
+pub(super) fn ending_call(target: ApprovalHolderTarget) -> Box<MacCall> {
     let body: DeliverEndingRequest = serde_json::from_value(json!({
         "requestId": "01934a50-1000-7000-8000-000000000010",
         "contentsDigest": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
