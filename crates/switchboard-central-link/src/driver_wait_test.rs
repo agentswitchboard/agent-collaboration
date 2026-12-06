@@ -8,7 +8,7 @@ use central_link_protocol::{
     CentralCall, DataFrame, FrameDirection, LinkFrame, MacWorkCall, MacWorkRpc as _,
     TypedCallResult, encode_text, session_lifecycle_rpc::EndFleetSessionRpc,
 };
-use futures_util::{FutureExt as _, SinkExt as _};
+use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use router_clock::RuntimeClock as _;
 use tokio::sync::watch;
 use tokio_tungstenite::{
@@ -264,6 +264,87 @@ async fn a_written_typed_central_call_keeps_the_driver_busy_until_its_reply() {
         receipt.resolve().now_or_never(),
         Some(CallSettlement::Answered(_))
     ));
+    assert_eq!(*waits.borrow(), DriverWait::Idle);
+    shutdown_tx.send_replace(true);
+    let _ = drive.await;
+}
+
+#[tokio::test]
+async fn a_typed_call_queued_inside_the_renewal_fence_leaves_the_driver_idle() {
+    // Arrange: a registered socket welcomed for 120 s renews at 60 s; work may not start
+    // within one frame-write window (5 s) of that renewal.
+    let fixture = HeartbeatFixture::new();
+    let (lane, mut owner) = link_lane_channel();
+    let calls = lane.central_calls();
+    calls.attach_clock(fixture.clock.clone());
+    let mut driver = fresh_driver(&fixture, 1);
+    let attempt = start_attempt(&mut driver, 1);
+    let (_settings_tx, mut settings) = watch::channel(test_settings());
+    let (shutdown_tx, mut shutdown) = watch::channel(false);
+    let mut control = Control {
+        settings: &mut settings,
+        shutdown: &mut shutdown,
+        observed: test_settings(),
+    };
+    let BufferedFixture {
+        socket,
+        peer,
+        boundary,
+        ..
+    } = BufferedFixture::with_clock(fixture.clock.clone(), 1024).await;
+    let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    let (published, waits) = watch::channel(DriverWait::Busy);
+    let mut drive = Box::pin(observe_driver_waits(
+        published,
+        driver.drive_socket(
+            socket,
+            &attempt,
+            &1,
+            SocketAttemptTiming {
+                started: elapsed_tick(0),
+                writes: &boundary,
+            },
+            &mut control,
+            &mut owner,
+        ),
+    ));
+    send_welcome(&mut peer, &fixture, 120).await;
+    assert!(drive.as_mut().now_or_never().is_none());
+    complete_registration(&mut peer).await;
+    assert!(drive.as_mut().now_or_never().is_none());
+    expect_capabilities(&mut peer).await;
+    // Move to 56 s, inside the renewal fence, answering each heartbeat on the way.
+    for step in [20, 20, 16] {
+        fixture.clock.advance(Duration::from_secs(step)).unwrap();
+        assert!(drive.as_mut().now_or_never().is_none());
+        if *waits.borrow() == DriverWait::Busy {
+            assert_eq!(read_frame(&mut peer).await, LinkFrame::Ping);
+            peer.send(Message::Text("pong".into())).await.unwrap();
+            assert!(drive.as_mut().now_or_never().is_none());
+        }
+        assert_eq!(*waits.borrow(), DriverWait::Idle);
+    }
+
+    // Act: a typed call is queued, and a transport ping makes the driver look again.
+    let CentralCallSubmission::Accepted(receipt) =
+        calls.submit(end_session_call(), elapsed_tick(100))
+    else {
+        panic!("the registered socket must accept the typed call");
+    };
+    peer.send(Message::Ping(b"look-again".as_slice().into()))
+        .await
+        .unwrap();
+    assert!(drive.as_mut().now_or_never().is_none());
+
+    // Assert: the fence holds the call back, so it waits on time and the driver is idle:
+    // a journey may move the clock to the renewal.
+    while let Some(Some(Ok(message))) = peer.next().now_or_never() {
+        assert!(
+            !matches!(message, Message::Text(_)),
+            "the fenced call is not written: {message:?}"
+        );
+    }
+    assert!(receipt.resolve().now_or_never().is_none());
     assert_eq!(*waits.borrow(), DriverWait::Idle);
     shutdown_tx.send_replace(true);
     let _ = drive.await;

@@ -172,6 +172,7 @@ where
             crate::driver_wait::publish_driver_wait(self.serving_wait(
                 attempt,
                 acquiring.is_some(),
+                can_write_work,
                 admitted_lane,
             ));
             let calls = can_write_work.then_some((&admitted_lane.calls, attempt));
@@ -381,15 +382,19 @@ where
     /// while no heartbeat waits for its pong; idle when nothing of its own is in flight;
     /// otherwise busy. A renewal is scheduled (nothing in flight) exactly when the next link
     /// deadline is that schedule, before the authority's own deadline. Typed Central calls
-    /// are their own queue: one still unsettled on this socket keeps the driver busy.
+    /// are their own queue: one on the wire keeps the driver busy; a merely queued one does
+    /// only while work may be written, since inside the renewal fence it waits on time.
     #[cfg(feature = "driver-waits")]
     fn serving_wait(
         &self,
         attempt: &ConnectionAttempt,
         acquiring_lease: bool,
+        can_write_work: bool,
         admitted_lane: &AdmittedSocketLane<'_>,
     ) -> crate::driver_wait::DriverWait {
-        use crate::{driver_wait::DriverWait, link_policy::LinkStatus};
+        use crate::{
+            central_call_policy::CallPhase, driver_wait::DriverWait, link_policy::LinkStatus,
+        };
         if let Some(until) = self.registration.pending_retry_at() {
             return if self.client.heartbeat_unanswered() {
                 DriverWait::Busy
@@ -406,12 +411,17 @@ where
             (self.state.next_deadline(), self.state.renewal_deadline()),
             (Some(next), Some(authority)) if next < authority
         );
+        let typed_call_pending = match admitted_lane.calls.unsettled_call_phase(attempt) {
+            None => false,
+            Some(CallPhase::Queued) => can_write_work,
+            Some(_) => true,
+        };
         let idle = registered
             && renewal_scheduled
             && !acquiring_lease
             && !self.client.heartbeat_unanswered()
             && !self.client.calls_unanswered()
-            && !admitted_lane.calls.has_unsettled_call(attempt)
+            && !typed_call_pending
             && admitted_lane.reply_deadline().is_none()
             && admitted_lane.mac_calls.open_call_count() == 0
             && !admitted_lane.mac_calls.has_ready_answer();

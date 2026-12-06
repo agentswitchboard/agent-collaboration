@@ -418,15 +418,19 @@ impl CentralCallHandle {
         self.0.deadlines_changed.notify_one();
     }
 
-    /// Whether a typed call on this connection is unsettled: queued, being written, or
-    /// written and waiting for Central's reply. A settled call leaves the queue.
+    /// The furthest phase of this connection's unsettled typed calls: a call on the wire
+    /// (being written or awaiting Central's reply) before a merely queued one; `None` when
+    /// every call is settled, since a settled call leaves the queue.
     #[cfg(feature = "driver-waits")]
-    pub(super) fn has_unsettled_call(&self, connection: &ConnectionAttempt) -> bool {
-        self.0
-            .lock()
+    pub(super) fn unsettled_call_phase(&self, connection: &ConnectionAttempt) -> Option<CallPhase> {
+        let calls = self.0.lock();
+        let phases = calls
             .entries
             .iter()
-            .any(|entry| &entry.key.connection == connection)
+            .filter(|entry| &entry.key.connection == connection);
+        phases
+            .map(|entry| entry.phase)
+            .max_by_key(|phase| *phase != CallPhase::Queued)
     }
 
     pub(super) async fn watch_deadlines(&self, clock: &dyn RuntimeClock) {
