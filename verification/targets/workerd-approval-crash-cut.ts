@@ -138,7 +138,11 @@ export async function copyStore(from: string, to: string): Promise<void> {
 /**
  * Every schema object and row of every SQLite file under the persistence
  * directory, read by a separate sqlite3 process with `PRAGMA query_only = ON`.
- * No workerd runs, so nothing opens, migrates or recovers the store first.
+ * No workerd runs: this is the first logical SQLite snapshot before any product
+ * reopen, migration, recovery or retry. It does not claim the file and WAL
+ * bytes stay untouched; sqlite3 itself may checkpoint or recover the WAL.
+ * sqlite3 can exit 0 after printing an error and `ROLLBACK;`, so a dump with an
+ * `ERROR:` line or without a final `COMMIT;` is refused.
  */
 export async function wholeStoreImage(persistenceDirectory: string): Promise<string> {
   const entries = await readdir(persistenceDirectory, { recursive: true, withFileTypes: true });
@@ -152,6 +156,11 @@ export async function wholeStoreImage(persistenceDirectory: string): Promise<str
       "sqlite3",
       ["-batch", "-cmd", ".timeout 5000", "-cmd", "PRAGMA query_only = ON;", file, ".dump"],
       { encoding: "utf8" },
+    );
+    assert.ok(
+      !dump.split("\n").some((line) => line.startsWith("ERROR:")) &&
+        dump.trimEnd().endsWith("COMMIT;"),
+      `sqlite3 printed an incomplete or failed dump of ${file}:\n${dump}`,
     );
     return `-- ${relative(persistenceDirectory, file)}\n${dump}`;
   });

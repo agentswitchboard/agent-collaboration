@@ -193,8 +193,11 @@ collaboration accept and R47 recorded owner decision. A re-executed child
 (selector from `module_path!`) opens the parent's released root through
 `test_support::RootOwner`, holds the writer's owning store before `COMMIT`
 or after it with the reply withheld, and is killed with `SIGKILL`. The first
-read is a read-only `sqlite3` image of every owner (Central and each
-Workspace), compared with an uncut control imaged at the same cut on a byte
+read is a `sqlite3 .dump` under `PRAGMA query_only = ON` of every owner (Central
+and each Workspace), accepted only without an `ERROR:` line and ending in
+`COMMIT;`. It is the first logical SQLite snapshot before any product reopen or
+retry, not proof that the crash's file and WAL bytes stay untouched (`sqlite3`
+may checkpoint the WAL). It is compared with an uncut control imaged at the same cut on a byte
 copy; R47 compares Central and the Workspace as separate owners, because its
 atomic boundary is the Workspace batch. A retry reaches the control's final
 image and a replay writes nothing but its connection's admission row.

@@ -2,8 +2,10 @@
 //! and their comparison across two copies of the same root.
 //!
 //! An image is the `.dump` of one SQLite owner taken by a separate `sqlite3`
-//! process with `PRAGMA query_only = ON`: no Central code opens, migrates or
-//! recovers the store first, and nothing can write.
+//! process with `PRAGMA query_only = ON`: the first logical SQLite snapshot,
+//! taken before any Central code opens, migrates, recovers or retries against
+//! the store. It does not claim the file and WAL bytes stay untouched: `sqlite3`
+//! itself may checkpoint or recover the WAL when it opens them.
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -58,7 +60,22 @@ fn whole_store_image(database: &Path) -> Result<String> {
         )
         .into());
     }
-    Ok(String::from_utf8(output.stdout)?)
+    complete_dump(database, String::from_utf8(output.stdout)?)
+}
+
+/// `sqlite3` can exit 0 after printing an error and `ROLLBACK;`; only a dump
+/// with no error line that ends with `COMMIT;` is a whole image.
+fn complete_dump(database: &Path, image: String) -> Result<String> {
+    if image.lines().any(|line| line.starts_with("ERROR:"))
+        || !image.trim_end().ends_with("COMMIT;")
+    {
+        return Err(format!(
+            "sqlite3 printed an incomplete or failed dump of {}:\n{image}",
+            database.display()
+        )
+        .into());
+    }
+    Ok(image)
 }
 
 /// One owner's image, by its file under the host root.

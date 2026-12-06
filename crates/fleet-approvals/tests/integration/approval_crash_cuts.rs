@@ -5,8 +5,10 @@
 //! every write applied inside the open `BEGIN IMMEDIATE`, or after `COMMIT`
 //! with the reply withheld, until this process kills it with OS `SIGKILL`.
 //!
-//! The first read after the kill is a separate read-only `sqlite3` image of the
-//! whole store, taken before any retry or recovery. It must equal the pre-image
+//! The first read after the kill is a separate `sqlite3 .dump` under
+//! `PRAGMA query_only = ON`: the first logical SQLite snapshot of the whole
+//! store, taken before any product reopen, recovery or retry (not a guarantee
+//! that the crash's file and WAL bytes stay untouched). It must equal the pre-image
 //! for the cut before commit, and the image of an uncut control copy for the
 //! cut after commit. A retry must then reach exactly the control image, and a
 //! further replay must write nothing.

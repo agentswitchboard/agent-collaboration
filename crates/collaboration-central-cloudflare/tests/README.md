@@ -153,10 +153,12 @@ object's next non-empty statement batch then holds on the barrier, either inside
 storage transaction with every statement applied, or after the transaction has
 committed. The test kills that PID.
 
-An uncut control is run on a byte copy of the directory. It is imaged with read-only
-`sqlite3` while held at the same cut, answered `204` so that it continues, and imaged
-again at its final state. The first read after the kill is taken before any workerd
-reopens the directory. It must equal the control's at-cut image for every owner, and
+An uncut control is run on a byte copy of the directory. It is imaged with
+`sqlite3 .dump` under `PRAGMA query_only = ON` while held at the same cut, answered `204`
+so that it continues, and imaged again at its final state. Every dump must have no
+`ERROR:` line and end with `COMMIT;`. The first read after the kill is taken before
+any workerd reopens the directory. It is the first logical SQLite snapshot, not proof
+that the crash's file and WAL bytes stay untouched. It must equal the control's at-cut image for every owner, and
 before commit the writer's owner must equal its pre-image byte for byte. A retry must
 then reach the control's final image, and a replay must write nothing. Each R47 Person
 connection adds exactly one `login_used_client_link_jtis` row.

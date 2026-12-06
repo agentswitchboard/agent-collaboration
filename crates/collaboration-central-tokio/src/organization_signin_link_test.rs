@@ -3,8 +3,14 @@ use std::{fs, io, os::unix::fs::MetadataExt, os::unix::net::UnixListener};
 
 #[tokio::test]
 async fn stale_cleanup_preserves_a_file_a_live_listener_and_a_foreign_owner() {
-    let directory = tempfile::tempdir().unwrap();
-    let socket = directory.path().join("s.sock");
+    // No prefix, four random characters and a one-byte socket name keep the
+    // bound path 7 bytes past a deep `TMPDIR`, under Darwin's `SUN_LEN`.
+    let directory = tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(4)
+        .tempdir()
+        .unwrap();
+    let socket = directory.path().join("s");
     let owner = fs::metadata(directory.path()).unwrap().uid();
 
     fs::write(&socket, b"keep").unwrap();

@@ -11,6 +11,9 @@ use std::{
     sync::Arc,
 };
 
+/// The root owner's private sign-in socket under the fixture root.
+const OWNER_SIGNIN_SOCKET: &str = "o";
+
 /// Owns the stores under one existing fixture root, its private sign-in socket
 /// and a public link listener at a fresh loopback address.
 pub struct RootOwner {
@@ -28,9 +31,10 @@ impl RootOwner {
     pub async fn open(root: &Path, clock: Arc<ManualClock>) -> Result<Self> {
         let keys = signed::SignInKeys::start().await?;
         let host = open_host(root, clock, &keys, false).await?;
-        // Not the fixture's `s.sock`: a killed owner leaves its socket file
-        // behind, and the fixture binds its own path again on restart.
-        let signin_socket = root.join("o.sock");
+        // Not the fixture's socket: a killed owner leaves its socket file
+        // behind, and the fixture binds its own path again on restart. One
+        // byte, like the fixture's, so a deep `TMPDIR` stays under `SUN_LEN`.
+        let signin_socket = root.join(OWNER_SIGNIN_SOCKET);
         let signin_link = OrganizationSignInLink::start(host.clone(), &signin_socket)?;
         let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
         let address = listener.local_addr()?;

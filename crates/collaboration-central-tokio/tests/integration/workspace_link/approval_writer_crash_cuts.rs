@@ -23,7 +23,7 @@ use std::{os::unix::process::ExitStatusExt as _, path::Path, process::Stdio};
 use collaboration_central_conformance::ConformanceResult as Result;
 use collaboration_central_tokio::{
     ObjectStorage,
-    test_support::{RootOwner, start_session_link_fixture},
+    test_support::{RootOwner, socket_root, start_session_link_fixture},
 };
 use fleet_runtime::HeldPause;
 use tokio::{
@@ -120,7 +120,7 @@ async fn run_control(
     root: &Path,
     arranged: &Arranged,
 ) -> Result<Control> {
-    let copy = tempfile::Builder::new().prefix("wc-").tempdir()?;
+    let copy = socket_root()?;
     copy_owners(root, copy.path())?;
     let owner = RootOwner::open(copy.path(), signed_clock()?).await?;
     let mut held = family

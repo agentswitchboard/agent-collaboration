@@ -64,45 +64,9 @@ const PEERS: [&str; 2] = [
 const SEEDED_AT: &str = "2030-03-17T17:46:40.000Z";
 const MAX_STEPS: usize = 9;
 
-/// One generated step through a production entrance.
-#[derive(Clone, Copy, Debug)]
-enum Step {
-    MachineRaise,
-    BotRaise {
-        bound: bool,
-    },
-    /// Moves the home workspace's collaboration with `PEERS[peer]` one state
-    /// on: proposed by home, accepted by the peer, revoked by home.
-    Collaborate {
-        peer: usize,
-    },
-    Record(RecordFault),
-    Replay,
-}
-
-/// How the owner's first record of the decision is disturbed.
-#[derive(Clone, Copy, Debug)]
-enum RecordFault {
-    None,
-    /// A Workspace trigger aborts the tag insert inside the owning batch.
-    TagAbort,
-    /// The batch commits and the reply is lost.
-    ReplyLoss,
-}
-
-fn draw_step(tc: &TestCase) -> Step {
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(8)) {
-        0 => Step::MachineRaise,
-        1 => Step::BotRaise { bound: true },
-        2 => Step::BotRaise { bound: false },
-        3 => Step::Collaborate { peer: 0 },
-        4 => Step::Collaborate { peer: 1 },
-        5 => Step::Record(RecordFault::None),
-        6 => Step::Record(RecordFault::TagAbort),
-        7 => Step::Record(RecordFault::ReplyLoss),
-        _ => Step::Replay,
-    }
-}
+#[path = "approval_governance_steps.rs"]
+mod steps;
+use steps::{RecordFault, Step, draw_step};
 
 /// The last admitted write, re-applied by a replay step with its identity.
 #[derive(Clone)]

@@ -3,7 +3,9 @@
 //!
 //! An image is the `.dump` of one owner file taken by a separate `sqlite3`
 //! process with `PRAGMA query_only = ON`. A first read is taken with no workerd
-//! running, so nothing opens, migrates or recovers the store first.
+//! running: the first logical SQLite snapshot before any product reopen,
+//! migration, recovery or retry. It does not claim the file and WAL bytes stay
+//! untouched; `sqlite3` itself may checkpoint or recover the WAL.
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -72,7 +74,19 @@ fn whole_store_image(database: &Path) -> Result<String> {
         )
         .into());
     }
-    Ok(String::from_utf8(output.stdout)?)
+    let image = String::from_utf8(output.stdout)?;
+    // `sqlite3` can exit 0 after printing an error and `ROLLBACK;`; only a
+    // dump with no error line that ends with `COMMIT;` is a whole image.
+    if image.lines().any(|line| line.starts_with("ERROR:"))
+        || !image.trim_end().ends_with("COMMIT;")
+    {
+        return Err(format!(
+            "sqlite3 printed an incomplete or failed dump of {}:\n{image}",
+            database.display()
+        )
+        .into());
+    }
+    Ok(image)
 }
 
 /// The one owner file of the Durable Object class `class`.

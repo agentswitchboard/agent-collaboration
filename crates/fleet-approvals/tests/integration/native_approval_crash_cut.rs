@@ -119,8 +119,10 @@ impl NativeApprovalStoreFixture {
     }
 
     /// Every schema object and row in the store, read by a separate `sqlite3`
-    /// process with `PRAGMA query_only = ON`: no store open, migration or
-    /// recovery code runs, and no statement can write.
+    /// process with `PRAGMA query_only = ON`: the first logical SQLite snapshot,
+    /// taken before any store open, migration, recovery or retry by product
+    /// code. It is not a claim that the file and WAL bytes stay untouched:
+    /// `sqlite3` itself may checkpoint or recover the WAL when it opens them.
     pub fn whole_store_image(&self) -> String {
         whole_store_image(&self.database_path())
     }
@@ -143,6 +145,14 @@ fn whole_store_image(database: &Path) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     let image = String::from_utf8(output.stdout).unwrap();
+    // `sqlite3` can exit 0 after printing an error and `ROLLBACK;`; only a
+    // dump with no error line that ends with `COMMIT;` is a whole image.
+    assert!(
+        !image.lines().any(|line| line.starts_with("ERROR:"))
+            && image.trim_end().ends_with("COMMIT;"),
+        "sqlite3 printed an incomplete or failed dump of {}:\n{image}",
+        database.display()
+    );
     assert!(
         image.contains("approval_lifecycle_requests"),
         "the read-only image must include the approval schema"
