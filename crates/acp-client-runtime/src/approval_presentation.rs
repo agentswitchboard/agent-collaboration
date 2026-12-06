@@ -1,4 +1,8 @@
 //! Bounded, reviewed ACP permission details for canonical approval requests.
+//!
+//! Reviewed means allowlisted: only the tool title or name, its kind, the top-level scalar
+//! arguments named in `is_reviewed_argument_name`, and plain text content are carried. Text is
+//! passed through as the agent sent it; this module never rewrites or redacts it.
 
 use agent_client_protocol::schema::v1::{ContentBlock, ToolCallContent, ToolCallUpdate};
 use serde_json::Value;
@@ -19,12 +23,13 @@ pub(crate) struct ReviewedApprovalFields {
     pub subject: Option<ApprovalSubject>,
 }
 
+/// Extracts reviewed permission fields, clipping each text and entry list to its display bound.
 pub(crate) fn reviewed_approval_fields(tool_call: &ToolCallUpdate) -> ReviewedApprovalFields {
     build_reviewed_approval_fields(tool_call, true)
 }
 
-/// Extracts reviewed, secret-redacted permission fields WITHOUT truncating any text or dropping
-/// entries, so strict approval-protocol validation refuses oversized offers instead of clipping.
+/// Extracts reviewed permission fields WITHOUT truncating any text or dropping entries, so
+/// strict approval-protocol validation refuses oversized offers instead of clipping.
 pub(crate) fn reviewed_approval_fields_untruncated(
     tool_call: &ToolCallUpdate,
 ) -> ReviewedApprovalFields {
@@ -39,7 +44,7 @@ fn build_reviewed_approval_fields(
     let title = fields
         .title
         .as_deref()
-        .map(|value| sanitize_text(value, truncate.then_some(MAX_TITLE_CHARS)))
+        .map(|value| maybe_bound_text(value, truncate.then_some(MAX_TITLE_CHARS)))
         .or_else(|| {
             fields
                 .name
@@ -85,12 +90,12 @@ fn safe_arguments(raw_input: &Value, truncate: bool) -> Vec<(String, String)> {
         return Vec::new();
     };
     let iter = arguments.iter().filter_map(|(name, value)| {
-        if is_sensitive_name(name) || !is_reviewed_argument_name(name) {
+        if !is_reviewed_argument_name(name) {
             return None;
         }
         let value = match value {
             Value::String(value) => {
-                sanitize_text(value, truncate.then_some(MAX_ARGUMENT_VALUE_CHARS))
+                maybe_bound_text(value, truncate.then_some(MAX_ARGUMENT_VALUE_CHARS))
             }
             Value::Number(value) => value.to_string(),
             Value::Bool(value) => value.to_string(),
@@ -111,7 +116,7 @@ fn safe_arguments(raw_input: &Value, truncate: bool) -> Vec<(String, String)> {
 fn permission_text(content: &[ToolCallContent], truncate: bool) -> Vec<String> {
     let iter = content.iter().filter_map(|item| match item {
         ToolCallContent::Content(content) => match &content.content {
-            ContentBlock::Text(text) => Some(sanitize_text(
+            ContentBlock::Text(text) => Some(maybe_bound_text(
                 &text.text,
                 truncate.then_some(MAX_PERMISSION_DETAIL_CHARS),
             )),
@@ -129,57 +134,6 @@ fn permission_text(content: &[ToolCallContent], truncate: bool) -> Vec<String> {
     } else {
         iter.collect()
     }
-}
-
-fn sanitize_text(value: &str, maximum_chars: Option<usize>) -> String {
-    let mut output = Vec::new();
-    let mut redact_next = false;
-    for token in value.split_whitespace() {
-        let assignment = token.split_once('=');
-        let sensitive_assignment = assignment.is_some_and(|(name, _)| {
-            is_sensitive_name(name.rsplit(['?', '&']).next().unwrap_or(name))
-        });
-        if redact_next {
-            output.push("[redacted]".to_owned());
-            redact_next = false;
-            continue;
-        }
-        if token.starts_with("http://") || token.starts_with("https://") {
-            output.push("[redacted URL]".to_owned());
-            continue;
-        }
-        if sensitive_assignment {
-            let (name, _) = assignment.unwrap_or(("", ""));
-            output.push(format!("{name}=[redacted]"));
-            continue;
-        }
-        if is_sensitive_name(token) {
-            output.push(token.to_owned());
-            redact_next = true;
-            continue;
-        }
-        output.push(token.to_owned());
-    }
-    maybe_bound_text(&output.join(" "), maximum_chars)
-}
-
-fn is_sensitive_name(name: &str) -> bool {
-    let lowercase = name.to_ascii_lowercase();
-    [
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "credential",
-        "authorization",
-        "api_key",
-        "api-key",
-        "apikey",
-        "private_key",
-        "private-key",
-    ]
-    .iter()
-    .any(|sensitive_word| lowercase.contains(sensitive_word))
 }
 
 fn is_reviewed_argument_name(name: &str) -> bool {
