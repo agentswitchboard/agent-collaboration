@@ -14,7 +14,8 @@ use approval_request_protocol::{
     OfferedOptions, OptionEffect, OptionLifetime, Raise, RegisterRunReply,
 };
 use central_link_protocol::{
-    DataFrame, LinkFrame, MacCallKind, approval_rpc::ApprovalHolderTarget,
+    CorrelationId, DataFrame, FrameDirection, LinkFrame, MacCallKind, TokenRenewalResult,
+    approval_rpc::ApprovalHolderTarget, encode_text,
 };
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
@@ -29,7 +30,8 @@ use collaboration_central_conformance::{
 };
 use collaboration_central_tokio::test_support::MACHINE_LINK_FIXTURE_MACHINE;
 use collaboration_protocol::SessionRef;
-use reqwest_websocket::WebSocket;
+use futures_util::SinkExt as _;
+use reqwest_websocket::{Message, WebSocket};
 use router_clock::RuntimeClock as _;
 use serde_json::{Value, json};
 use switchboard_coordination_ports::message_tools::AdmittedLocalSession;
@@ -42,6 +44,8 @@ use super::fixture::TwoMacRemoteCreateStack;
 
 /// The child holder's Router run on the fixture machine.
 const HOLDER_RUN: &str = "019f0000-0000-7000-8000-0000000d1501";
+/// The correlation the holder socket renews its machine token under.
+const HOLDER_RENEWAL: &str = "019f0000-0000-7000-8000-0000000d1502";
 
 /// A delegate child's holder Mac, as Central sees it: one registered machine socket.
 pub(super) struct ChildHolder {
@@ -154,6 +158,30 @@ impl ChildHolder {
         )
         .unwrap();
         request_id
+    }
+
+    /// Renews the holder socket's machine token with a fresh signed grant, as a Router does
+    /// before its bearer lapses, so the socket outlives a drive across Central's hour.
+    pub(super) async fn renew(&mut self, stack: &TwoMacRemoteCreateStack) {
+        let correlation: CorrelationId = HOLDER_RENEWAL.parse().unwrap();
+        let token = stack.central.mint_machine_token().await.unwrap();
+        let frame = LinkFrame::Data(DataFrame::RenewMachineToken {
+            correlation_id: correlation.clone(),
+            token: token.try_into().unwrap(),
+        });
+        self.socket
+            .send(Message::Text(
+                encode_text(&frame, FrameDirection::ToCentral).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let renewed = receive_frame(&mut self.socket).await.unwrap();
+        assert!(
+            matches!(&renewed, LinkFrame::Data(DataFrame::MachineTokenRenewal {
+                correlation_id, result: TokenRenewalResult::Renewed { .. },
+            }) if *correlation_id == correlation),
+            "{renewed:?}"
+        );
     }
 
     /// The next ending Central owes this holder, answered `received`.

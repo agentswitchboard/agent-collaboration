@@ -16,6 +16,8 @@ mod interactive_admission_guard_cases;
 mod parent_approval_cases;
 #[path = "joined_remote_create_stack/parent_approval_cli_case.rs"]
 mod parent_approval_cli_case;
+#[path = "joined_remote_create_stack/parent_approval_deadline_case.rs"]
+mod parent_approval_deadline_case;
 #[path = "joined_remote_create_stack/parent_approval_matrix_cases.rs"]
 mod parent_approval_matrix_cases;
 #[path = "joined_remote_create_stack/parent_approval_probes.rs"]
@@ -28,6 +30,8 @@ mod parent_approval_support;
 mod parent_notice_cases;
 #[path = "joined_remote_create_stack/parent_notice_link_case.rs"]
 mod parent_notice_link_case;
+#[path = "joined_remote_create_stack/parent_notice_wire_cases.rs"]
+mod parent_notice_wire_cases;
 
 use std::time::Duration;
 

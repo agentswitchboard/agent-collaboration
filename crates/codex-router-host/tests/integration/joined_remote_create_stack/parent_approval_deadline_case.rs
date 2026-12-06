@@ -1,0 +1,179 @@
+//! `approvals/DEL-15` V13 (R48) at Central's one-hour deadline, through the real path: a live
+//! parent on Mac A passes on its delegate's request one second after the request's exact
+//! one-hour deadline, before Central's grid alarm times it out. Central answers `tooLate`,
+//! adds no destination, and ends the request as timed out.
+//!
+//! The one clock is driven across the hour as the Routers live through it: time moves to the
+//! earliest wait still outstanding, never past it, so each Mac renews its machine bearer on its
+//! own schedule; after each of Mac A's renewals, observed on its wire, Central grants every Mac
+//! a fresh bearer and the delegate's holder socket renews its own. Mac A keeps its one physical
+//! connection and its one run registration throughout.
+#![expect(
+    clippy::unwrap_used,
+    reason = "Joined E2E case fails immediately on a broken fixture precondition."
+)]
+
+use std::time::Duration;
+
+use router_clock::RuntimeClock as _;
+use serde_json::json;
+use switchboard_machine_enrollment::SecretValue;
+
+use super::fixture::TwoMacRemoteCreateStack;
+use super::parent_approval_probes::destinations;
+use super::parent_approval_support::{
+    ChildHolder, coordination, parent_proof, request_state, text,
+};
+
+const PARENT_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a1";
+const PASS_ON_OPERATION: &str = "019a0000-0000-7000-8000-00000000d1a2";
+/// Central's approval window (`approvals/R48`), the oracle's own literal.
+const APPROVAL_WINDOW: Duration = Duration::from_secs(3_600);
+/// Central's alarm grid.
+const GRID_SECONDS: i64 = 300;
+/// Runtime turns given to pending I/O before the drive moves time.
+const IDLE_TURNS_BEFORE_TIME_MOVES: u32 = 256;
+
+type Instant = chrono::DateTime<chrono::Utc>;
+
+/// Gives the runtime turns to finish pending I/O, then waits until Central has answered every
+/// heartbeat and token renewal Mac A sent: moving time past one still in flight would read as a
+/// silent link and make Mac A redial.
+async fn settle(stack: &TwoMacRemoteCreateStack) {
+    for _ in 0..IDLE_TURNS_BEFORE_TIME_MOVES {
+        tokio::task::yield_now().await;
+    }
+    stack
+        .mac_a
+        .wire
+        .until(|log| log.heartbeats_answered() && log.renewals_answered())
+        .await;
+}
+
+/// Hands both Macs a bearer Central grants now, and renews the holder socket's, so the next
+/// renewal each Router makes on its own schedule presents a fresh grant.
+async fn grant_fresh_bearers(
+    stack: &TwoMacRemoteCreateStack,
+    holder: &mut ChildHolder,
+    enrollments: &[String; 2],
+) {
+    for (mac, enrollment) in [&stack.mac_a, &stack.mac_b].into_iter().zip(enrollments) {
+        let bearer = stack
+            .central
+            .grant_machine_token(mac.machine_id.as_str(), enrollment)
+            .await
+            .unwrap();
+        mac.mac.refresh.renew(SecretValue::new(bearer).unwrap());
+    }
+    holder.renew(stack).await;
+}
+
+/// Lives through the one clock to `target` as the Routers would: time moves to the earliest
+/// wait still outstanding, never past it and never past `target`, once pending I/O is settled;
+/// after each renewal Mac A makes on its own schedule, every bearer is granted afresh. Answers
+/// how many renewals Mac A made.
+async fn live_until(
+    stack: &TwoMacRemoteCreateStack,
+    holder: &mut ChildHolder,
+    target: Instant,
+) -> usize {
+    let enrollments = [&stack.mac_a, &stack.mac_b].map(|mac| {
+        let link = mac.mac.system.central_calls().registered_link().unwrap();
+        link.enrollment().enrollment_id.as_str().to_owned()
+    });
+    let checkpoint = stack.clock.wait_checkpoint();
+    let mut renewed = 0;
+    loop {
+        settle(stack).await;
+        let renewals = stack.mac_a.wire.log().renewals();
+        if renewals > renewed {
+            renewed = renewals;
+            grant_fresh_bearers(stack, holder, &enrollments).await;
+        }
+        let left = (target - stack.clock.utc_now())
+            .to_std()
+            .unwrap_or_default();
+        if left.is_zero() {
+            return renewed;
+        }
+        let now = stack.clock.monotonic_now();
+        let next = stack
+            .clock
+            .wait_registrations_since(checkpoint)
+            .into_iter()
+            .filter(|wait| !wait.dropped && wait.deadline > now)
+            .map(|wait| wait.deadline.saturating_duration_since(now))
+            .min()
+            .map_or(left, |next| next.min(left));
+        stack.clock.advance(next).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_pass_on_one_second_past_the_deadline_is_too_late_and_adds_no_destination() {
+    // Arrange: a live parent on Mac A and one request of its delegate, raised now.
+    let stack = TwoMacRemoteCreateStack::start().await;
+    let (parent, parent_central, bearer) = stack
+        .mac_a
+        .start_operator_session(
+            PARENT_OPERATION,
+            stack.workspace_a.clone(),
+            stack.mac_a.root.path(),
+        )
+        .await;
+    let proof = parent_proof(&stack, &parent).await;
+    let mut holder = ChildHolder::open(&stack).await;
+    let child = holder.delegate_of(&stack, &proof.central_session_id).await;
+    let raised_at = stack.clock.utc_now();
+    let request = holder.raise(&child, 1).await;
+    let routed = vec![vec![text("parent_session"), text(parent_central.as_str())]];
+    assert_eq!(destinations(&stack, &request).await, routed);
+    let past_deadline = raised_at + APPROVAL_WINDOW + Duration::from_secs(1);
+    let deadline_seconds = (raised_at + APPROVAL_WINDOW).timestamp();
+    let alarm_mark = deadline_seconds + (-deadline_seconds).rem_euclid(GRID_SECONDS);
+    assert!(
+        past_deadline.timestamp() < alarm_mark,
+        "the case needs time between the deadline and Central's alarm mark"
+    );
+
+    // Act: live through the hour to one second past the deadline.
+    let renewals = live_until(&stack, &mut holder, past_deadline).await;
+
+    // Assert: the request still waits, and Mac A renewed its bearer on its one live link
+    // throughout: it never redialled or registered its run again.
+    assert_eq!(stack.clock.utc_now(), past_deadline);
+    assert_eq!(request_state(&stack, &request).await[0][0], text("waiting"));
+    let wire = stack.mac_a.wire.log();
+    assert!(
+        renewals >= 6,
+        "an hour of 600-second bearers: {renewals} renewals"
+    );
+    assert_eq!(wire.connections(), 1);
+    assert_eq!(wire.registrations(), 1);
+
+    // Act: the parent passes it on.
+    let passed = coordination(
+        &stack,
+        Some(&bearer),
+        "approval_pass_on",
+        json!({"requestId": request, "operationId": PASS_ON_OPERATION}),
+    )
+    .await;
+
+    // Assert (R48): too late, no destination added, and the request ended as timed out.
+    assert_eq!(*passed.returned(), json!({"kind": "tooLate"}));
+    assert_eq!(destinations(&stack, &request).await, routed);
+    assert_eq!(request_state(&stack, &request).await[0][0], text("ended"));
+    let replayed = coordination(
+        &stack,
+        Some(&bearer),
+        "approval_pass_on",
+        json!({"requestId": request, "operationId": PASS_ON_OPERATION}),
+    )
+    .await;
+    assert_eq!(*replayed.returned(), json!({"kind": "tooLate"}));
+    assert_eq!(destinations(&stack, &request).await, routed);
+
+    drop(holder);
+    stack.close().await;
+}

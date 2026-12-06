@@ -134,6 +134,8 @@ pub(super) fn approval_operations(
 pub(in super::super) struct NoticeHold {
     closed: watch::Sender<bool>,
     arrived: watch::Sender<usize>,
+    /// What the real Host port answered for each request, in answer order.
+    answered: std::sync::Mutex<Vec<(ApprovalRequestId, ApprovalNoticeDelivery)>>,
 }
 
 impl NoticeHold {
@@ -141,7 +143,18 @@ impl NoticeHold {
         Arc::new(Self {
             closed: watch::channel(false).0,
             arrived: watch::channel(0).0,
+            answered: std::sync::Mutex::default(),
         })
+    }
+
+    /// Every answer the real Host port gave behind the hold, in answer order.
+    pub(in super::super) fn host_answers(
+        &self,
+    ) -> Vec<(ApprovalRequestId, ApprovalNoticeDelivery)> {
+        self.answered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Every later notice waits at the port until [`Self::release`].
@@ -184,7 +197,12 @@ impl ApprovalNoticeDeliveryPort for HeldNoticePort {
         Box::pin(async move {
             hold.arrived.send_modify(|arrived| *arrived += 1);
             let _ = hold.closed.subscribe().wait_for(|closed| !closed).await;
-            host.deliver_notice(session, request_id).await
+            let answered = host.deliver_notice(session, request_id.clone()).await;
+            hold.answered
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((request_id, answered));
+            answered
         })
     }
 }

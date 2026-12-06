@@ -13,7 +13,14 @@ pub(super) use peer::{captured_token_for, captured_tokens_for, post_mcp_http};
 mod approvals;
 #[path = "fixture_controls.rs"]
 mod controls;
+#[path = "fixture_link_kinds.rs"]
+mod link_kinds;
+#[path = "ws_wire_tap.rs"]
+mod wire_tap;
 use approvals::{CountedProofs, NoticeHold, PromptTap};
+use link_kinds::LinkKinds;
+pub(super) use wire_tap::WireLog;
+use wire_tap::WireTap;
 
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
@@ -101,6 +108,10 @@ pub(super) struct MacNode {
         Arc<dyn switchboard_message_system::approval_notice_driver::ApprovalNoticeDeliveryPort>,
     /// Every session-proof lookup the approval unit made.
     pub(super) proof_lookups: Arc<CountedProofs>,
+    /// The tap this Mac dials Central through: every frame of its one shared link.
+    pub(super) wire: WireTap,
+    /// The create hold, ending bridge and schedule starts beside the notice lane.
+    pub(super) kinds: LinkKinds,
     pub(super) root: tempfile::TempDir,
     api_shutdown: CancellationToken,
     api_task: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -189,13 +200,14 @@ impl MacNode {
             .unwrap(),
         );
 
+        let wire = WireTap::start(&central.origin()).await;
         let dial = DialAddress::test_loopback(
-            &central
-                .url(central.organization_id.as_str())
-                .replacen("http://", "ws://", 1),
+            &wire.dial_url(&central.url(central.organization_id.as_str())),
         )
         .unwrap();
-        let remote_executor = supervisor.remote_create_executor();
+        let (kinds, executors) =
+            LinkKinds::compose(supervisor.remote_create_executor(), clock.clone());
+        let approval_link = kinds.approval_link.clone();
         // As the Host composes it: the notice port reads `credentials.sqlite` once it opens.
         let notice_credentials = Arc::new(std::sync::OnceLock::new());
         let (notice_port, notice_hold) = approvals::held_notice_port(
@@ -209,8 +221,10 @@ impl MacNode {
                 Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
                 move |events| {
                     events
-                        .with_remote_create_executor(remote_executor)
+                        .with_remote_create_executor(executors.remote_create)
                         .with_approval_notice_delivery(notice_port)
+                        .with_approval_link(approval_link)
+                        .with_schedule_run_executor(executors.schedule_runs)
                 },
             )
             .await;
@@ -353,6 +367,8 @@ impl MacNode {
             notice_hold,
             notice_port: notice_port_for_cases,
             proof_lookups,
+            wire,
+            kinds,
             root,
             api_shutdown,
             api_task,
