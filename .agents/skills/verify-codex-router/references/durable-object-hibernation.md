@@ -34,14 +34,14 @@ The driver uses explicit frames and I/O completion, with no wall-clock reads or 
 
 ## Compiled CentralObject C2 entries
 
-Declare the frozen source, compiled bundle/module hashes and local allocation. Use the same driver with `--c2-plan <declared-frozen-target.json>` for the single-request fixture or `--c2-batch-plan <declared-frozen-target.json>` for the batch fixture. Both require the prebuilt signed Rust fixture and exact bundle hashes. The C2 Implementer owns any product-side test-support seam needed to expose:
+Declare the frozen source, compiled bundle/module hashes and local allocation. Use the same driver with `--c2-plan <declared-frozen-target.json>` for the single-request fixture or `--c2-batch-plan <declared-frozen-target.json>` for the batch fixture. Both require the prebuilt signed Rust fixture and exact bundle hashes. The compiled fixtures are wired in source; this is not a run receipt. Require the selected case and semantic receipt to show:
 
 - constructor and message-handler witnesses observable without fetching the target object;
 - restored socket-attachment identity and a fresh live-enrollment read;
 - a real semantic Request/Reply and its owning workspace-store result;
 - the existing EARLIEST_DUE alarm readback, NULL when no due work exists and unchanged by heartbeat traffic.
 
-Do not add a test-only production route, bypass admission with an asserted person, or substitute a synthetic counter for that semantic request. The fixture protocol here is not a selected product wire contract. Maintain strict decoded witnesses and the same original socket. Include revoked/expired/superseded enrollment after wake. Keep a real non-hibernating control against the identical deciding oracle. No target HTTP inspection may run between eviction and the deciding frame, since that would cause constructor re-entry before the frame.
+Do not add a test-only production route, bypass admission with an asserted person, or substitute a synthetic counter for that semantic request. The fixture protocol here is not a selected product wire contract. Maintain strict decoded witnesses and the same original socket. Include revoked/expired/superseded enrollment after wake. The driver does not supply the compiled non-hibernating control against the identical deciding oracle; keep that obligation open, separate from the stand-in red. No target HTTP inspection may run between eviction and the deciding frame, since that would cause constructor re-entry before the frame.
 
 ## Limits
 
