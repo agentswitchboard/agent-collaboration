@@ -37,9 +37,8 @@ async fn allowance_audit_upgrade_preserves_the_preexisting_record_and_uses_the_s
 -> Result<()> {
     use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 
-    let root = tempfile::Builder::new()
-        .prefix("signin-upgrade-")
-        .tempdir()?;
+    // The sign-in socket lives in this root and must stay under `SUN_LEN`.
+    let root = collaboration_central_tokio::test_support::socket_root()?;
     let central = root.path().join("central");
     std::fs::create_dir_all(&central)?;
     let pool = SqlitePool::connect_with(

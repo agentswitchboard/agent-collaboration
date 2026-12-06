@@ -523,6 +523,15 @@ async fn workerd_provider_session_end_and_routing() -> Result<()> {
 }
 
 #[tokio::test]
+async fn workerd_machine_raise_needs_its_workspace_allowance_and_reads_back_exact_provenance()
+-> Result<()> {
+    let fixture = Fixture::with_production_dispatcher().await?;
+    let result = collaboration_central_conformance::approval_machine_provenance_scenarios::machine_raise_needs_its_workspace_allowance_and_reads_back_exact_provenance(&fixture).await;
+    fixture.close().await?;
+    result
+}
+
+#[tokio::test]
 async fn workerd_provider_deadline_precedes_actions_and_ends_on_cadence() -> Result<()> {
     use collaboration_central_conformance::approval_provider_scenarios::{
         ProviderAsk, ProviderExpiryTrigger, provider_deadline,

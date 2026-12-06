@@ -6,6 +6,58 @@ export const approvalGuardGroupCount = 96;
 
 const guardIdPattern = /^G(\d{2})$/;
 
+/**
+ * A Workerd witness run with `node --test` against the `test-support` Worker bundle rebuilt
+ * from the mutated scratch source under real workerd. `testFile` is relative to the
+ * repository root; `testName` must match exactly one case.
+ *
+ * The case must fail on an assertion (`ERR_ASSERTION`), and `expectedFailureIn` says how
+ * that assertion is recognised:
+ * - `assertionMessage` (the default): the assertion's own message begins with
+ *   `expectedFailureSignal`. The comparison Node appends to a message, the operands and the
+ *   stack are not read.
+ * - `assertionOperands`: an assertion written without a message (such as `deepStrictEqual`)
+ *   is named by both of its values, each in its own YAML field as the TAP reporter prints it:
+ *   `expectedFailureSignal` in the `expected:` lines (the outcome the guard must produce) and
+ *   `expectedActualSignal` in the `actual:` lines (the counterexample the removal lets
+ *   through). Another result failing the same comparison is not the guard's counterexample.
+ */
+const workerdNodeMessageWitnessSchema = z.strictObject({
+  testFile: z.string().min(1),
+  testName: z.string().min(1),
+  expectedFailureSignal: z.string().min(1),
+  expectedFailureIn: z.literal("assertionMessage").default("assertionMessage"),
+});
+
+const workerdNodeOperandWitnessSchema = z.strictObject({
+  testFile: z.string().min(1),
+  testName: z.string().min(1),
+  expectedFailureIn: z.literal("assertionOperands"),
+  expectedFailureSignal: z.string().min(1),
+  expectedActualSignal: z.string().min(1),
+});
+
+const workerdNodeWitnessSchema = z.union([
+  workerdNodeOperandWitnessSchema,
+  workerdNodeMessageWitnessSchema,
+]);
+
+/**
+ * A Workerd witness that is one Rust integration test driving the rebuilt bundles under real
+ * workerd through its bridge (the Central object's own approval transactions, which the node
+ * witness object does not reach). `features` are the package features the test needs.
+ */
+const workerdNextestWitnessSchema = z.strictObject({
+  package: z.string().min(1),
+  testTarget: z.string().min(1),
+  testSelector: z.string().min(1),
+  features: z.array(z.string().min(1)).min(1),
+  expectedFailureSignal: z.string().min(1),
+});
+
+/** The Workerd witness for a removed site: one node case or one Rust test, run alone. */
+const workerdWitnessSchema = z.union([workerdNodeWitnessSchema, workerdNextestWitnessSchema]);
+
 /** The fields every removed site carries: the anchor, its replacement and the named test. */
 const removedSiteFields = {
   site: z.string().min(1),
@@ -17,6 +69,8 @@ const removedSiteFields = {
   testTarget: z.string().min(1),
   testSelector: z.string().min(1),
   expectedFailureSignal: z.string().min(1),
+  /** Present when the site is also witnessed on the Workerd host (`--host workerd`). */
+  workerd: workerdWitnessSchema.optional(),
 };
 
 const anchorChanges = (removal: { find: string; replace: string }) =>
@@ -100,9 +154,33 @@ const guardGroupSchema = z.strictObject({
   removals: z.array(guardSiteSchema).min(1),
 });
 
+/**
+ * A guard in the Workerd host's own approval transaction code (the Durable Object
+ * transaction owner and statement store). It is not in the shared guard map, has no native
+ * witness, and is proven only by its Workerd witness.
+ */
+const workerdHostRemovalSchema = z
+  .strictObject({
+    site: z.string().min(1),
+    file: z.string().min(1),
+    find: z.string().min(1),
+    replace: z.string(),
+    workerd: workerdWitnessSchema,
+  })
+  .refine(anchorChanges, anchorChangeMessage);
+
+const workerdHostGuardIdPattern = /^W(\d{2})$/;
+
+const workerdHostGuardSchema = z.strictObject({
+  id: z.string().regex(workerdHostGuardIdPattern),
+  title: z.string().min(1),
+  removals: z.array(workerdHostRemovalSchema).min(1),
+});
+
 const guardManifestSchema = z.strictObject({
   guardMap: z.string().min(1),
   guards: z.array(guardGroupSchema),
+  workerdHostGuards: z.array(workerdHostGuardSchema).optional(),
 });
 
 export type WitnessedRemoval = z.infer<typeof witnessedRemovalSchema>;
@@ -116,6 +194,26 @@ export type SealedSite = z.infer<typeof sealedSiteSchema>;
 export type GuardSite = GuardRemoval | SealedSite;
 export type GuardGroup = z.infer<typeof guardGroupSchema>;
 export type GuardManifest = z.infer<typeof guardManifestSchema>;
+export type WorkerdWitness = z.infer<typeof workerdWitnessSchema>;
+export type WorkerdNodeWitness = z.infer<typeof workerdNodeWitnessSchema>;
+export type WorkerdNextestWitness = z.infer<typeof workerdNextestWitnessSchema>;
+
+export function isNextestWorkerdWitness(witness: WorkerdWitness): witness is WorkerdNextestWitness {
+  return "package" in witness;
+}
+export type WorkerdHostRemoval = z.infer<typeof workerdHostRemovalSchema>;
+export type WorkerdHostGuard = z.infer<typeof workerdHostGuardSchema>;
+
+/** One site the Workerd host run removes, from a shared group or a Workerd host group. */
+export interface WorkerdSite {
+  readonly groupId: string;
+  readonly title: string;
+  readonly site: string;
+  readonly file: string;
+  readonly find: string;
+  readonly replace: string;
+  readonly witness: WorkerdWitness;
+}
 
 export function isSealedSite(site: GuardSite): site is SealedSite {
   return site.kind === "sealed";
@@ -158,15 +256,31 @@ export function vagueSignalReason(signal: string): string | undefined {
 
 /** Every witnessed site whose expected signal is vague, as `G01 site: reason` lines. */
 export function vagueSignals(manifest: GuardManifest): string[] {
-  return manifest.guards.flatMap((guard) =>
+  const vagueOne = (id: string, site: string, signal: string, host: string): string[] => {
+    const reason = vagueSignalReason(signal);
+    return reason === undefined ? [] : [`${id} ${site}${host}: "${signal}" ${reason}`];
+  };
+  const vagueWorkerd = (id: string, site: string, witness: WorkerdWitness): string[] => [
+    ...vagueOne(id, site, witness.expectedFailureSignal, " (workerd)"),
+    ...("expectedActualSignal" in witness
+      ? vagueOne(id, site, witness.expectedActualSignal, " (workerd actual)")
+      : []),
+  ];
+  const shared = manifest.guards.flatMap((guard) =>
     guard.removals.flatMap((removal) => {
       if (isSealedSite(removal)) return [];
-      const reason = vagueSignalReason(removal.expectedFailureSignal);
-      return reason === undefined
-        ? []
-        : [`${guard.id} ${removal.site}: "${removal.expectedFailureSignal}" ${reason}`];
+      return [
+        ...vagueOne(guard.id, removal.site, removal.expectedFailureSignal, ""),
+        ...(removal.workerd === undefined
+          ? []
+          : vagueWorkerd(guard.id, removal.site, removal.workerd)),
+      ];
     }),
   );
+  const hostOnly = (manifest.workerdHostGuards ?? []).flatMap((guard) =>
+    guard.removals.flatMap((removal) => vagueWorkerd(guard.id, removal.site, removal.workerd)),
+  );
+  return [...shared, ...hostOnly];
 }
 
 /**
@@ -193,7 +307,63 @@ export function parseGuardManifest(value: unknown): GuardManifest {
       sites.add(removal.site);
     }
   }
+  let previousHostGuard = 0;
+  for (const guard of manifest.workerdHostGuards ?? []) {
+    const number = Number(workerdHostGuardIdPattern.exec(guard.id)?.[1]);
+    if (number <= previousHostGuard) throw new Error(`${guard.id} is duplicated or out of order`);
+    previousHostGuard = number;
+    const sites = new Set<string>();
+    for (const removal of guard.removals) {
+      if (sites.has(removal.site)) throw new Error(`${guard.id} repeats site "${removal.site}"`);
+      sites.add(removal.site);
+    }
+  }
   return manifest;
+}
+
+/** Every site of `guard` that names a Workerd witness, in manifest order. */
+function workerdSitesOf(guard: GuardGroup | WorkerdHostGuard): WorkerdSite[] {
+  return guard.removals.flatMap((removal) =>
+    "kind" in removal && removal.kind === "sealed"
+      ? []
+      : removal.workerd === undefined
+        ? []
+        : [
+            {
+              groupId: guard.id,
+              title: guard.title,
+              site: removal.site,
+              file: removal.file,
+              find: removal.find,
+              replace: removal.replace,
+              witness: removal.workerd,
+            },
+          ],
+  );
+}
+
+/**
+ * The sites a `--host workerd` run removes: every Workerd-witnessed site of the selected
+ * shared and Workerd host groups. A selected group with no Workerd witness is refused, so a
+ * run never reports a group as covered on Workerd that it did not touch there.
+ */
+export function selectWorkerdSites(
+  manifest: GuardManifest,
+  selection: { readonly kind: "all" } | { readonly kind: "ids"; readonly ids: readonly string[] },
+): WorkerdSite[] {
+  const groups: (GuardGroup | WorkerdHostGuard)[] = [
+    ...manifest.guards,
+    ...(manifest.workerdHostGuards ?? []),
+  ];
+  if (selection.kind === "all") return groups.flatMap(workerdSitesOf);
+  const byId = new Map(groups.map((guard) => [guard.id, guard]));
+  return selection.ids.flatMap((id) => {
+    const guard = byId.get(id);
+    if (guard === undefined) throw new Error(`${id} is not in the manifest`);
+    const sites = workerdSitesOf(guard);
+    if (sites.length === 0) throw new Error(`${id} has no Workerd witness`);
+    return sites;
+  });
 }
 
 export function loadGuardManifest(path: string): GuardManifest {

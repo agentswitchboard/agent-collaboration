@@ -72,7 +72,8 @@ impl Fixture {
         Self::new_with_issuer(signed::ISSUER).await
     }
     pub async fn new_with_issuer(issuer: &str) -> Result<Self> {
-        let root = tempfile::Builder::new().prefix("signin-").tempdir()?;
+        // Keeps the socket path under `SUN_LEN` when `TMPDIR` is deep.
+        let root = collaboration_central_tokio::test_support::socket_root()?;
         Self::open_signin_store(root, issuer).await
     }
     pub async fn open_signin_store(root: tempfile::TempDir, issuer: &str) -> Result<Self> {
@@ -80,7 +81,9 @@ impl Fixture {
             signed::NOW_SECONDS * 1000,
         ))?);
         let keys = signed::SignInKeys::start().await?;
-        let socket = root.path().join("sign-in.sock");
+        let socket = root
+            .path()
+            .join(collaboration_central_tokio::test_support::SIGNIN_SOCKET);
         let mut trust = settings(&keys.url)?;
         trust.issuer = issuer.to_owned();
         let host = Arc::new(

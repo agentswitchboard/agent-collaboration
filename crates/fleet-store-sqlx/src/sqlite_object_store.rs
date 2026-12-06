@@ -106,6 +106,30 @@ impl SqliteObjectStore {
         batch: StatementBatch,
         read_engine: impl AsyncFnOnce(&mut SqliteConnection) -> Result<EngineAlarmTimes, StoreFailure>,
     ) -> Result<(BatchOutcome, AlarmChange), StoreFailure> {
+        self.run_batch_then_commit(batch, read_engine, async || {})
+            .await
+    }
+
+    /// The same batch, awaiting `before_commit` once every statement has
+    /// applied and the alarm inputs are read inside the open transaction, just
+    /// before `COMMIT`. A crash-cut test holds the owning process here.
+    #[cfg(feature = "test-support")]
+    pub async fn run_batch_holding_before_commit(
+        &self,
+        batch: StatementBatch,
+        read_engine: impl AsyncFnOnce(&mut SqliteConnection) -> Result<EngineAlarmTimes, StoreFailure>,
+        before_commit: impl AsyncFnOnce(),
+    ) -> Result<(BatchOutcome, AlarmChange), StoreFailure> {
+        self.run_batch_then_commit(batch, read_engine, before_commit)
+            .await
+    }
+
+    async fn run_batch_then_commit(
+        &self,
+        batch: StatementBatch,
+        read_engine: impl AsyncFnOnce(&mut SqliteConnection) -> Result<EngineAlarmTimes, StoreFailure>,
+        before_commit: impl AsyncFnOnce(),
+    ) -> Result<(BatchOutcome, AlarmChange), StoreFailure> {
         match self
             .run_transaction(async move |connection| {
                 let mut rows_affected = Vec::with_capacity(batch.statements.len());
@@ -147,6 +171,7 @@ impl SqliteObjectStore {
                         }
                     }
                 };
+                before_commit().await;
                 Ok(ControlFlow::Continue((rows_affected, alarm)))
             })
             .await?
