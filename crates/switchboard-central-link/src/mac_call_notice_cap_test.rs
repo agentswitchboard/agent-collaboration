@@ -502,8 +502,18 @@ fn admission_history(case: &hegel::TestCase, reached: &mut Reached) {
                 }
             }
             6 => {
-                // A burst of unannounced calls spends seen correlations toward the bound.
-                let burst = case.draw(gs::integers::<usize>().min_value(1).max_value(900));
+                // A burst of unannounced calls spends seen correlations toward the bound. Each is
+                // refused and seen without holding a slot, so half the bursts, longer than the
+                // bound itself, always reach it whatever came before.
+                let burst = if case.draw(gs::integers::<u8>().min_value(0).max_value(1)) == 0 {
+                    case.draw(gs::integers::<usize>().min_value(1).max_value(900))
+                } else {
+                    case.draw(
+                        gs::integers::<usize>()
+                            .min_value(SEEN_BOUND + 1)
+                            .max_value(SEEN_BOUND + 100),
+                    )
+                };
                 for _ in 0..burst {
                     let index = next_index;
                     next_index += 1;
