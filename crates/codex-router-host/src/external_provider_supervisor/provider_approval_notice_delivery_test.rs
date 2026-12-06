@@ -9,11 +9,19 @@ use collaboration_protocol::{
     ConversationOperationFailure, ConversationOperationFailureKind,
     ConversationOperationFailureStage, NonEmptyText, ProviderOperationEffect,
 };
-use provider_session_machines::{approval_notice_queue::BusyNotices, session_owner::RevokeReason};
-
-use super::{
-    DrainSettlement, InputAcceptance, batched_notice_prompt, drain_settlement, single_notice_prompt,
+use provider_session_machines::{
+    approval_notice_queue::BusyNotices,
+    session_owner::{
+        RevokeReason, SessionOwnerRefusal, SessionOwnerRejection, SettingEffectInProgress,
+    },
 };
+
+use super::super::super::provider_owner_operations::owner_failure;
+use super::{
+    DrainSettlement, InputAcceptance, ObservedRunSubmissionError, batched_notice_prompt,
+    drain_settlement, single_notice_prompt,
+};
+use crate::session_owner_door::OwnerDoorError;
 
 const FIRST: &str = "019f0000-0000-7000-8000-000000000001";
 
@@ -92,16 +100,16 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
     );
     let validation = ConversationOperationFailureStage::Validation;
     assert_eq!(
-        drain_settlement(Err(&refusal(
+        drain_settlement(Err(&other(
             ConversationOperationFailureKind::Busy,
             validation,
             ProviderOperationEffect::None
         ))),
         DrainSettlement::BusyRace,
-        "a busy run's own refusal took nothing: the batch waits for the next idle boundary"
+        "an earlier send still in flight took nothing: the batch waits for the next idle boundary"
     );
     assert_eq!(
-        drain_settlement(Err(&refusal(
+        drain_settlement(Err(&other(
             ConversationOperationFailureKind::Busy,
             ConversationOperationFailureStage::Admission,
             ProviderOperationEffect::None
@@ -110,7 +118,7 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
         "an admission that ran out of time says nothing about the run being busy"
     );
     assert_eq!(
-        drain_settlement(Err(&refusal(
+        drain_settlement(Err(&other(
             ConversationOperationFailureKind::Overloaded,
             validation,
             ProviderOperationEffect::None
@@ -118,7 +126,7 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
         DrainSettlement::Definite
     );
     assert_eq!(
-        drain_settlement(Err(&refusal(
+        drain_settlement(Err(&other(
             ConversationOperationFailureKind::Busy,
             validation,
             ProviderOperationEffect::Unknown
@@ -128,7 +136,57 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
     );
 }
 
-/// A submission refused as `kind` at `stage` with `effect`.
+#[test]
+fn a_live_owner_busy_with_its_own_work_hands_the_batch_back() {
+    // Arrange: the real owner refusal and its real public failure, which reads as an
+    // admission-stage `Busy` with no effect.
+    let public = owner_failure(
+        collaboration_protocol::OperationId::try_from(
+            "019a0000-0000-7000-8000-00000000d192".to_owned(),
+        )
+        .unwrap(),
+        serde_json::from_value(serde_json::json!({
+            "endpoint": {
+                "serviceId": "019c0000-0000-7000-8000-00000000a101",
+                "endpointId": "claude-local",
+            },
+            "sessionId": "remote-claude-1",
+        }))
+        .unwrap(),
+        OwnerDoorError::Refused {
+            rejection: SessionOwnerRejection::Refused(
+                SessionOwnerRefusal::SettingEffectInProgress(
+                    SettingEffectInProgress::PromptInProgress,
+                ),
+            ),
+            snapshot: None,
+        },
+    );
+    assert_eq!(public.stage, ConversationOperationFailureStage::Admission);
+
+    // Act / Assert: with the owner's cause it is a busy race; the same public failure
+    // without it would be definite.
+    assert_eq!(
+        drain_settlement(Err(&ObservedRunSubmissionError::OwnerBusy(public.clone()))),
+        DrainSettlement::BusyRace
+    );
+    assert_eq!(
+        drain_settlement(Err(&ObservedRunSubmissionError::Other(public))),
+        DrainSettlement::Definite
+    );
+}
+
+/// A submission refused for a reason other than the owner's own work, as `kind` at `stage`
+/// with `effect`.
+fn other(
+    kind: ConversationOperationFailureKind,
+    stage: ConversationOperationFailureStage,
+    effect: ProviderOperationEffect,
+) -> ObservedRunSubmissionError {
+    ObservedRunSubmissionError::Other(refusal(kind, stage, effect))
+}
+
+/// A submission's public failure, as `kind` at `stage` with `effect`.
 fn refusal(
     kind: ConversationOperationFailureKind,
     stage: ConversationOperationFailureStage,

@@ -16,10 +16,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use collaboration_protocol::{
-    ConversationOperationFailure, ConversationOperationFailureKind,
-    ConversationOperationFailureStage, OperationId, ProviderOperationEffect, SessionRef,
-};
+use collaboration_protocol::{OperationId, ProviderOperationEffect, SessionRef};
 use futures_util::future::BoxFuture;
 use provider_session_machines::{
     SessionGeneration,
@@ -34,7 +31,10 @@ use switchboard_message_system::approval_notice_driver::{
 };
 use tokio::sync::watch;
 
-use super::super::{ExternalProviderSupervisor, PromptBusyPolicy, ProviderPromptContentsRequest};
+use super::super::{
+    ExternalProviderSupervisor, PromptBusyPolicy, ProviderPromptContentsRequest,
+    provider_owner_delivery::ObservedRunSubmissionError,
+};
 use crate::{
     session_owner_calls::InputAcceptance,
     session_owner_notice::{NoticePlacement, NoticeRun, notice_waits_for_session},
@@ -487,7 +487,7 @@ impl ApprovalNoticeAdapter {
             placement: NoticePlacement::Direct,
         };
         let accepted = supervisor
-            .submit_on_observed_run(submission, notice_run, None, None)
+            .submit_approval_notice_on_observed_run(submission, notice_run)
             .await;
         drain_settlement(accepted.as_ref())
     }
@@ -495,7 +495,7 @@ impl ApprovalNoticeAdapter {
 
 /// How one submission on the exact run ended.
 fn drain_settlement(
-    result: Result<&InputAcceptance, &ConversationOperationFailure>,
+    result: Result<&InputAcceptance, &ObservedRunSubmissionError>,
 ) -> DrainSettlement {
     match result {
         Ok(
@@ -509,18 +509,14 @@ fn drain_settlement(
         Ok(InputAcceptance::Unsent { .. } | InputAcceptance::QueuePlanChanged) => {
             DrainSettlement::BusyRace
         }
-        // `RefuseBusy` on a run that turned busy first (an earlier send still in flight): the
-        // run took nothing, and the batch waits for its next idle boundary. An admission that
-        // ran out of time is busy at the admission stage instead; the run may be idle, so it
-        // is a definite refusal and Central keeps the notices.
-        Err(error)
-            if error.kind == ConversationOperationFailureKind::Busy
-                && error.stage == ConversationOperationFailureStage::Validation
-                && error.effect == ProviderOperationEffect::None =>
-        {
-            DrainSettlement::BusyRace
+        // The run itself was busy (its owner with an effect or a setting change, or an earlier
+        // send still in flight): it took nothing, and the batch waits for its next idle
+        // boundary. An admission that ran out of time says nothing about the run, which may be
+        // idle: a definite refusal, and Central keeps the notices.
+        Err(error) if error.run_was_busy() => DrainSettlement::BusyRace,
+        Err(error) if error.failure().effect == ProviderOperationEffect::None => {
+            DrainSettlement::Definite
         }
-        Err(error) if error.effect == ProviderOperationEffect::None => DrainSettlement::Definite,
         Ok(InputAcceptance::Unknown | InputAcceptance::Queued) | Err(_) => {
             DrainSettlement::Uncertain
         }
