@@ -17,8 +17,8 @@ use std::{
 use central_storage::SqlValue;
 use fleet_runtime::{HeldPause, PausePoint};
 use futures_util::FutureExt as _;
-use router_clock::RuntimeClock as _;
-use switchboard_message_system::MessageSystemStatus;
+use router_clock::{ClockInstant, RuntimeClock as _};
+use switchboard_message_system::{MessageSystemStatus, test_support::DriverWait};
 use workspace_ids::ApprovalRequestId;
 
 use super::fixture::TwoMacRemoteCreateStack;
@@ -81,75 +81,52 @@ pub(super) async fn fired_waits_taken(stack: &TwoMacRemoteCreateStack) {
     }
 }
 
-/// Runtime turns given to the tasks that publish Mac A's status and relay its frames before
-/// the redial judges whether time may move.
-const IDLE_TURNS_BEFORE_TIME_MOVES: u32 = 256;
-
-/// What Mac A shows while its registration waits for a retry and nothing of its link is in
-/// flight: the case moves time only while all of it stays the same.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct RegistrationRetryGate {
-    status: MessageSystemStatus,
-    registrations: usize,
-    connections: usize,
-    leases_begun: usize,
-}
-
-/// Mac A's gate when it reports that its registration waits for a retry (refused, or failed
-/// on the socket), no lease acquisition is in flight, and every call and heartbeat on its
-/// open socket has its answer; what a closed socket left unanswered is not in flight.
-fn registration_retry_gate(
-    stack: &TwoMacRemoteCreateStack,
-    status: MessageSystemStatus,
-) -> Option<RegistrationRetryGate> {
+/// The instant Mac A's link driver is parked on, as the driver itself publishes it, while
+/// nothing of its link is in flight: a retry with no socket open (a redial backoff, a lease
+/// retry or a fault retry), once the tap has relayed the end of every socket it opened; or
+/// its run registration's retry on a welcomed socket whose every call and heartbeat has its
+/// answer. Never while a lease acquisition, a dial or a registration is in flight (the driver
+/// reports those as busy), and never an instant already reached.
+fn mac_a_parked_until(stack: &TwoMacRemoteCreateStack) -> Option<ClockInstant> {
     let acquired = *stack.mac_a.mac.lease_acquisitions.borrow();
     let log = stack.mac_a.wire.log();
-    (matches!(
-        status,
-        MessageSystemStatus::RegistrationFailed | MessageSystemStatus::Fault
-    ) && acquired.begun == acquired.finished
-        && log.live_calls_answered()
-        && log.live_heartbeats_answered())
-    .then_some(RegistrationRetryGate {
-        status,
-        registrations: log.registrations(),
-        connections: log.connections(),
-        leases_begun: acquired.begun,
-    })
+    let until = match *stack.mac_a.mac.driver_waits.borrow() {
+        DriverWait::SocketlessRetry { until } if log.connections() == log.closed_connections() => {
+            until
+        }
+        DriverWait::RegistrationRetry { until }
+            if log.live_calls_answered() && log.live_heartbeats_answered() =>
+        {
+            until
+        }
+        DriverWait::Busy
+        | DriverWait::SocketlessRetry { .. }
+        | DriverWait::RegistrationRetry { .. } => return None,
+    };
+    (acquired.begun == acquired.finished && until > stack.clock.monotonic_now()).then_some(until)
 }
 
 /// Retires Mac A's physical link, as after a network loss, and lets it dial and register
-/// again. Time first moves by the redial backoff, once Mac A's link is parked on that wait,
-/// no lease acquisition is in flight and the tap has relayed the old socket's end to Central.
-/// The lease, dial, welcome and registration that follow are I/O only, so time never moves
-/// under them: no handshake, welcome or call deadline is outrun. Time moves again only while
-/// Mac A itself reports that its registration waits for a retry with nothing of its link in
-/// flight, each time to the next wait due, never past it.
+/// again. Time moves only while Mac A's link driver is parked on time (`mac_a_parked_until`),
+/// each time to the earliest wait due, never past the instant the driver waits for: first
+/// its redial backoff, then any retry its registration or a retryable close sends it to.
+/// The lease, dial, welcome and registration in between are I/O only, so time never moves
+/// under them: no handshake, welcome or call deadline is outrun.
 ///
-/// A registration Mac A sent on its open socket and Central has not yet answered is
-/// Central's work in flight: Central's link either answers each call it dispatches (a
-/// refusal included) or ends the socket, and a closed socket leaves nothing in flight. So
-/// time does not move to the registration's reply deadline, which would outrun a slow
-/// commit; should Central neither answer nor close, the printed statuses end at
-/// `Registering`.
-///
-/// A wait ending at the backoff's instant is not proof by itself: while time stands still,
-/// any other one-second wait registered meanwhile ends there too (custody's local recovery
-/// retry, a run registration's or a lease's first retry), and under slow I/O one can be
-/// registered before the link driver has acted on the retirement. Moving time on that wait
-/// would leave the driver's backoff, registered later, one second further on, with nothing
-/// left to move time. The driver publishes that its socket is gone (Mac A stops reporting
-/// `Connected`) in the same poll that registers its backoff, and every task shares this one
-/// runtime thread, so once that is seen the backoff is there. Every status Mac A reports
-/// meanwhile is printed, so a redial that stalls says where.
+/// The driver publishes each park in the poll that registers its wait and its wake in the
+/// poll that takes it, so the park is read from the driver itself, not from a status or a
+/// frame other tasks relay later. A registration Mac A sent on its open socket and Central
+/// has not yet answered keeps the driver busy: Central's link either answers each call it
+/// dispatches (a refusal included) or ends the socket, so time is not moved to the
+/// registration's reply deadline, which would outrun a slow commit. Every status and every
+/// wait Mac A reports is printed, so a redial that stalls says where.
 pub(super) async fn redial_mac_a(stack: &TwoMacRemoteCreateStack) {
     let calls = stack.mac_a.mac.system.central_calls();
     let previous = calls.registered_link().unwrap();
     let checkpoint = stack.clock.wait_checkpoint();
     let backoff_until = stack.clock.monotonic_now().after(FIRST_REDIAL_BACKOFF);
-    let relays_closed = stack.mac_a.wire.log().closed_connections();
-    let mut leases = stack.mac_a.mac.lease_acquisitions.clone();
     let mut status = stack.mac_a.mac.system.status();
+    let mut driver_waits = stack.mac_a.mac.driver_waits.clone();
     assert_eq!(
         status.borrow_and_update().status,
         MessageSystemStatus::Connected
@@ -157,85 +134,63 @@ pub(super) async fn redial_mac_a(stack: &TwoMacRemoteCreateStack) {
     calls.request_retirement(&previous);
     let next_link = calls.next_registered_link(Some(&previous));
     tokio::pin!(next_link);
-    let mut socket_dropped = false;
-    let early = loop {
-        socket_dropped |= status.borrow_and_update().status != MessageSystemStatus::Connected;
-        let acquired = *leases.borrow_and_update();
-        if socket_dropped
-            && acquired.begun == acquired.finished
-            && stack.mac_a.wire.log().closed_connections() > relays_closed
-            && stack
-                .clock
-                .wait_registrations_since(checkpoint)
-                .iter()
-                .any(|wait| !wait.dropped && wait.deadline == backoff_until)
-        {
-            break None;
-        }
+    let mut parked_on: Vec<ClockInstant> = Vec::new();
+    let reconnected = loop {
         tokio::select! {
             biased;
-            resolved = &mut next_link => break Some(resolved),
+            resolved = &mut next_link => break resolved,
+            changed = status.changed() => {
+                changed.unwrap();
+                let seen = *status.borrow_and_update();
+                println!(
+                    "redial_mac_a: Mac A reports {:?} ({:?}) at {:?}",
+                    seen.status,
+                    seen.reason,
+                    stack.clock.monotonic_now()
+                );
+                continue;
+            }
+            changed = driver_waits.changed() => {
+                changed.unwrap();
+                let wait = *driver_waits.borrow_and_update();
+                println!(
+                    "redial_mac_a: Mac A's link driver waits {wait:?} at {:?}",
+                    stack.clock.monotonic_now()
+                );
+                continue;
+            }
             () = tokio::task::yield_now() => {}
         }
-    };
-    let mut retries = 0;
-    let reconnected = match early {
-        Some(resolved) => resolved,
-        None => {
-            stack.clock.advance(FIRST_REDIAL_BACKOFF).unwrap();
-            loop {
-                tokio::select! {
-                    biased;
-                    resolved = &mut next_link => break resolved,
-                    changed = status.changed() => {
-                        changed.unwrap();
-                        let seen = *status.borrow_and_update();
-                        println!(
-                            "redial_mac_a: Mac A reports {:?} ({:?}) at {:?}",
-                            seen.status,
-                            seen.reason,
-                            stack.clock.monotonic_now()
-                        );
-                        continue;
-                    }
-                    () = tokio::task::yield_now() => {}
-                }
-                let Some(gate) = registration_retry_gate(stack, status.borrow().status) else {
-                    continue;
-                };
-                // A wait the last move made due can wake the driver into a new registration
-                // while this waits; its status and its frame reach the case through other
-                // tasks, so the gate is taken again from what they have published since.
-                fired_waits_taken(stack).await;
-                for _ in 0..IDLE_TURNS_BEFORE_TIME_MOVES {
-                    tokio::task::yield_now().await;
-                }
-                if registration_retry_gate(stack, status.borrow().status) != Some(gate) {
-                    continue;
-                }
-                let now = stack.clock.monotonic_now();
-                let next = stack
-                    .clock
-                    .wait_registrations_since(checkpoint)
-                    .into_iter()
-                    .filter(|wait| !wait.dropped && wait.deadline > now)
-                    .map(|wait| wait.deadline.saturating_duration_since(now))
-                    .min();
-                if let Some(next) = next {
-                    println!("redial_mac_a: moving time {next:?} to Mac A's next wait");
-                    stack.clock.advance(next).unwrap();
-                    retries += 1;
-                }
-            }
+        let Some(until) = mac_a_parked_until(stack) else {
+            continue;
+        };
+        // A wait the last move made due can wake the driver while this waits; the driver
+        // reports its wake in the poll that takes that wait, so the park is read again.
+        fired_waits_taken(stack).await;
+        if mac_a_parked_until(stack) != Some(until) {
+            continue;
         }
+        let now = stack.clock.monotonic_now();
+        let step = stack
+            .clock
+            .wait_registrations_since(checkpoint)
+            .into_iter()
+            .filter(|wait| !wait.dropped && wait.deadline > now)
+            .map(|wait| wait.deadline.saturating_duration_since(now))
+            .fold(until.saturating_duration_since(now), std::cmp::min);
+        if !parked_on.contains(&until) {
+            parked_on.push(until);
+        }
+        println!("redial_mac_a: moving time {step:?} towards {until:?}");
+        stack.clock.advance(step).unwrap();
     };
     assert!(
         matches!(reconnected, Some(Ok(ref link)) if link != &previous),
         "{reconnected:?}"
     );
     assert!(
-        retries > 0 || stack.clock.monotonic_now() <= backoff_until,
-        "the redial moved time past its backoff"
+        parked_on.len() > 1 || stack.clock.monotonic_now() <= backoff_until,
+        "the redial moved time past its backoff: parked on {parked_on:?}"
     );
 }
 

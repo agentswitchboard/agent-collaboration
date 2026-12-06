@@ -12,6 +12,7 @@ use std::{future::Future, os::unix::fs::DirBuilderExt as _, path::PathBuf, sync:
 use router_clock::RuntimeClock;
 use switchboard_central_link::{
     DialAddress,
+    driver_wait::{DriverWait, observe_driver_waits},
     lease_source::{
         ApprovalServiceTarget, EnrollmentEnd, LeaseFailure, LeaseFuture, LeaseSource,
         WorkLinkEnrollment,
@@ -45,13 +46,15 @@ pub struct EnrolledFixtureMac {
 }
 
 /// A running fixture Mac: its message system, front and custody events, the refresh source a
-/// journey renews when it runs past the bearer's lifetime, and its link's lease acquisitions.
+/// journey renews when it runs past the bearer's lifetime, its link's lease acquisitions, and
+/// what its link driver waits for, as the driver itself publishes it.
 pub struct RunningFixtureMac {
     pub system: MessageSystem,
     pub front: MessageFront,
     pub events: mpsc::UnboundedReceiver<CustodyTaskEvent>,
     pub refresh: RenewableFixtureRefresh,
     pub lease_acquisitions: watch::Receiver<LeaseAcquisitions>,
+    pub driver_waits: watch::Receiver<DriverWait>,
 }
 
 /// How many lease acquisitions the Mac's link has begun and finished (a dropped one counts as
@@ -200,6 +203,7 @@ impl EnrolledFixtureMac {
         let events = configure(MessageSystemEvents::new(Arc::new(RecordCustody(events))));
         let (discovery, _discoveries) = mpsc::unbounded_channel();
         let (acquisitions, lease_acquisitions) = watch::channel(LeaseAcquisitions::default());
+        let (driver_wait, driver_waits) = watch::channel(DriverWait::Busy);
         let system = start_with_link_fixture(
             MessageRoots::new(self.root.clone(), self.root.join("secrets")),
             machine.clone(),
@@ -213,6 +217,7 @@ impl EnrolledFixtureMac {
                 run_driver: move |mut driver: LinkDriver<_, _>| {
                     let link = link.clone();
                     let acquisitions = acquisitions.clone();
+                    let driver_wait = driver_wait.clone();
                     async move {
                         let loopback_settings = {
                             let published = driver
@@ -226,7 +231,7 @@ impl EnrolledFixtureMac {
                             }
                         };
                         let (_settings, updates) = watch::channel(loopback_settings);
-                        LinkDriver {
+                        let loopback_driver = LinkDriver {
                             machine_id: driver.machine_id,
                             clock: driver.clock,
                             lease_source: Arc::new(CountedLeases {
@@ -237,9 +242,8 @@ impl EnrolledFixtureMac {
                             shutdown: driver.shutdown,
                             status: driver.status,
                             lane: driver.lane,
-                        }
-                        .run()
-                        .await;
+                        };
+                        Box::pin(observe_driver_waits(driver_wait, loopback_driver.run())).await;
                     }
                 },
             },
@@ -259,6 +263,7 @@ impl EnrolledFixtureMac {
             events: observed,
             refresh: self.refresh.clone(),
             lease_acquisitions,
+            driver_waits,
         }
     }
 }

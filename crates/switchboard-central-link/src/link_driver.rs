@@ -107,6 +107,22 @@ struct BindingDriver<'source, Binding, Source, MakeConnector> {
     lease_retry_at: Option<ClockInstant>,
 }
 
+/// Waits for `until` with no socket open and nothing else to do.
+async fn socketless_retry<Binding: Clone + Eq>(
+    clock: &Arc<dyn RuntimeClock>,
+    control: &mut Control<'_, Binding>,
+    until: ClockInstant,
+) -> Result<(), Interrupted> {
+    #[cfg(feature = "driver-waits")]
+    crate::driver_wait::publish_driver_wait(crate::driver_wait::DriverWait::SocketlessRetry {
+        until,
+    });
+    let slept = control.during(clock.sleep_until(until)).await;
+    #[cfg(feature = "driver-waits")]
+    crate::driver_wait::publish_driver_wait(crate::driver_wait::DriverWait::Busy);
+    slept
+}
+
 struct SocketAttemptTiming<'attempt> {
     started: ClockInstant,
     writes: &'attempt WireWriteFence,
@@ -324,7 +340,7 @@ where
                 let Some(due) = self.state.next_deadline() else {
                     return Ok(OpenExit::Resume);
                 };
-                control.during(self.clock.sleep_until(due)).await?;
+                socketless_retry(&self.clock, control, due).await?;
                 let _ = self.apply(LinkInput::Tick {
                     now: self.clock.monotonic_now(),
                 });
@@ -335,10 +351,10 @@ where
                 return Ok(OpenExit::Resume);
             };
             if let Some(deadline) = self.client.next_deadline() {
-                control.during(self.clock.sleep_until(deadline)).await?;
+                socketless_retry(&self.clock, control, deadline).await?;
             }
             if let Some(deadline) = self.lease_retry_at {
-                control.during(self.clock.sleep_until(deadline)).await?;
+                socketless_retry(&self.clock, control, deadline).await?;
                 self.lease_retry_at = None;
             }
             let result = control

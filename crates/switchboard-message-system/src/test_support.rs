@@ -29,6 +29,7 @@ pub use fixture_ports::{
     EPOCH, FixtureDiscovery, FixtureRefresh, KnownRecipient, RecordCustody,
     RenewableFixtureRefresh, next_flush,
 };
+pub use switchboard_central_link::driver_wait::DriverWait;
 
 impl MessageSystemEvents {
     #[must_use]

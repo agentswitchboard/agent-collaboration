@@ -170,6 +170,11 @@ where
             let read_admission = admitted_lane.read_admission();
             let calls = can_write_work.then_some((&admitted_lane.calls, attempt));
             let mac_calls = &mut admitted_lane.mac_calls;
+            #[cfg(feature = "driver-waits")]
+            crate::driver_wait::publish_driver_wait(match self.registration.pending_retry_at() {
+                Some(until) => crate::driver_wait::DriverWait::RegistrationRetry { until },
+                None => crate::driver_wait::DriverWait::Busy,
+            });
             let input = control
                 .during(async {
                     tokio::select! {
@@ -189,7 +194,10 @@ where
                         ) => input,
                     }
                 })
-                .await?;
+                .await;
+            #[cfg(feature = "driver-waits")]
+            crate::driver_wait::publish_driver_wait(crate::driver_wait::DriverWait::Busy);
+            let input = input?;
             // Rotate first poll across the effect lanes. A Close already
             // read below ends the attempt before another lane can run.
             priority = match &input {
