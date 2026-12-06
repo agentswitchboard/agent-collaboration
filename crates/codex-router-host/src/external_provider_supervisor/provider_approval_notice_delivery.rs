@@ -17,8 +17,8 @@
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use collaboration_protocol::{
-    ConversationOperationFailure, ConversationOperationFailureKind, OperationId,
-    ProviderOperationEffect, SessionRef,
+    ConversationOperationFailure, ConversationOperationFailureKind,
+    ConversationOperationFailureStage, OperationId, ProviderOperationEffect, SessionRef,
 };
 use futures_util::future::BoxFuture;
 use provider_session_machines::{
@@ -509,10 +509,13 @@ fn drain_settlement(
         Ok(InputAcceptance::Unsent { .. } | InputAcceptance::QueuePlanChanged) => {
             DrainSettlement::BusyRace
         }
-        // `RefuseBusy` on a run that turned busy first: the run took nothing, and the batch
-        // waits for its next idle boundary.
+        // `RefuseBusy` on a run that turned busy first (an earlier send still in flight): the
+        // run took nothing, and the batch waits for its next idle boundary. An admission that
+        // ran out of time is busy at the admission stage instead; the run may be idle, so it
+        // is a definite refusal and Central keeps the notices.
         Err(error)
             if error.kind == ConversationOperationFailureKind::Busy
+                && error.stage == ConversationOperationFailureStage::Validation
                 && error.effect == ProviderOperationEffect::None =>
         {
             DrainSettlement::BusyRace

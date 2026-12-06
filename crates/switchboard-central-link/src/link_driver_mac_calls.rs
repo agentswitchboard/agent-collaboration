@@ -149,7 +149,9 @@ where
     /// written, a refused or unflushed write, or a changed setting ends the flush. No renewal
     /// follows a stop, so these writes fit the current authority lease rather than the
     /// renewal schedule ([`ReplyWindow::Closing`]); a write that cannot start in that lease
-    /// ends the flush instead of spinning. Nothing waits for a call that has no answer yet.
+    /// ends the flush instead of spinning. A call still waiting untaken in the intake is
+    /// refused `UnknownCall` first and flushed with the rest. Nothing waits for a call a handler
+    /// took and has not answered.
     pub(super) async fn flush_answered_mac_calls(
         &mut self,
         socket: &mut (impl Sink<Message, Error = WebSocketError> + Unpin),
@@ -160,6 +162,9 @@ where
         if writes.must_discard() {
             return;
         }
+        // A call admitted before the stop but never taken by its handler (the demux stops
+        // first) is refused now, so its `UnknownCall` is among the answers flushed below.
+        lane.close_mac_call_intake();
         let _ = lane.mac_calls.try_poll_dropped();
         // A stop that never comes: these writes outlive the driver's own shutdown signal.
         let (_running, mut never_stopped) = watch::channel(false);

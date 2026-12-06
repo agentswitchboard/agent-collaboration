@@ -2,10 +2,14 @@
 //! serving loop holds a ready answer back so the renewal can take the carrier; a stop there
 //! ends the socket with no renewal to follow, so the answer is written within the authority
 //! lease that is still current. A lease too short to outlast a whole write still refuses it.
+//! A call admitted before the stop but never taken by its handler is refused `UnknownCall` on
+//! the live wire before the socket closes, not left to a lane that is already gone.
 
 use std::{sync::atomic::Ordering, time::Duration};
 
-use central_link_protocol::{DataFrame, FrameDirection, LinkFrame, TypedCallResult};
+use central_link_protocol::{
+    DataFrame, FrameDirection, LinkCallRefusal, LinkFrame, TypedCallResult,
+};
 use futures_util::{FutureExt, StreamExt};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
@@ -25,6 +29,41 @@ fn replies_on_the_wire(fixture: &mut MacCallSocket) -> Vec<LinkFrame> {
         }
     }
     replies
+}
+
+#[tokio::test]
+async fn a_call_admitted_before_the_stop_and_never_taken_is_refused_on_the_live_wire() {
+    // Arrange: Central's call is admitted and queued for its handler, which never takes it
+    // (as when the demux stops before popping it).
+    let mut fixture = MacCallSocket::start(120, None).await;
+    let corr = correlation(52);
+    fixture.send_deliver_ending(&corr).await;
+    assert!(poll_driver(&fixture.turns).await);
+    assert!(fixture.peer.next().now_or_never().is_none());
+
+    // Act
+    fixture.shutdown.send_replace(true);
+    assert!(
+        !poll_driver(&fixture.turns).await,
+        "the stop ends the socket"
+    );
+
+    // Assert: its correlated `UnknownCall` reached the live wire, once, before the close.
+    let replies = replies_on_the_wire(&mut fixture);
+    assert!(
+        matches!(
+            replies.as_slice(),
+            [LinkFrame::Data(DataFrame::MacCallReply { correlation_id, result })]
+                if *correlation_id == corr
+                    && matches!(
+                        **result,
+                        TypedCallResult::Refused { reason: LinkCallRefusal::UnknownCall }
+                    )
+        ),
+        "{replies:?}"
+    );
+    assert!(fixture.lane.mac_calls().try_next_call().is_none());
+    fixture.stop().await;
 }
 
 #[tokio::test]

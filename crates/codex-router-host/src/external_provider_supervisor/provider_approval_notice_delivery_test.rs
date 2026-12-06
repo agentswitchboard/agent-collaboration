@@ -90,9 +90,11 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
         drain_settlement(Ok(&InputAcceptance::Queued)),
         DrainSettlement::Uncertain
     );
+    let validation = ConversationOperationFailureStage::Validation;
     assert_eq!(
         drain_settlement(Err(&refusal(
             ConversationOperationFailureKind::Busy,
+            validation,
             ProviderOperationEffect::None
         ))),
         DrainSettlement::BusyRace,
@@ -100,7 +102,17 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
     );
     assert_eq!(
         drain_settlement(Err(&refusal(
+            ConversationOperationFailureKind::Busy,
+            ConversationOperationFailureStage::Admission,
+            ProviderOperationEffect::None
+        ))),
+        DrainSettlement::Definite,
+        "an admission that ran out of time says nothing about the run being busy"
+    );
+    assert_eq!(
+        drain_settlement(Err(&refusal(
             ConversationOperationFailureKind::Overloaded,
+            validation,
             ProviderOperationEffect::None
         ))),
         DrainSettlement::Definite
@@ -108,6 +120,7 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
     assert_eq!(
         drain_settlement(Err(&refusal(
             ConversationOperationFailureKind::Busy,
+            validation,
             ProviderOperationEffect::Unknown
         ))),
         DrainSettlement::Uncertain,
@@ -115,14 +128,15 @@ fn each_submission_ending_maps_to_its_drain_settlement() {
     );
 }
 
-/// A submission refused as `kind` with `effect`.
+/// A submission refused as `kind` at `stage` with `effect`.
 fn refusal(
     kind: ConversationOperationFailureKind,
+    stage: ConversationOperationFailureStage,
     effect: ProviderOperationEffect,
 ) -> ConversationOperationFailure {
     ConversationOperationFailure {
         kind,
-        stage: ConversationOperationFailureStage::Validation,
+        stage,
         effect,
         message: NonEmptyText::try_from("refused".to_owned()).unwrap(),
         operation_id: None,

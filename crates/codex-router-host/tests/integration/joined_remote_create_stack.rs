@@ -32,6 +32,8 @@ mod parent_approval_v13_proof_cases;
 mod parent_notice_cases;
 #[path = "joined_remote_create_stack/parent_notice_drain_cases.rs"]
 mod parent_notice_drain_cases;
+#[path = "joined_remote_create_stack/parent_notice_drain_retry_cases.rs"]
+mod parent_notice_drain_retry_cases;
 #[path = "joined_remote_create_stack/parent_notice_link_case.rs"]
 mod parent_notice_link_case;
 #[path = "joined_remote_create_stack/parent_notice_shutdown_case.rs"]
