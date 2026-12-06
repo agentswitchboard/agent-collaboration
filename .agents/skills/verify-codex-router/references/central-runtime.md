@@ -2,7 +2,7 @@
 
 For central-storage-reset D1, use [D1 central mail](d1-central-mail.md). Its three-Router/two-project topology and Push controls are not supplied by the historical recipes below. Historical partial Tokio observations do not supply a current D1 driver or a newly pinned result.
 
-This mapping is pinned to Central `ad34f727f28d1e573fd7be74e8366cf88eb382e3`. Fleet owns sessions, admission, lease state and mail outbox custody; Copy owns project storage. Legacy test/selector names and logical envelope facets may retain `registry`, but there is no separate object or store for that role. Typed Submitter and D1 mail expiry/retention await their combined pin.
+The historical mapping in this reference is pinned to Central `ad34f727f28d1e573fd7be74e8366cf88eb382e3`; the current source routes table below reads this tree instead. Fleet owns sessions, admission, lease state and mail outbox custody; Copy owns project storage. Legacy test/selector names and logical envelope facets may retain `registry`, but there is no separate object or store for that role. Typed Submitter and D1 mail expiry/retention await their combined pin.
 
 ## Current source routes
 
