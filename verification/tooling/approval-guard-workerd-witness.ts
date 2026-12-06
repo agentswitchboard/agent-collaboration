@@ -7,7 +7,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import type { WorkerdSite, WorkerdWitness } from "./approval-guard-manifest.ts";
+import {
+  isNextestWorkerdWitness,
+  type WorkerdSite,
+  type WorkerdWitness,
+} from "./approval-guard-manifest.ts";
+import {
+  classifyBaseline,
+  classifyRemovalRun,
+  nextestCommand,
+  nextestTestIdentity,
+} from "./approval-guard-nextest.ts";
 import { countOccurrences } from "./approval-guard-seal-checks.ts";
 import type { WitnessStatus, WitnessWorkspace } from "./approval-guard-witness.ts";
 import type { CommandResult } from "./process-command.ts";
@@ -15,11 +25,12 @@ import type { CommandResult } from "./process-command.ts";
 /**
  * Guard removals witnessed on the Workerd host.
  *
- * Every removal is applied to the scratch checkout's source, the `test-support` Worker bundle
- * is rebuilt there with `worker-build`, and the site's one `node --test` case runs that bundle
- * under real workerd (Miniflare). Each witness case first passes on a bundle built from the
- * unmodified source; after the last removal the clean bundle is built again, so the scratch
- * checkout never keeps a mutated bundle.
+ * Every removal is applied to the scratch checkout's source, both `test-support` Worker
+ * bundles are rebuilt there with `worker-build`, and the site's one witness case runs them
+ * under real workerd (Miniflare): a `node --test` case, or one Rust integration test through
+ * its workerd bridge. Each witness case first passes on bundles built from the unmodified
+ * source; after the last removal the clean bundles are built again, so the scratch checkout
+ * never keeps a mutated bundle.
  */
 
 /** The `test-support` Worker bundle the Workerd approval witnesses load. */
@@ -36,8 +47,37 @@ export const workerdBuildCommand: readonly string[] = [
   "test-support",
 ];
 
-/** One witness case, alone, with the TAP reporter whose summary the runner reads. */
+/** The private sign-in link bundle the Rust witnesses' sign-in topology also loads. */
+export const workerdLinkBuildCommand: readonly string[] = [
+  "worker-build",
+  "crates/collaboration-central-cloudflare",
+  "--dev",
+  "--no-opt",
+  "--out-dir",
+  "build-link-test-support",
+  "--",
+  "--locked",
+  "--features",
+  "link,test-support",
+];
+
+/** How a witness's one case is named in receipts and listings. */
+export function witnessCase(witness: WorkerdWitness): {
+  readonly testFile: string;
+  readonly testName: string;
+} {
+  return isNextestWorkerdWitness(witness)
+    ? { testFile: `${witness.package}::${witness.testTarget}`, testName: witness.testSelector }
+    : { testFile: witness.testFile, testName: witness.testName };
+}
+
+/**
+ * One witness case, alone: a node case with the TAP reporter whose summary the runner reads,
+ * or exactly one Rust test with the features it needs.
+ */
 export function workerdTestCommand(witness: WorkerdWitness): string[] {
+  if (isNextestWorkerdWitness(witness))
+    return [...nextestCommand(witness), "--features", witness.features.join(",")];
   return [
     "node",
     "--test",
@@ -97,6 +137,24 @@ export function classifyCase(result: CommandResult): CaseVerdict {
   return "runner_error";
 }
 
+/** How the witness's run on the unmodified bundles ended. */
+function baselineVerdict(witness: WorkerdWitness, result: CommandResult): CaseVerdict {
+  if (!isNextestWorkerdWitness(witness)) return classifyCase(result);
+  const { status } = classifyBaseline(result, nextestTestIdentity(witness));
+  switch (status) {
+    case "passed":
+      return "passed";
+    case "baseline_failed":
+      return "failed";
+    case "compile_error":
+      return "runner_error";
+    case "zero_match":
+    case "multiple_matches":
+    case "runner_error":
+      return status;
+  }
+}
+
 /** What one Workerd removal showed; statuses mean what they mean for a native witness. */
 export interface WorkerdOutcome {
   readonly kind: "workerd_witness";
@@ -153,10 +211,10 @@ export function workerdExitCode(run: WorkerdRun): number {
 }
 
 export function listWorkerdSites(sites: readonly WorkerdSite[]): string {
-  const lines = sites.map(
-    (site) =>
-      `${site.groupId} ${site.site}: ${site.file} -> ${site.witness.testFile} "${site.witness.testName}"`,
-  );
+  const lines = sites.map((site) => {
+    const { testFile, testName } = witnessCase(site.witness);
+    return `${site.groupId} ${site.site}: ${site.file} -> ${testFile} "${testName}"`;
+  });
   lines.push(`${sites.length} Workerd-witnessed sites`);
   return `${lines.join("\n")}\n`;
 }
@@ -182,7 +240,8 @@ export interface WorkerdRun {
 }
 
 function baselineKey(witness: WorkerdWitness): string {
-  return `${witness.testFile}\0${witness.testName}`;
+  const { testFile, testName } = witnessCase(witness);
+  return `${testFile}\0${testName}`;
 }
 
 function timed<T>(workspace: WitnessWorkspace, run: () => T): { value: T; ms: number } {
@@ -210,10 +269,13 @@ export function linkVerificationModules(repositoryRoot: string, scratchRoot: str
   else if (existing !== target) throw new Error(`${link} exists and is not a link to ${target}`);
 }
 
+/** Builds the central bundle, then the link bundle; the first failure ends the build. */
 function build(workspace: WitnessWorkspace): { result: CommandResult; ms: number } {
-  const { value, ms } = timed(workspace, () =>
-    workspace.runner(workerdBuildCommand, { cwd: workspace.root, env: workspace.env }),
-  );
+  const { value, ms } = timed(workspace, () => {
+    const options = { cwd: workspace.root, env: workspace.env };
+    const central = workspace.runner(workerdBuildCommand, options);
+    return central.status === 0 ? workspace.runner(workerdLinkBuildCommand, options) : central;
+  });
   return { result: value, ms };
 }
 
@@ -240,8 +302,7 @@ function witnessSite(
     groupId: site.groupId,
     site: site.site,
     file: site.file,
-    testFile: site.witness.testFile,
-    testName: site.witness.testName,
+    ...witnessCase(site.witness),
     status,
     buildMs,
     testMs,
@@ -280,6 +341,19 @@ function witnessSite(
   restoreSource(path, original, site);
   if (ran === undefined)
     return outcome("compile_error", built.ms, 0, failureExcerpt(built.result.stderr));
+  if (isNextestWorkerdWitness(site.witness)) {
+    const verdict = classifyRemovalRun(
+      ran.value,
+      nextestTestIdentity(site.witness),
+      site.witness.expectedFailureSignal,
+    );
+    return outcome(
+      verdict.status === "caught" ? "proven" : verdict.status,
+      built.ms,
+      ran.ms,
+      verdict.excerpt,
+    );
+  }
   const output = `${ran.value.stdout}\n${ran.value.stderr}`;
   const verdict = classifyCase(ran.value);
   const excerpt = failureExcerpt(output);
@@ -320,9 +394,8 @@ export function witnessWorkerdSites(
     if (baselines.has(key)) continue;
     const ran = runCase(workspace, site.witness);
     baselines.set(key, {
-      testFile: site.witness.testFile,
-      testName: site.witness.testName,
-      verdict: classifyCase(ran.value),
+      ...witnessCase(site.witness),
+      verdict: baselineVerdict(site.witness, ran.value),
       testMs: ran.ms,
     });
   }

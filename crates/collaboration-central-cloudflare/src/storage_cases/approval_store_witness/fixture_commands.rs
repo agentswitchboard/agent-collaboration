@@ -16,7 +16,38 @@ pub(super) struct ApprovalWitnessInput {
     pub fail_after_write: Option<usize>,
     #[serde(default)]
     pub crash_cut: Option<super::crash_cut::WitnessCrashCut>,
+    #[serde(default)]
+    pub read_fault: Option<WitnessReadFault>,
     pub command: ApprovalWitnessCommand,
+}
+
+/// A stale read, as the native witness's `ReadCellFault` injects: the first
+/// read of `query` reports `column` of its one row as NULL. The applying
+/// service plans its write from that report, so only the write's own SQL
+/// comparison keeps the stale plan from being applied.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct WitnessReadFault {
+    pub query: FaultedQuery,
+    pub column: String,
+}
+
+/// The approval reads a fault may replace.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum FaultedQuery {
+    /// The holder enrollment's last registered run.
+    LastRun,
+}
+
+impl FaultedQuery {
+    pub(super) const fn sql(self) -> &'static str {
+        match self {
+            Self::LastRun => {
+                include_str!("../../../../fleet-approvals/src/queries/read_last_approval_run.sql")
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]

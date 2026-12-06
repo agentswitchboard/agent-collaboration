@@ -128,7 +128,12 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::reopened_store_preserves_the_first_receipt_and_fences_other_holders_and_contents",
-          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"approval_requests.request_kind\" } })"
+          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"approval_requests.request_kind\" } })",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-guard-witnesses.test.ts",
+            "testName": "Workerd fences another holder from a corrupt request it does not hold",
+            "expectedFailureSignal": "a foreign holder decoded another holder's corrupt request"
+          }
         },
         {
           "site": "holder read other holder",
@@ -138,7 +143,12 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "approval_store_cases::reopened_store_preserves_the_first_receipt_and_fences_other_holders_and_contents",
-          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"approval_requests.request_kind\" } })"
+          "expectedFailureSignal": "Store(Corrupt { reason: BadValue { column: \"approval_requests.request_kind\" } })",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-guard-witnesses.test.ts",
+            "testName": "Workerd fences another holder from a corrupt request it does not hold",
+            "expectedFailureSignal": "a foreign holder decoded another holder's corrupt request"
+          }
         }
       ]
     },
@@ -2138,7 +2148,12 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::a_rollback_cannot_override_deadline_and_alarm_tokens_are_exact",
-          "expectedFailureSignal": "assertion failed: run_event(&mut book, alarm(HOUR), HOUR - 1).is_empty()"
+          "expectedFailureSignal": "assertion failed: run_event(&mut book, alarm(HOUR), HOUR - 1).is_empty()",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-guard-witnesses.test.ts",
+            "testName": "Workerd applies an approval alarm only once its clock reaches the deadline",
+            "expectedFailureSignal": "an alarm applied before its deadline timed the request out"
+          }
         }
       ]
     },
@@ -3670,7 +3685,12 @@
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_compare_and_set::retiring_a_run_that_reads_active_but_is_retired_changes_no_row",
-          "expectedFailureSignal": "a retired run was retired again"
+          "expectedFailureSignal": "a retired run was retired again",
+          "workerd": {
+            "testFile": "verification/targets/workerd-approval-guard-witnesses.test.ts",
+            "testName": "Workerd never retires a run again when its read reports it active",
+            "expectedFailureSignal": "a retired run was retired again"
+          }
         },
         {
           "site": "retire organization",
@@ -4494,6 +4514,25 @@
             "testFile": "verification/targets/workerd-approval-store.test.ts",
             "testName": "Workerd approvals reopen with exact receipts, real parent routing and one accepted decision",
             "expectedFailureSignal": "a command whose guarded write 1 of 4 failed did not return its own store failure"
+          }
+        }
+      ]
+    },
+    {
+      "id": "W03",
+      "title": "Central approval transaction publishes the engine alarm with its commit",
+      "removals": [
+        {
+          "site": "approval commit publishes the alarm",
+          "file": "crates/collaboration-central-cloudflare/src/workspace_approval_transactions.rs",
+          "find": "                if (wrote || alarm_dirty.into_inner()) && alarm.publishes_with_commit() {",
+          "replace": "                if false && (wrote || alarm_dirty.into_inner()) && alarm.publishes_with_commit() {",
+          "workerd": {
+            "package": "collaboration-central-cloudflare",
+            "testTarget": "integration",
+            "testSelector": "workspace_requests::machine_link::approval_calls::workerd_engine_delivers_or_recovers_approval_timeout_and_applies_stop_owed",
+            "features": ["test-support"],
+            "expectedFailureSignal": "the object did not dispatch a due approval alarm"
           }
         }
       ]

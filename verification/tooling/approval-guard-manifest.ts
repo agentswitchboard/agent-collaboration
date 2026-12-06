@@ -7,15 +7,31 @@ export const approvalGuardGroupCount = 96;
 const guardIdPattern = /^G(\d{2})$/;
 
 /**
- * The Workerd witness for a removed site: one `node --test` case, run against the
- * `test-support` Worker bundle rebuilt from the mutated scratch source under real workerd.
- * `testFile` is relative to the repository root; `testName` must match exactly one case.
+ * A Workerd witness run with `node --test` against the `test-support` Worker bundle rebuilt
+ * from the mutated scratch source under real workerd. `testFile` is relative to the
+ * repository root; `testName` must match exactly one case.
  */
-const workerdWitnessSchema = z.strictObject({
+const workerdNodeWitnessSchema = z.strictObject({
   testFile: z.string().min(1),
   testName: z.string().min(1),
   expectedFailureSignal: z.string().min(1),
 });
+
+/**
+ * A Workerd witness that is one Rust integration test driving the rebuilt bundles under real
+ * workerd through its bridge (the Central object's own approval transactions, which the node
+ * witness object does not reach). `features` are the package features the test needs.
+ */
+const workerdNextestWitnessSchema = z.strictObject({
+  package: z.string().min(1),
+  testTarget: z.string().min(1),
+  testSelector: z.string().min(1),
+  features: z.array(z.string().min(1)).min(1),
+  expectedFailureSignal: z.string().min(1),
+});
+
+/** The Workerd witness for a removed site: one node case or one Rust test, run alone. */
+const workerdWitnessSchema = z.union([workerdNodeWitnessSchema, workerdNextestWitnessSchema]);
 
 /** The fields every removed site carries: the anchor, its replacement and the named test. */
 const removedSiteFields = {
@@ -154,6 +170,12 @@ export type GuardSite = GuardRemoval | SealedSite;
 export type GuardGroup = z.infer<typeof guardGroupSchema>;
 export type GuardManifest = z.infer<typeof guardManifestSchema>;
 export type WorkerdWitness = z.infer<typeof workerdWitnessSchema>;
+export type WorkerdNodeWitness = z.infer<typeof workerdNodeWitnessSchema>;
+export type WorkerdNextestWitness = z.infer<typeof workerdNextestWitnessSchema>;
+
+export function isNextestWorkerdWitness(witness: WorkerdWitness): witness is WorkerdNextestWitness {
+  return "package" in witness;
+}
 export type WorkerdHostRemoval = z.infer<typeof workerdHostRemovalSchema>;
 export type WorkerdHostGuard = z.infer<typeof workerdHostGuardSchema>;
 

@@ -52,9 +52,10 @@ const usage = `Usage: node verification/tooling/verify-approval-guards.ts
   [--receipt <path>] [--scratch-root <path>] [--target-dir <path>] [--manifest <path>]
 
 --host workerd removes each selected site that names a Workerd witness (shared groups G01-G96
-and the Workerd host groups W01...), rebuilds the test-support Worker bundle in the scratch
-checkout and runs that site's one node --test case under real workerd. Each witness case must
-first pass on the unmodified bundle. A selected group without a Workerd witness is refused.
+and the Workerd host groups W01...), rebuilds both test-support Worker bundles in the scratch
+checkout and runs that site's one witness under real workerd: a node --test case, or one Rust
+integration test through its workerd bridge. Each witness case must first pass on the
+unmodified bundles. A selected group without a Workerd witness is refused.
 
 Removes each approval guard site in turn in a scratch worktree and proves its named test,
 run alone, fails with the expected counterexample in that test's own failure output. A

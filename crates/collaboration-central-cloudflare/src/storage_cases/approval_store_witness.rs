@@ -484,7 +484,7 @@ impl<'owner> ApprovalCommitOwner<PendingWitnessApply> for WorkerApprovalCommit<'
         Box::pin(async move {
             let Self {
                 connection,
-                input,
+                mut input,
                 evidence,
                 crash_cut,
             } = self;
@@ -498,6 +498,7 @@ impl<'owner> ApprovalCommitOwner<PendingWitnessApply> for WorkerApprovalCommit<'
                         .map_err(|_| WitnessFailure::Storage)?,
                         transaction,
                         fail_after_write: input.fail_after_write,
+                        read_fault: input.read_fault.take(),
                         evidence,
                     };
                     let applied = apply_command(&mut transaction, input, &commit).await?;

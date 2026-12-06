@@ -149,6 +149,8 @@ interface InvokeApprovalWitness {
   readonly atMs?: number;
   readonly failAfterWrite?: number;
   readonly crashCut?: WitnessCrashCut;
+  /** The first read of `query` reports `column` as NULL (the native `ReadCellFault`). */
+  readonly readFault?: { readonly query: "lastRun"; readonly column: string };
   readonly command: Record<string, unknown>;
 }
 
@@ -159,6 +161,7 @@ export async function invokeApprovalWitness(props: InvokeApprovalWitness): Promi
       command: props.command,
       failAfterWrite: props.failAfterWrite,
       crashCut: props.crashCut,
+      readFault: props.readFault,
     }),
   );
 }

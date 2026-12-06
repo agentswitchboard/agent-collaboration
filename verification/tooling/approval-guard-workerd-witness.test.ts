@@ -20,6 +20,7 @@ import {
   witnessWorkerdSites,
   workerdBuildCommand,
   workerdExitCode,
+  workerdLinkBuildCommand,
   workerdTestCommand,
 } from "./approval-guard-workerd-witness.ts";
 import type { CommandResult, CommandRunner } from "./process-command.ts";
@@ -186,15 +187,65 @@ test("a removal is proven only when the rebuilt bundle fails its case with the s
   assert.equal(readFileSync(join(root, "src/guard.rs"), "utf8"), guardedSource);
   assert.deepEqual(
     commands.map((command) => command[0]),
-    ["worker-build", "node", "worker-build", "node", "worker-build"],
+    [
+      "worker-build",
+      "worker-build",
+      "node",
+      "worker-build",
+      "worker-build",
+      "node",
+      "worker-build",
+      "worker-build",
+    ],
   );
   assert.deepEqual(commands[0], [...workerdBuildCommand]);
+  assert.deepEqual(commands[1], [...workerdLinkBuildCommand]);
   assert.equal(workerdExitCode(run), 0);
   const receipt = buildWorkerdReceipt(
     { sourceCommit: "abc", overlayPaths: [], manifest: "m.json", selection: ["G01"] },
     run,
   );
   assert.deepEqual(receipt.removalCounts, { proven: 1 });
+});
+
+test("a Rust Workerd witness runs one test with its features and is proven only by its own failure", (context) => {
+  const rust = {
+    package: "collaboration-central-cloudflare",
+    testTarget: "integration",
+    testSelector: "workspace_requests::alarm_case",
+    features: ["test-support"],
+    expectedFailureSignal: "the object did not dispatch a due approval alarm",
+  };
+  const line = (result: string) =>
+    `        ${result} [   1.000s] (1/1) ${rust.package}::${rust.testTarget} ${rust.testSelector}`;
+  const passed: CommandResult = {
+    status: 0,
+    stdout: "",
+    stderr: `${line("PASS")}\n────────────\n     Summary [   1.000s] 1 test run: 1 passed, 9 skipped\n`,
+  };
+  const failed: CommandResult = {
+    status: 100,
+    stdout: "",
+    stderr: `${line("FAIL")}\n  stderr ───\n    Error: "${rust.expectedFailureSignal}"\n────────────\n     Summary [   1.000s] 1 test run: 0 passed, 1 failed, 9 skipped\n`,
+  };
+  const command = workerdTestCommand(rust);
+  assert.deepEqual(command.slice(0, 3), ["cargo", "nextest", "run"]);
+  assert.deepEqual(command.slice(-2), ["--features", "test-support"]);
+  const statuses = (answer: (source: string) => CommandResult) => {
+    const { workspace: scratch } = workspace(context, answer);
+    return witnessWorkerdSites(scratch, [site({ witness: rust })]).outcomes.map((outcome) => [
+      outcome.status,
+      outcome.testFile,
+    ]);
+  };
+  assert.deepEqual(
+    statuses((source) => (source.includes("organization == 1") ? passed : failed)),
+    [["proven", "collaboration-central-cloudflare::integration"]],
+  );
+  assert.deepEqual(
+    statuses(() => passed),
+    [["failed_to_catch", "collaboration-central-cloudflare::integration"]],
+  );
 });
 
 test("a green, wrongly red, unbuildable or baseline-red removal is never proven", (context) => {
