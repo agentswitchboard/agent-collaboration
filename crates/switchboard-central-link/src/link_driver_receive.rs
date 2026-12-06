@@ -160,7 +160,11 @@ where
         let flushed = self
             .write_socket_control(frame, socket, control, admitted_lane, writes)
             .await?;
-        self.publish_status();
+        // Only an announced socket is connected: one whose announcement failed is discarded
+        // by the caller without ever publishing its registration.
+        if flushed {
+            self.publish_status();
+        }
         Ok(flushed)
     }
 

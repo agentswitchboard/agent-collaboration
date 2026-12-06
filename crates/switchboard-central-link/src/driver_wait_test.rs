@@ -4,7 +4,10 @@
 
 use std::time::Duration;
 
-use central_link_protocol::{CentralCall, DataFrame, LinkFrame};
+use central_link_protocol::{
+    CentralCall, DataFrame, FrameDirection, LinkFrame, MacWorkCall, MacWorkRpc as _,
+    TypedCallResult, encode_text, session_lifecycle_rpc::EndFleetSessionRpc,
+};
 use futures_util::{FutureExt as _, SinkExt as _};
 use router_clock::RuntimeClock as _;
 use tokio::sync::watch;
@@ -14,10 +17,12 @@ use tokio_tungstenite::{
 };
 
 use super::control_write::{
-    complete_registration, fresh_driver, read_frame, send_welcome, start_attempt,
+    complete_registration, expect_capabilities, fresh_driver, read_frame, send_welcome,
+    start_attempt,
 };
 use super::{Control, HeartbeatFixture, elapsed_tick, test_settings};
 use crate::{
+    central_call_lane::{CallSettlement, CentralCallSubmission},
     driver_wait::{DriverWait, observe_driver_waits},
     lane_writer::tests::BufferedFixture,
     link_driver::SocketAttemptTiming,
@@ -177,4 +182,102 @@ async fn a_registered_socket_is_idle_only_while_no_heartbeat_waits_for_its_pong(
     assert_eq!(*waits.borrow(), DriverWait::Idle);
     shutdown_tx.send_replace(true);
     let _ = drive.await;
+}
+
+#[tokio::test]
+async fn a_written_typed_central_call_keeps_the_driver_busy_until_its_reply() {
+    // Arrange: a registered, idle socket.
+    let fixture = HeartbeatFixture::new();
+    let (lane, mut owner) = link_lane_channel();
+    let calls = lane.central_calls();
+    calls.attach_clock(fixture.clock.clone());
+    let mut driver = fresh_driver(&fixture, 1);
+    let attempt = start_attempt(&mut driver, 1);
+    let (_settings_tx, mut settings) = watch::channel(test_settings());
+    let (shutdown_tx, mut shutdown) = watch::channel(false);
+    let mut control = Control {
+        settings: &mut settings,
+        shutdown: &mut shutdown,
+        observed: test_settings(),
+    };
+    let BufferedFixture {
+        socket,
+        peer,
+        boundary,
+        ..
+    } = BufferedFixture::with_clock(fixture.clock.clone(), 1024).await;
+    let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    let (published, waits) = watch::channel(DriverWait::Busy);
+    let mut drive = Box::pin(observe_driver_waits(
+        published,
+        driver.drive_socket(
+            socket,
+            &attempt,
+            &1,
+            SocketAttemptTiming {
+                started: elapsed_tick(0),
+                writes: &boundary,
+            },
+            &mut control,
+            &mut owner,
+        ),
+    ));
+    send_welcome(&mut peer, &fixture, 120).await;
+    assert!(drive.as_mut().now_or_never().is_none());
+    complete_registration(&mut peer).await;
+    assert!(drive.as_mut().now_or_never().is_none());
+    expect_capabilities(&mut peer).await;
+    assert_eq!(*waits.borrow(), DriverWait::Idle);
+
+    // Act: a typed Central call is submitted and the driver writes it.
+    let CentralCallSubmission::Accepted(receipt) =
+        calls.submit(end_session_call(), elapsed_tick(10))
+    else {
+        panic!("the registered socket must accept the typed call");
+    };
+    assert!(drive.as_mut().now_or_never().is_none());
+    let LinkFrame::Data(DataFrame::CallCentral { correlation_id, .. }) =
+        read_frame(&mut peer).await
+    else {
+        panic!("the driver must write the typed call");
+    };
+
+    // Assert: the written call waits for Central's reply, so the driver is busy.
+    assert_eq!(*waits.borrow(), DriverWait::Busy);
+
+    // Act: Central answers the call.
+    let reply = serde_json::from_value(serde_json::json!({
+        "call": "endFleetSession",
+        "envelope": {"target": ORGANIZATION, "body": {"result": "noSuchSession"}}
+    }))
+    .unwrap();
+    let answer = LinkFrame::Data(DataFrame::CentralCallReply {
+        correlation_id,
+        result: Box::new(TypedCallResult::Answered { reply }),
+    });
+    let wire = encode_text(&answer, FrameDirection::ToRouter).unwrap();
+    peer.send(Message::Text(wire.into())).await.unwrap();
+    assert!(drive.as_mut().now_or_never().is_none());
+
+    // Assert: the call is settled and the driver is idle again.
+    assert!(matches!(
+        receipt.resolve().now_or_never(),
+        Some(CallSettlement::Answered(_))
+    ));
+    assert_eq!(*waits.borrow(), DriverWait::Idle);
+    shutdown_tx.send_replace(true);
+    let _ = drive.await;
+}
+
+const ORGANIZATION: &str = "019f0000-0000-7000-8000-000000000001";
+
+fn end_session_call() -> MacWorkCall {
+    EndFleetSessionRpc::work_request(
+        serde_json::from_value(serde_json::json!(ORGANIZATION)).unwrap(),
+        serde_json::from_value(serde_json::json!({
+            "target": {"kind": "centralId", "sessionId": "019f0000-0000-7000-8000-000000000002", "attachmentGeneration": 1},
+            "cause": {"kind": "givenUp"}
+        }))
+        .unwrap(),
+    )
 }

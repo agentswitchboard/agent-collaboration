@@ -169,9 +169,11 @@ where
             let can_offer = admitted_lane.can_offer();
             let read_admission = admitted_lane.read_admission();
             #[cfg(feature = "driver-waits")]
-            crate::driver_wait::publish_driver_wait(
-                self.serving_wait(acquiring.is_some(), admitted_lane),
-            );
+            crate::driver_wait::publish_driver_wait(self.serving_wait(
+                attempt,
+                acquiring.is_some(),
+                admitted_lane,
+            ));
             let calls = can_write_work.then_some((&admitted_lane.calls, attempt));
             let mac_calls = &mut admitted_lane.mac_calls;
             let input = control
@@ -378,10 +380,12 @@ where
     /// What the serving driver waits for as it parks on its socket: its registration's retry
     /// while no heartbeat waits for its pong; idle when nothing of its own is in flight;
     /// otherwise busy. A renewal is scheduled (nothing in flight) exactly when the next link
-    /// deadline is that schedule, before the authority's own deadline.
+    /// deadline is that schedule, before the authority's own deadline. Typed Central calls
+    /// are their own queue: one still unsettled on this socket keeps the driver busy.
     #[cfg(feature = "driver-waits")]
     fn serving_wait(
         &self,
+        attempt: &ConnectionAttempt,
         acquiring_lease: bool,
         admitted_lane: &AdmittedSocketLane<'_>,
     ) -> crate::driver_wait::DriverWait {
@@ -407,6 +411,7 @@ where
             && !acquiring_lease
             && !self.client.heartbeat_unanswered()
             && !self.client.calls_unanswered()
+            && !admitted_lane.calls.has_unsettled_call(attempt)
             && admitted_lane.reply_deadline().is_none()
             && admitted_lane.mac_calls.open_call_count() == 0
             && !admitted_lane.mac_calls.has_ready_answer();

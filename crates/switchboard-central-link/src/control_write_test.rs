@@ -31,7 +31,7 @@ use crate::{
     lease_source::LeaseSource,
     link_driver::{Control, DriverSettings, Interrupted, SocketAttemptTiming},
     link_lane::link_lane_channel,
-    link_policy::{LeaseVersion, LeaseWindow, LinkInput},
+    link_policy::{LeaseVersion, LeaseWindow, LinkInput, LinkStatus},
     wire_write_fence::WireWriteFence,
 };
 
@@ -325,6 +325,8 @@ async fn check_finish_boundary(refusal: bool, lifetime_seconds: u64) {
     assert!(!fixture.clock.has_not_due_check_now(finish));
     probe.cross_after_pending_timer.set(Some(finish));
     transport.remaining.store(1024, Ordering::Relaxed);
+    let mut publications = announcement_ending::StatusPublications::watch(&fixture.status);
+    publications.arm();
     let outcome = drive.as_mut().now_or_never();
     assert_eq!(fixture.clock.monotonic_now(), finish);
     assert_eq!(
@@ -333,6 +335,11 @@ async fn check_finish_boundary(refusal: bool, lifetime_seconds: u64) {
         "zero continuation bytes at the finish boundary (refusal={refusal}, authority={lifetime_seconds}s)"
     );
     assert!(matches!(outcome, Some(Ok(()))));
+    let first = publications.first();
+    assert!(
+        refusal || !matches!(first, Some(LinkStatus::Connected { .. })),
+        "a socket whose announcement failed at its boundary is never published Connected: {first:?}"
+    );
     drop(drive);
     assert!(transport.boundary.must_discard());
     assert!(lane.watch_admitted().borrow().is_none());
