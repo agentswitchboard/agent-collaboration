@@ -1,106 +1,103 @@
 use super::*;
-use central_engine_model::check_transitions;
+use central_engine_model::{IdSource, check_transitions};
 use central_engine_test_support::timer::{ReplayIds, context, target, time};
 
-#[hegel::test]
-fn wake_sequences_are_deterministic_declared_and_finish_once(case: hegel::TestCase) {
-    use hegel::generators as gs;
-    let mut state = match case.draw(gs::integers::<u8>().max_value(2)) {
-        0 => State::Active(wake()),
-        1 => State::Done,
-        _ => State::Disabled,
-    };
-    let mut fired = 0;
-    for step in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(50)) {
-        let now = time(case.draw(gs::integers::<i64>().min_value(0).max_value(10_080)));
-        let event = match case.draw(gs::integers::<u8>().max_value(3)) {
-            0 => Event::Due {
-                occurrence: time(5),
-            },
-            1 => Event::Due {
-                occurrence: time(case.draw(gs::integers::<i64>().min_value(0).max_value(10_080))),
-            },
-            _ => Event::Cancel,
-        };
-        match central_engine_test_support::checked_step::<WakeTimer>(
-            &state,
-            event,
-            now,
-            u64::from(step),
-        ) {
-            Ok((next, effects)) => {
-                fired += effects.len();
-                assert!(fired <= 1, "one wake can queue only one message");
-                state = next;
-            }
-            Err(
-                TransitionError::Domain(_)
-                | TransitionError::NotAllowed { .. }
-                | TransitionError::Stale,
-            ) => {}
-        }
+struct InvalidIds;
+
+impl IdSource for InvalidIds {
+    fn next_id(&mut self) -> uuid::Uuid {
+        uuid::Uuid::nil()
     }
 }
 
 #[test]
-fn every_wake_state_event_pair_matches_the_declared_edges() {
-    let cases = [State::Active(wake()), State::Done, State::Disabled]
-        .into_iter()
-        .flat_map(|state| {
-            [
-                Event::Due {
-                    occurrence: time(5),
-                },
-                Event::Cancel,
-            ]
-            .into_iter()
-            .map(move |event| (state.clone(), event))
-        });
+fn every_wake_state_event_and_id_version_has_an_exact_result() {
+    assert_wake_results_at(4);
+    assert_wake_results_at(10);
+}
+
+fn assert_wake_results_at(minute: i64) {
+    let now = time(minute);
+    let row = wake();
+    let active = State::Active(row.clone());
+    let due = Event::Due {
+        occurrence: time(5),
+    };
+    let other_due = Event::Due {
+        occurrence: time(10),
+    };
+    let stale = || Err(TransitionError::Stale);
+    let finished = || Err(TransitionError::Domain(TimerRefusal::AlreadyFinished));
+    let cancelled = || Ok((State::Disabled, vec![]));
+    let queued = Ok((
+        State::Done,
+        vec![Effect::QueueMessage(mail::MessageRecord {
+            message_id: "01890f2e-7b4c-7cc0-98c4-000000000010".parse().unwrap(),
+            sender: mail::MessageSender::Central,
+            target: row.target,
+            body: mail::MessageBody::Wake {
+                wake_id: row.id,
+                text: row.text,
+                delivery: None,
+                generation_guard: None,
+            },
+            state: mail::MessageState::Queued,
+            source: None,
+            created_at: now,
+            updated_at: now,
+        })],
+    ));
+    let cases = [
+        (
+            active.clone(),
+            due.clone(),
+            queued,
+            Err(TransitionError::Domain(TimerRefusal::InvalidIdentifier)),
+        ),
+        (active.clone(), other_due.clone(), stale(), stale()),
+        (active, Event::Cancel, cancelled(), cancelled()),
+        (State::Done, due.clone(), stale(), stale()),
+        (State::Done, other_due.clone(), stale(), stale()),
+        (State::Done, Event::Cancel, finished(), finished()),
+        (State::Disabled, due, stale(), stale()),
+        (State::Disabled, other_due, stale(), stale()),
+        (State::Disabled, Event::Cancel, finished(), finished()),
+    ];
+
+    for (state, event, expected_v7, expected_invalid) in &cases {
+        for _ in 0..2 {
+            let actual =
+                WakeTimer::transition(state, event.clone(), &mut context(minute, &mut ReplayIds));
+            assert_eq!(
+                &actual,
+                expected_v7,
+                "{state:?} + {} (v7)",
+                event.event_tag()
+            );
+        }
+        let actual = WakeTimer::transition(
+            state,
+            event.clone(),
+            &mut Context {
+                now,
+                ids: &mut InvalidIds,
+            },
+        );
+        assert_eq!(
+            &actual,
+            expected_invalid,
+            "{state:?} + {} (invalid id)",
+            event.event_tag()
+        );
+    }
+
     assert_eq!(
-        check_transitions::<WakeTimer>(cases, &mut context(5, &mut ReplayIds)),
+        check_transitions::<WakeTimer>(
+            cases.into_iter().map(|(state, event, _, _)| (state, event)),
+            &mut context(minute, &mut ReplayIds),
+        ),
         Ok(())
     );
-}
-
-#[test]
-fn wake_effects_replay_identifiers_and_a_moved_or_finished_due_is_stale() {
-    let state = State::Active(wake());
-    let fire = || {
-        WakeTimer::transition(
-            &state,
-            Event::Due {
-                occurrence: time(5),
-            },
-            &mut context(4, &mut ReplayIds),
-        )
-        .unwrap()
-    };
-    let first = fire();
-    let second = fire();
-    assert!(matches!(first.0, State::Done));
-    let [Effect::QueueMessage(first)] = first.1.as_slice() else {
-        panic!("one wake message");
-    };
-    let [Effect::QueueMessage(second)] = second.1.as_slice() else {
-        panic!("one wake message");
-    };
-    assert_eq!(first, second);
-    assert_eq!(
-        first.message_id.as_str(),
-        "01890f2e-7b4c-7cc0-98c4-000000000010"
-    );
-    for state in [state, State::Done, State::Disabled] {
-        assert!(matches!(
-            WakeTimer::transition(
-                &state,
-                Event::Due {
-                    occurrence: time(10)
-                },
-                &mut context(10, &mut ReplayIds)
-            ),
-            Err(TransitionError::Stale)
-        ));
-    }
 }
 
 fn wake() -> WakeRow {
