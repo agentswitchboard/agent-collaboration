@@ -1,4 +1,5 @@
 //! Compose client-specific message routes behind one Host-owned router.
+use crate::host_push_delivery::HostTextRoutes;
 use crate::{ClaudeCodePeerDeliveryRoute, ExternalProviderSupervisor, ProviderAcpDeliveryRoute};
 use claude_code_peer_messaging::{ClaudeCodePeerSocket, ClaudeCodeSessionRegistry};
 use collaboration_contracts::SessionDeliveryRoute;
@@ -13,6 +14,8 @@ use tokio::sync::Mutex;
 pub(crate) struct SessionMessageRouteComposition {
     pub(crate) router: Arc<SessionDeliveryRouter>,
     pub(crate) provider_route: Option<Arc<ProviderAcpDeliveryRoute>>,
+    /// The same Codex and Claude Code routes, for pushing inbox notices and wakes.
+    pub(crate) host_text_routes: HostTextRoutes,
 }
 
 pub(crate) struct SessionMessageRouteInputs {
@@ -40,25 +43,29 @@ pub(crate) fn compose_session_message_routes(
         peer_registry_directory,
     } = inputs;
     let service_id = native_backend.endpoint.service_id.clone();
-    let codex_route: Arc<dyn SessionDeliveryRoute> =
-        Arc::new(collaboration_runtime::CodexAppServerDeliveryRoute::new(
-            service_id.clone(),
-            directory.clone(),
-            native_backend,
-            unmaterialized_threads,
-        ));
+    let codex_endpoint = native_backend.endpoint.clone();
+    let codex_route = Arc::new(collaboration_runtime::CodexAppServerDeliveryRoute::new(
+        service_id.clone(),
+        directory.clone(),
+        native_backend,
+        unmaterialized_threads,
+    ));
+    let claude_peer_socket = Arc::new(ClaudeCodePeerSocket::new(peer_registry_directory.clone()));
     let peer_route = Arc::new(ClaudeCodePeerDeliveryRoute::new(
         EndpointRef {
             service_id: service_id.clone(),
             endpoint_id: EndpointId::try_from("claude-local".to_owned())
                 .map_err(io::Error::other)?,
         },
-        Arc::new(ClaudeCodeSessionRegistry::new(
-            peer_registry_directory.clone(),
-        )),
-        Arc::new(ClaudeCodePeerSocket::new(peer_registry_directory)),
+        Arc::new(ClaudeCodeSessionRegistry::new(peer_registry_directory)),
+        Arc::clone(&claude_peer_socket),
     ));
-    let mut routes = vec![codex_route];
+    let host_text_routes = HostTextRoutes {
+        codex_route: Arc::clone(&codex_route),
+        codex_endpoint,
+        claude_peer_socket,
+    };
+    let mut routes: Vec<Arc<dyn SessionDeliveryRoute>> = vec![codex_route];
     let provider_route = match (provider_supervisor, provider_store) {
         (Some(supervisor), Some(store)) => {
             let route = Arc::new(ProviderAcpDeliveryRoute::new(
@@ -84,6 +91,7 @@ pub(crate) fn compose_session_message_routes(
     Ok(SessionMessageRouteComposition {
         router: Arc::new(SessionDeliveryRouter::new(routes)),
         provider_route,
+        host_text_routes,
     })
 }
 

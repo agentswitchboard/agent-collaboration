@@ -41,6 +41,7 @@ pub(super) struct HostMessageInventory {
     pub(super) provider_supervisor: Option<Arc<crate::ExternalProviderSupervisor>>,
     pub(super) provider_cache_warms: Vec<Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
     pub(super) claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
+    pub(super) host_text_routes: crate::host_push_delivery::HostTextRoutes,
     pub(super) antigravity_conversations_directory: Option<PathBuf>,
     pub(super) mcp_tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
 }
@@ -100,6 +101,7 @@ pub(super) async fn start_message_services(
     let service_id = inventories.service_id.clone();
     let events = Arc::new(HostCustodyEvents);
     let provider_store_for_warm = inventories.provider_store.clone();
+    let claude_sessions_for_push = Arc::clone(&inventories.claude_code_sessions);
     let interactive_sessions = Arc::new(std::sync::OnceLock::new());
     let directory = Arc::new(
         CombinedRecipientSessionDirectory::new(RecipientSessionSources {
@@ -155,29 +157,26 @@ pub(super) async fn start_message_services(
     // through this slot and answers `Failed` (Central re-offers) until it is installed.
     let notice_credentials: crate::external_provider_supervisor::NoticeCredentials = Arc::default();
     if let Some(supervisor) = &inventories.provider_supervisor {
-        events = events.with_approval_notice_delivery(
-            supervisor.approval_notice_delivery_port(Arc::clone(&notice_credentials)),
-        );
-        let notice_supervisor = supervisor.clone();
-        let wake_supervisor = supervisor.clone();
-        let wake_proof = proof_provider.clone();
-        let machine_label = inventories.machine_label;
         events = events
-            .with_remote_create_executor(supervisor.remote_create_executor())
-            .with_managed_notice(move |machine| {
-                Arc::new(crate::ManagedAcpNoticeAdapter::new(
-                    notice_supervisor.clone(),
-                    machine.clone(),
-                ))
-            })
-            .with_wake_delivery(move |machine| {
-                wake_supervisor.wake_delivery_port(
-                    machine.clone(),
-                    machine_label.clone(),
-                    wake_proof.clone(),
-                )
-            });
+            .with_approval_notice_delivery(
+                supervisor.approval_notice_delivery_port(Arc::clone(&notice_credentials)),
+            )
+            .with_remote_create_executor(supervisor.remote_create_executor());
     }
+    // Notices and wakes reach Codex threads and Claude Code terminals whether or not
+    // managed providers run; a managed ACP owner, when there is one, is asked first.
+    let push = Arc::new(crate::host_push_delivery::HostPushDelivery {
+        provider_supervisor: inventories.provider_supervisor.clone(),
+        routes: inventories.host_text_routes,
+        claude_sessions: claude_sessions_for_push,
+        machine_label: inventories.machine_label,
+        proof_provider: proof_provider.clone(),
+        clock: clock.clone(),
+    });
+    let wake_push = Arc::clone(&push);
+    events = events
+        .with_managed_notice(move |machine| push.notice_port(machine))
+        .with_wake_delivery(move |machine| wake_push.wake_port(machine));
     let key_custody = startup.session_key_custody();
     let router_root = startup.router_root().to_owned();
     let system = startup

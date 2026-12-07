@@ -4,38 +4,10 @@
 use super::*;
 use collaboration_protocol::{MAX_PUSH_LINE_BYTES, RouterLink};
 use provider_session_machines::session_turn_machine::TurnId;
-use std::future::ready;
-use switchboard_coordination_ports::wake_tools::{WakeOperationFuture, WakeToolRefusal};
-use switchboard_message_system::wake_tool_port::{LocalSessionCentralProof, SessionSecret};
 
 const MACHINE: &str = "019a0000-0000-7000-8000-000000000010";
 const GENERATION: &str = "019a0000-0000-7000-8000-000000000011";
 const OTHER: &str = "019a0000-0000-7000-8000-000000000012";
-
-#[derive(Clone, Copy)]
-enum Proof {
-    Issued(&'static str),
-    None,
-    Unavailable,
-}
-
-impl LocalSessionProofProvider for Proof {
-    fn proof_for<'call>(
-        &'call self,
-        caller: &'call AdmittedLocalSession,
-    ) -> WakeOperationFuture<'call, Option<LocalSessionCentralProof>> {
-        assert_eq!(caller.address().session_id.as_str(), "managed");
-        Box::pin(ready(match self {
-            Self::Issued(id) => Ok(Some(LocalSessionCentralProof {
-                organization_id: MACHINE.to_owned().try_into().unwrap(),
-                central_session_id: id.parse().unwrap(),
-                secret: SessionSecret::from_bytes(&[12; 32]),
-            })),
-            Self::None => Ok(None),
-            Self::Unavailable => Err(WakeToolRefusal::TransportUnavailable),
-        }))
-    }
-}
 
 fn wake_request(text: &str) -> WakeDeliveryRequest {
     WakeDeliveryRequest {
@@ -128,27 +100,24 @@ fn assert_wake_line(request: &WakeDeliveryRequest, rendered: &str) -> RouterLink
 }
 
 #[tokio::test]
-async fn guarded_wakes_require_the_current_central_session_and_distinguish_unavailability() {
-    let machine = MACHINE.parse().unwrap();
-    let mut request = wake_request("check the job");
-    let unknown = Err(WakeHandoverOutcome::Refused(MessageRefusal::UnknownSession));
-    for (proof, expected) in [
-        (Proof::Issued(GENERATION), Ok(())),
-        (Proof::Issued(OTHER), unknown),
-        (Proof::None, unknown),
-        (Proof::Unavailable, Err(WakeHandoverOutcome::Deferred)),
+async fn a_session_without_a_live_managed_owner_is_left_to_the_next_harness() {
+    // Arrange: a supervisor that owns no session at all.
+    let (_store, supervisor) =
+        crate::push_delivery_test_support::supervisor_without_sessions().await;
+    let tier = supervisor.wake_delivery_tier(
+        MACHINE.parse().unwrap(),
+        "Build Mac".to_owned().try_into().unwrap(),
+    );
+    // Act and assert: the ACP tier passes the wake on instead of deferring it.
+    for mode in [
+        MessageDelivery::Auto,
+        MessageDelivery::Queue,
+        MessageDelivery::Steer,
     ] {
-        assert_eq!(check_generation(&machine, &proof, &request).await, expected);
+        let mut request = wake_request("check the job");
+        request.delivery = mode;
+        assert_eq!(tier.offer_wake(&request).await, WakeTierOutcome::NotMine);
     }
-    request.generation_guard = None;
-    assert_eq!(
-        check_generation(&machine, &Proof::Unavailable, &request).await,
-        Ok(())
-    );
-    assert_eq!(
-        check_generation(&OTHER.parse().unwrap(), &Proof::None, &request).await,
-        unknown
-    );
 }
 
 #[test]
