@@ -52,14 +52,19 @@ each send, so a fault overwritten within one driver turn is still seen.
 The `simulated_link::transient_status_cases` cases run the same rig against
 Sign-in answering 429, 500, 502, 503 or 504 with an empty, HTML or 70 KiB page
 (R46). The dial loop waits the named `Retry-After` (at least one second) or 30
-seconds and never faults; a welcomed socket whose renewal meets one keeps
-serving until its existing deadline and asks again only once both the deadline
-and the named retry have passed. A rotation whose answer was lost converges on
-the same successor when the backed-off retry lands exactly on the inclusive
-edge of a 300-second replay window and retires the enrollment one second past
-it. The welcomed-socket cases run both 503 and 429. `400 invalid_client` retires the
-enrollment; `501`, a malformed `200` and an oversized `200` fault the link
-without another request.
+seconds and never faults. A rotation whose answer was lost converges on the same
+successor when the backed-off retry lands exactly on the inclusive edge of a
+300-second replay window and retires the enrollment one second past it.
+`400 invalid_client` retires the enrollment; `501`, a malformed `200` and an
+oversized `200` fault the link without another request.
+
+The `simulated_link::welcomed_renewal_cases` cases run the same histories on an
+already welcomed socket. A renewal meeting 503 or 429, with a short, long or
+absent `Retry-After`, keeps serving until the existing deadline and asks again
+only once both the deadline and any named retry have passed. A renewal whose
+rotation answer was lost holds the socket to its deadline; the redial's retry
+then lands exactly on the replay window's edge and keeps the same successor, or
+one second past it and retires the enrollment.
 
 The `custody_cases::recovery_cases::eviction_simulation_cases` cases evict the
 socket repeatedly while a status call's answer or a delivery offer is in flight,

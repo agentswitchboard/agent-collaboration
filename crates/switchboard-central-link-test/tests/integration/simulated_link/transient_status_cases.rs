@@ -5,16 +5,14 @@
 //! store, and ends on the real Central over Turmoil TCP.
 //!
 //! The dial loop waits the named `Retry-After` (at least one second) or the
-//! 30-second fallback. A welcomed socket whose renewal meets a transient answer
-//! keeps serving on its existing lease and does not ask again before that
-//! lease's deadline. The scripted Sign-in's 300-second replay window decides
+//! 30-second fallback. The scripted Sign-in's 300-second replay window decides
 //! whether a retry after a lost rotation converges or retires the enrollment.
+//! The welcomed-socket histories are in `welcomed_renewal_cases`.
 
 use std::time::Duration;
 
 use central_link_client::{EnrollmentEnd, LinkFault};
 use router_clock::ClockInstant;
-use switchboard_central_link::link_policy::LinkStatus;
 use switchboard_machine_enrollment::EnrollmentEnd as StoredEnding;
 
 use super::{
@@ -29,22 +27,16 @@ use super::{
     },
 };
 
-const REPLAY_WINDOW: Duration = Duration::from_secs(300);
-const SECOND_REFRESH: &str = "sim-refresh-2";
+/// The scripted Sign-in's inclusive replay window for a replaced token.
+pub(super) const REPLAY_WINDOW: Duration = Duration::from_secs(300);
 /// The dial loop's floor under a `Retry-After` of zero.
 const MIN_LEASE_RETRY: Duration = Duration::from_secs(1);
-/// Central's welcome deadline for the fixture's 600-second access token, and
-/// the link's renewal 60 seconds before it.
-const WELCOME_LIFETIME: Duration = Duration::from_secs(600);
-const RENEWAL_LEAD: Duration = Duration::from_secs(60);
-/// The link client's heartbeat cadence; the socket wakes at least this often.
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
-/// The link client's first redial backoff after its socket closes.
-const FIRST_REDIAL: Duration = Duration::from_secs(1);
-/// The longest redial backoff the link client may add after its socket closes.
-const REDIAL_ALLOWANCE: Duration = Duration::from_secs(30);
 
-const fn transient(status: u16, retry_after: Option<u64>, page: GatewayPage) -> SignInStep {
+pub(super) const fn transient(
+    status: u16,
+    retry_after: Option<u64>,
+    page: GatewayPage,
+) -> SignInStep {
     SignInStep::Transient {
         status,
         retry_after,
@@ -182,124 +174,6 @@ fn a_lost_rotation_retried_one_second_past_the_replay_window_retires_the_enrollm
         assert_ended_and_never_redialed(&mut rig).await;
         rig.close().await;
     });
-}
-
-/// The refused renewal left the socket welcomed on its existing lease, the
-/// stored secret unchanged, and no fault published.
-async fn assert_still_welcomed(rig: &mut RenewalRig) {
-    let status = rig.current_status();
-    assert!(matches!(status, LinkStatus::Connected { .. }), "{status:?}");
-    rig.assert_never_faulted().await;
-    rig.assert_stored_refresh(2, ROTATED_REFRESH).await;
-    assert_eq!(rig.dials(), 1);
-    rig.sign_in.assert_quiet();
-}
-
-/// The welcomed socket's renewal meets a transient `status`, naming
-/// `retry_after` or nothing. The socket keeps serving on its existing lease and
-/// asks for nothing more until that lease's deadline; then the dial loop asks
-/// again once both the deadline and any named retry have passed.
-fn welcomed_renewal_case(status: u16, retry_after: Option<u64>) {
-    run_renewal_case(42, move |clock, central| async move {
-        let steps = vec![
-            SignInStep::Answer,
-            transient(status, retry_after, GatewayPage::Html),
-            SignInStep::Answer,
-        ];
-        let mut rig = RenewalRig::start(clock, central, config(REPLAY_WINDOW, steps)).await;
-        let first = rig.sign_in.next_exchange().await;
-        assert_exchange(
-            &first,
-            INITIAL_REFRESH,
-            FamilyEffect::Rotated,
-            Delivery::Answered,
-        );
-        rig.wait_connected().await;
-        rig.wait_lease_settled(1).await;
-        let deadline = first.at.after(WELCOME_LIFETIME);
-        let renewal_at = first.at.after(WELCOME_LIFETIME - RENEWAL_LEAD);
-        // One jump: the socket sends at most one heartbeat on the way, and
-        // Central answers it while the case waits on real I/O below.
-        rig.advance_to(renewal_at);
-
-        let renewal = rig.sign_in.next_exchange().await;
-        assert_eq!(renewal.at, renewal_at);
-        assert_exchange(
-            &renewal,
-            ROTATED_REFRESH,
-            FamilyEffect::None,
-            Delivery::Unavailable,
-        );
-        rig.wait_lease_settled(2).await;
-        assert_still_welcomed(&mut rig).await;
-
-        // Past the named retry for a short `Retry-After`, still before the
-        // deadline: the socket wakes and asks Sign-in for nothing.
-        rig.advance_to(renewal_at.after(HEARTBEAT_INTERVAL));
-        rig.wait_for_driver_poll().await;
-        assert_eq!(rig.acquisitions(), 2, "the refused renewal was retried");
-        assert_still_welcomed(&mut rig).await;
-
-        rig.advance_to(deadline);
-        let left = rig.wait_left_connected().await;
-        assert!(matches!(left, LinkStatus::Connecting), "{left:?}");
-        let backoff_until = renewal_at.after(Duration::from_secs(retry_after.unwrap_or(0)));
-        let renewed = rig
-            .advance_until_exchange(backoff_until.max(deadline).after(REDIAL_ALLOWANCE))
-            .await;
-        if backoff_until > deadline {
-            assert_eq!(
-                renewed.at, backoff_until,
-                "the named retry outlasts the lease"
-            );
-        } else {
-            assert_eq!(
-                renewed.at,
-                deadline.after(FIRST_REDIAL),
-                "the lease deadline, not the elapsed retry, decides the next request"
-            );
-        }
-        assert_exchange(
-            &renewed,
-            ROTATED_REFRESH,
-            FamilyEffect::Rotated,
-            Delivery::Answered,
-        );
-        rig.wait_connected().await;
-        rig.assert_stored_refresh(3, SECOND_REFRESH).await;
-        assert_eq!(
-            rig.sign_in.family().await,
-            FamilySnapshot {
-                current: SECOND_REFRESH.to_owned(),
-                rotations: 2,
-                revoked: false,
-            }
-        );
-        rig.assert_never_faulted().await;
-        rig.sign_in.assert_script_spent().await;
-        rig.sign_in.assert_quiet();
-        rig.close().await;
-    });
-}
-
-#[test]
-fn a_renewal_retry_shorter_than_the_remaining_lease_waits_for_the_deadline() {
-    welcomed_renewal_case(503, Some(10));
-}
-
-#[test]
-fn a_renewal_retry_longer_than_the_remaining_lease_outlasts_the_deadline() {
-    welcomed_renewal_case(503, Some(90));
-}
-
-#[test]
-fn a_rate_limited_renewal_with_no_named_retry_waits_for_the_deadline() {
-    welcomed_renewal_case(429, None);
-}
-
-#[test]
-fn a_rate_limited_renewal_naming_a_retry_past_the_deadline_outlasts_it() {
-    welcomed_renewal_case(429, Some(90));
 }
 
 #[test]

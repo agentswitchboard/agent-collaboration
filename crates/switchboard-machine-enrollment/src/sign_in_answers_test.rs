@@ -259,8 +259,34 @@ fn refusals_malformed_grants_and_excluded_statuses_stay_terminal() {
     }
 }
 
-#[hegel::test(test_cases = 200)]
-fn generated_statuses_are_unavailable_exactly_for_the_transient_set(case: hegel::TestCase) {
+/// What the generated campaign actually drew, counted across every case.
+#[derive(Debug, Default)]
+struct GeneratedReach {
+    /// Per entry of `TRANSIENT`, in order.
+    transient: [usize; 5],
+    non_transient: usize,
+    retry_named: usize,
+    retry_absent: usize,
+}
+
+#[test]
+fn generated_statuses_are_unavailable_exactly_for_the_transient_set() {
+    // Act
+    let mut reach = GeneratedReach::default();
+    hegel::Hegel::new(|case: hegel::TestCase| check_generated_status(&case, &mut reach))
+        .settings(hegel::Settings::new().test_cases(200))
+        .run();
+
+    // Assert: the campaign reached every transient status, a non-transient
+    // status, and both a named and an absent `Retry-After`.
+    eprintln!("generated decoder reach: {reach:?}");
+    assert!(reach.transient.iter().all(|count| *count > 0), "{reach:?}");
+    assert!(reach.non_transient > 0, "{reach:?}");
+    assert!(reach.retry_named > 0, "{reach:?}");
+    assert!(reach.retry_absent > 0, "{reach:?}");
+}
+
+fn check_generated_status(case: &hegel::TestCase, reach: &mut GeneratedReach) {
     use hegel::generators as gs;
 
     let status = if case.draw(gs::booleans()) {
@@ -273,6 +299,19 @@ fn generated_statuses_are_unavailable_exactly_for_the_transient_set(case: hegel:
         .draw(gs::booleans())
         .then(|| Duration::from_secs(case.draw(gs::integers::<u64>().max_value(86_400))));
     let expected = TRANSIENT.contains(&status);
+    match TRANSIENT
+        .iter()
+        .zip(reach.transient.iter_mut())
+        .find(|(transient, _)| **transient == status)
+    {
+        Some((_, count)) => *count += 1,
+        None => reach.non_transient += 1,
+    }
+    if retry.is_some() {
+        reach.retry_named += 1;
+    } else {
+        reach.retry_absent += 1;
+    }
 
     // A transient status is unavailable with exactly the named delay; any other
     // status is never unavailable, whatever delay it would carry.
