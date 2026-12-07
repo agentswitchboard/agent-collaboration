@@ -4,8 +4,9 @@ use std::{io::Write, path::Path};
 use central_person_link_client::{
     PersonLinkClient,
     workspaces::{
-        CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult,
-        OrganizationWorkspace, OrganizationWorkspaceState,
+        CallerWorkspaceMembership, CreateOrganizationWorkspaceRefusal,
+        CreateOrganizationWorkspaceResult, OrganizationWorkspaceListEntry,
+        OrganizationWorkspaceState,
     },
 };
 
@@ -174,7 +175,7 @@ pub(super) async fn list_with_client(
 
 #[cfg(any(target_os = "macos", test))]
 fn write_workspaces(
-    workspaces: &[OrganizationWorkspace],
+    workspaces: &[OrganizationWorkspaceListEntry],
     json: bool,
     stdout: &mut impl Write,
 ) -> Result<(), CentralCommandError> {
@@ -190,18 +191,35 @@ fn write_workspaces(
         writeln!(stdout, "No workspaces.")?;
         return Ok(());
     }
-    for (index, workspace) in workspaces.iter().enumerate() {
+    for (index, entry) in workspaces.iter().enumerate() {
+        let workspace = &entry.workspace;
         if index > 0 {
             writeln!(stdout)?;
         }
         writeln!(stdout, "Workspace ID: {}", workspace.workspace_id)?;
         writeln!(stdout, "Name: {}", workspace.name.as_str())?;
         writeln!(stdout, "State: {}", workspace_state_label(workspace.state))?;
+        writeln!(
+            stdout,
+            "Membership: {}",
+            membership_label(entry.caller_membership)
+        )?;
         if !workspace.description.as_str().is_empty() {
             writeln!(stdout, "Description: {}", workspace.description.as_str())?;
         }
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+const fn membership_label(membership: CallerWorkspaceMembership) -> &'static str {
+    match membership {
+        CallerWorkspaceMembership::ActiveManager => "manager",
+        CallerWorkspaceMembership::ActiveOperator => "operator",
+        CallerWorkspaceMembership::ActiveMember => "member",
+        CallerWorkspaceMembership::JoinPending => "request to join pending",
+        CallerWorkspaceMembership::NotMember => "not a member",
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]

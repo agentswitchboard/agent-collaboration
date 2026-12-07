@@ -9,7 +9,7 @@ use std::{
 use approval_request_protocol::{
     Answer, ApprovalDecideReply, ApprovalListFilter, ApprovalListReply, ApprovalReadReply,
     ApprovalRequestId, ApprovalSummaryState, DecidedBy, DeliverEndingReply, Ending, GiverDecision,
-    OfferedOptionId, ProviderAnswer, Raise, SessionCallDecision,
+    OfferedOptionId, ProviderAnswer, Raise,
 };
 use central_link_protocol::{
     CentralCall, DataFrame, LinkFrame, MacCallKind, PersonLinkCloseCode,
@@ -26,8 +26,9 @@ use central_person_link_client::{
 use central_storage::{SqlValue, Statement};
 use collaboration_central_conformance::{
     approval_link_scenarios::{
-        ROUTER_RUN, announce_mac_calls, answer_ending, heartbeat, held_start, next_ending, raise,
-        receive_frame, register_run, require_receipt,
+        ROUTER_RUN, announce_mac_calls, answer_ending, bound_provider, heartbeat, next_ending,
+        provider_ask, raise, receive_frame, register_run, require_receipt, seeded_allow,
+        seeded_decided,
     },
     approval_provider_scenarios::{ProviderAsk, create_bound, provider_raise},
     signin_fixtures::{
@@ -44,6 +45,7 @@ use fleet_runtime::PausePoint;
 use reqwest_websocket::WebSocket;
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::{Value, json};
+use workspace_ids::CentralSessionId;
 use workspace_ids::RequestId;
 
 use super::PERSON;
@@ -73,10 +75,20 @@ async fn seed(holder: &mut WebSocket, target: &ApprovalHolderTarget, request: Ra
     request
 }
 
+/// Binds the provider session whose asks a test seeds (`initiative/D120`).
+async fn bind(holder: &mut WebSocket, target: &ApprovalHolderTarget) -> CentralSessionId {
+    bound_provider(holder, &target.organization_id)
+        .await
+        .unwrap()
+}
+
+/// One seeded provider approval on the holder's run.
+fn ask(target: &ApprovalHolderTarget, provider: &CentralSessionId, ordinal: u16) -> Raise {
+    provider_ask(&target.router_run, provider, ordinal).unwrap()
+}
+
 fn allow() -> Answer {
-    Answer::UnprovenCall {
-        decision: SessionCallDecision::Allow,
-    }
+    seeded_allow().unwrap()
 }
 
 fn person() -> DecidedBy {
@@ -95,32 +107,20 @@ fn saved(answer: Answer) -> ApprovalDecisionOutcome {
 }
 
 fn held_ending() -> Ending {
-    Ending::UnprovenCallDecided {
-        decision: SessionCallDecision::Allow,
-        person_id: OWNER.parse().unwrap(),
-    }
+    seeded_decided(OWNER.parse().unwrap()).unwrap()
 }
 
 #[tokio::test]
 async fn lists_every_waiting_page_in_order_and_rejects_a_repeated_cursor() {
     let fixture = ApprovalFixture::start().await;
     let (target, mut holder) = fixture.holder().await;
+    let provider = bind(&mut holder, &target).await;
     let mut ids = Vec::new();
     for ordinal in (1..=101).rev() {
-        let request = seed(
-            &mut holder,
-            &target,
-            held_start(&target.router_run, ordinal).unwrap(),
-        )
-        .await;
+        let request = seed(&mut holder, &target, ask(&target, &provider, ordinal)).await;
         ids.push(request.request_id().clone());
     }
-    let ended = seed(
-        &mut holder,
-        &target,
-        held_start(&target.router_run, 102).unwrap(),
-    )
-    .await;
+    let ended = seed(&mut holder, &target, ask(&target, &provider, 102)).await;
     let mut client = fixture.signin.client();
     assert_eq!(
         client
@@ -199,12 +199,7 @@ async fn reads_provider_options_and_decides_both_kinds_as_the_person() {
         .unwrap();
     let request = provider_raise(&target, &provider, 2, ProviderAsk::Approval).unwrap();
     let request = seed(&mut holder, &target, request).await;
-    let held = seed(
-        &mut holder,
-        &target,
-        held_start(&target.router_run, 3).unwrap(),
-    )
-    .await;
+    let held = seed(&mut holder, &target, ask(&target, &provider, 3)).await;
     let mut client = fixture.signin.client();
     let ApprovalReadReply::Request { view } = client
         .read_approval(request.request_id().clone())
@@ -291,12 +286,8 @@ async fn reads_provider_options_and_decides_both_kinds_as_the_person() {
 async fn revision_after_commit_reconnects_and_replays_the_exact_decide() {
     let fixture = ApprovalFixture::start().await;
     let (target, mut holder) = fixture.holder().await;
-    let request = seed(
-        &mut holder,
-        &target,
-        held_start(&target.router_run, 1).unwrap(),
-    )
-    .await;
+    let provider = bind(&mut holder, &target).await;
+    let request = seed(&mut holder, &target, ask(&target, &provider, 1)).await;
     let operation_id = operation(&fixture);
     let runtime = fixture
         .central
@@ -354,12 +345,8 @@ async fn revision_after_commit_reconnects_and_replays_the_exact_decide() {
 async fn lost_committed_reply_is_unknown_and_the_operation_id_recovers_it() {
     let fixture = ApprovalFixture::start().await;
     let (target, mut holder) = fixture.holder().await;
-    let request = seed(
-        &mut holder,
-        &target,
-        held_start(&target.router_run, 1).unwrap(),
-    )
-    .await;
+    let provider = bind(&mut holder, &target).await;
+    let request = seed(&mut holder, &target, ask(&target, &provider, 1)).await;
     let request_id = request.request_id().clone();
     let operation_id = operation(&fixture);
     let runtime = fixture
@@ -407,8 +394,8 @@ async fn lost_committed_reply_is_unknown_and_the_operation_id_recovers_it() {
             .decide_approval(
                 request_id.clone(),
                 operation_id,
-                Answer::UnprovenCall {
-                    decision: SessionCallDecision::Decline
+                Answer::Approval {
+                    option_id: OfferedOptionId::new(2).unwrap()
                 }
             )
             .await
@@ -428,12 +415,8 @@ async fn lost_committed_reply_is_unknown_and_the_operation_id_recovers_it() {
 async fn expired_request_is_too_late_and_foreign_target_is_a_typed_refusal() {
     let fixture = ApprovalFixture::start().await;
     let (target, mut holder) = fixture.holder().await;
-    let request = seed(
-        &mut holder,
-        &target,
-        held_start(&target.router_run, 1).unwrap(),
-    )
-    .await;
+    let provider = bind(&mut holder, &target).await;
+    let request = seed(&mut holder, &target, ask(&target, &provider, 1)).await;
     let foreign = "019f0000-0000-7000-8000-00000000f002";
     let raw_client = fixture.central.client().unwrap();
     let origin = fixture.central.origin();
@@ -489,12 +472,8 @@ async fn expired_request_is_too_late_and_foreign_target_is_a_typed_refusal() {
 async fn mismatched_correlated_reply_leaves_a_committed_decide_unknown() {
     let fixture = ApprovalFixture::start().await;
     let (target, mut holder) = fixture.holder().await;
-    let request = seed(
-        &mut holder,
-        &target,
-        held_start(&target.router_run, 1).unwrap(),
-    )
-    .await;
+    let provider = bind(&mut holder, &target).await;
+    let request = seed(&mut holder, &target, ask(&target, &provider, 1)).await;
     let mut client = fixture.signin.client();
     let operation_id = operation(&fixture);
     fixture

@@ -90,7 +90,8 @@ fn ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_r
     ] {
         assert_eq!(
             reply(&run_event(&mut book, event, HOUR)),
-            ApprovalReceipt::Raise(RaiseReply::SessionEnded {})
+            ApprovalReceipt::Raise(RaiseReply::SessionEnded {}),
+            "a first raise from an unavailable provider session was not refused as session ended"
         );
     }
     assert!(!book.requests.contains_key(&never_opened));

@@ -32,13 +32,14 @@ pub use remote_create_transport::{
     NoRemoteCreateMacTransport, REMOTE_CREATE_CALL_TIMEOUT, RemoteCreateExecuteFuture,
     RemoteCreateLookupFuture, RemoteCreateMacTransport, RemoteCreateTransportError,
 };
+#[cfg(feature = "test-support")]
+pub use typed_link_application::FixtureApprovalDecision;
 pub use typed_link_application::{
     AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
-    CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog, OwnerReattachAuthority,
-    TypedCallCarrier, is_approval_holder_call,
+    CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog, OwnerCreateAuthority,
+    OwnerReattachAuthority, PersonCreateSessionOutcome, PersonCreatedSession, TypedCallCarrier,
+    is_approval_holder_call,
 };
-#[cfg(feature = "test-support")]
-pub use typed_link_application::{FixtureApprovalAnswer, FixtureApprovalDecision};
 pub use typed_link_dispatch::{
     DispatchedCentralCall, MacCallResult, TYPED_LINK_CALL_TIMEOUT, TargetCheckedCentralCall,
     TypedCentralCallDispatch, dispatch_fallible_central_call,
@@ -59,6 +60,11 @@ pub use workspace_caller::{CheckedRequestSession, SessionAdmissionFuture, Worksp
 mod workspace_collaboration_checkpoints;
 mod workspace_collaboration_requests;
 mod workspace_collaboration_store;
+mod workspace_governance;
+mod workspace_governance_store;
+pub use workspace_governance_store::GovernanceCaller;
+#[cfg(feature = "test-support")]
+pub use workspace_governance_store::workspace_access::read_active_workspace_roles;
 #[cfg(feature = "test-support")]
 pub const LIST_SHARED_THREADS_BY_INVITED_SQL: &str =
     workspace_collaboration_store::LIST_SHARED_THREADS_BY_INVITED_SQL;

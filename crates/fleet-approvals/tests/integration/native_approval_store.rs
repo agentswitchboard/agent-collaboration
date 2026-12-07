@@ -271,6 +271,25 @@ impl NativeApprovalStoreFixture {
         .execute(&pool)
         .await
         .unwrap();
+        // The fixture's deciding persons (11 and 12) approve in the fixture workspace
+        // (`initiative/D123`), stored as `JoinWorkspaceAsOwner` and an invite store them.
+        sqlx::query(
+            "INSERT INTO workspace_members (membership_id, workspace_id, person_id, role, state,
+                 membership_generation, added_via, added_by_person_id, removed_at,
+                 removed_by_person_id, created_at, updated_at)
+             VALUES
+             ('019ac19f-aa00-7000-8000-00000000a1f1', ?1, '019ac19f-aa00-7000-8000-00000000000b',
+              'workspace_manager', 'active', 1, 'owner_self_join',
+              '019ac19f-aa00-7000-8000-00000000000b', NULL, NULL, ?2, ?2),
+             ('019ac19f-aa00-7000-8000-00000000a1f2', ?1, '019ac19f-aa00-7000-8000-00000000000c',
+              'workspace_operator', 'active', 1, 'invite',
+              '019ac19f-aa00-7000-8000-00000000000b', NULL, NULL, ?2, ?2)",
+        )
+        .bind(FIXTURE_WORKSPACE)
+        .bind("1970-01-01T00:00:00.000Z")
+        .execute(&pool)
+        .await
+        .unwrap();
         pool.close().await;
         fixture
     }

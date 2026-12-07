@@ -12,6 +12,7 @@ use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_signin::FleetPermission;
 
 use crate::WorkspaceRuntime;
+use crate::workspace_governance_store::workspace_access::active_role;
 
 use super::{PersonLinkReply, committed_write_reply, person_call_reply};
 
@@ -38,7 +39,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         if request.target != *connection.organization()
             || !connection.client_type().allows_approval()
-            || !connection.permits(FleetPermission::DecideApproval)
+            || !connection.permits(FleetPermission::JoinAnyWorkspace)
         {
             return Ok(person_call_reply(
                 correlation,
@@ -47,7 +48,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 },
             ));
         }
-        let Some(workspace) = workspace else {
+        // The Owner witnesses only inside a workspace they are an active
+        // member of. A proposal elsewhere answers exactly like a missing one,
+        // on read, record and replay alike (DA-R10).
+        let visible = match &workspace {
+            Some(workspace) => self.owner_sees_workspace(connection, workspace).await?,
+            None => false,
+        };
+        let (Some(workspace), true) = (workspace, visible) else {
             return committed_write_reply::<RecordOwnerDecisionRpc>(
                 correlation,
                 request.target,
@@ -88,5 +96,21 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             let _ = self.after_event().await;
         }
         committed_write_reply::<RecordOwnerDecisionRpc>(correlation, request.target, result)
+    }
+
+    /// The Owner is an active member of the proposal's workspace.
+    async fn owner_sees_workspace(
+        &self,
+        connection: &PersonSocketAttachment,
+        workspace: &workspace_ids::WorkspaceId,
+    ) -> Result<bool, StoreFailure> {
+        Ok(active_role(
+            self.execution.statement_host(),
+            connection.organization().as_str(),
+            workspace,
+            connection.person(),
+        )
+        .await?
+        .is_some())
     }
 }

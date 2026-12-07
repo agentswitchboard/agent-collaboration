@@ -16,11 +16,14 @@ pub use machine_login_service::{
     MachineLoginPlan, MachineLoginService, PersonWorkspaceAllowance, PreparedEnrollmentRevocation,
 };
 pub use organization_machine_reads::{
-    MachineListFilter, MachineWorkspaceAllowanceRecord, OrganizationMachineRecord,
-    OrganizationMachineRecordPage,
+    MachineListFilter, MachineWorkspaceAllowanceRecord, MachineWorkspaceScope,
+    OrganizationMachineRecord, OrganizationMachineRecordPage,
 };
 
 mod session_enrollment_reads;
 pub use session_enrollment_reads::{SessionEnrollmentStatus, read_session_enrollment};
 mod session_workspace_reads;
-pub use session_workspace_reads::{SessionWorkspaceStanding, read_session_workspace_standing};
+pub use session_workspace_reads::{
+    AllowanceGeneration, SessionWorkspaceStanding, read_active_allowance_generation,
+    read_session_workspace_standing,
+};

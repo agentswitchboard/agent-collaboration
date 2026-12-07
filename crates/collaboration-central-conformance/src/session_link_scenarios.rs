@@ -49,6 +49,34 @@ pub fn session_workspace_batch(machine_id: &str) -> StatementBatch {
     }
 }
 
+/// `person_id`'s active manager membership in [`SESSION_WORKSPACE`], stored as
+/// `joinWorkspaceAsOwner` stores it, so the person may approve the workspace's
+/// requests (`initiative/D123`). Run it once [`session_workspace_batch`] has created the
+/// workspace.
+pub fn session_workspace_member_batch(person_id: &str) -> StatementBatch {
+    workspace_member_batch(SESSION_WORKSPACE, person_id)
+}
+
+/// `person_id`'s active manager membership in an existing `workspace_id`, stored as
+/// `joinWorkspaceAsOwner` stores it. The membership id is derived from both ids.
+pub fn workspace_member_batch(workspace_id: &str, person_id: &str) -> StatementBatch {
+    let text = |value: &str| SqlValue::Text(value.to_owned());
+    StatementBatch {
+        statements: vec![GuardedStatement {
+            statement: Statement {
+                sql: "INSERT INTO workspace_members (membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,removed_at,removed_by_person_id,created_at,updated_at) VALUES ('019f0000-0000-7000-8000-'||substr(?2,31,6)||substr(?1,31,6),?2,?1,'workspace_manager','active',1,'owner_self_join',?1,NULL,NULL,?3,?3)",
+                args: vec![
+                    text(person_id),
+                    text(workspace_id),
+                    text(SESSION_WORKSPACE_SEEDED_AT),
+                ],
+            },
+            expect: RowExpectation::Exactly(1),
+        }],
+        alarm: central_storage::AlarmUpdate::Unchanged,
+    }
+}
+
 /// Another enrolled machine may use [`SESSION_WORKSPACE`] too, once
 /// [`session_workspace_batch`] has created it.
 pub fn session_workspace_allowance_batch(machine_id: &str) -> StatementBatch {

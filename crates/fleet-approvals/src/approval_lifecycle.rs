@@ -7,9 +7,7 @@ use central_engine_model::{
     Context, EngineTime, Machine, MachineKind, Transition, TransitionError, supported_time,
 };
 
-use crate::approval_lifecycle_admission::{
-    matches_key, stop_binding, stop_cause_matches_raise, stop_marker_matches_cause,
-};
+use crate::approval_lifecycle_admission::{matches_key, stop_binding};
 use crate::approval_lifecycle_delivery::{receive, reoffer};
 use crate::approval_lifecycle_destinations::{decide, pass_on, read};
 use crate::approval_lifecycle_effects::{
@@ -119,12 +117,10 @@ fn apply_raise(
             }
         }
         ApprovalState::StoppedBeforeRaise {
-            contents_digest,
-            cause,
-            ..
+            contents_digest, ..
         } => {
             let digest = raise_digest(&raise)?;
-            let result = if contents_digest == &digest && stop_cause_matches_raise(*cause, &raise) {
+            let result = if contents_digest == &digest {
                 RaiseReply::AlreadyStopped {}
             } else {
                 RaiseReply::ContentsDiffer {}
@@ -132,32 +128,10 @@ fn apply_raise(
             reply(state, ApprovalReceipt::Raise(result))
         }
         ApprovalState::Unraised => {
-            match (&raise, admission.provider_session) {
-                (Raise::UnprovenCall { .. }, ProviderSessionAvailability::SessionFree)
-                    if routing == ApprovalRouting::Owner => {}
-                (
-                    Raise::ProviderApproval { .. } | Raise::ProviderQuestion { .. },
-                    ProviderSessionAvailability::Live,
-                ) => {}
-                (
-                    Raise::ProviderApproval { .. } | Raise::ProviderQuestion { .. },
-                    ProviderSessionAvailability::NotAvailable,
-                ) => {
+            match admission.provider_session {
+                ProviderSessionAvailability::Live => {}
+                ProviderSessionAvailability::NotAvailable => {
                     return reply(state, ApprovalReceipt::Raise(RaiseReply::SessionEnded {}));
-                }
-                (
-                    Raise::UnprovenCall { .. },
-                    ProviderSessionAvailability::SessionFree
-                    | ProviderSessionAvailability::Live
-                    | ProviderSessionAvailability::NotAvailable,
-                )
-                | (
-                    Raise::ProviderApproval { .. } | Raise::ProviderQuestion { .. },
-                    ProviderSessionAvailability::SessionFree,
-                ) => {
-                    return Err(TransitionError::Domain(
-                        ApprovalRefusal::InvalidInitialRoute,
-                    ));
                 }
             }
             if admission.outstanding >= MAX_OUTSTANDING_PER_RUN {
@@ -184,7 +158,7 @@ fn apply_raise(
                 destinations: crate::ApprovalDestinations::initial(routing),
             };
             if let Some(parent) = saved.destinations.current_session()
-                && saved.raise.requesting_session() == Some(&parent.session_id)
+                && saved.raise.requesting_session() == &parent.session_id
             {
                 return Err(TransitionError::Domain(
                     ApprovalRefusal::InvalidInitialRoute,
@@ -250,7 +224,7 @@ fn apply_stop(
             contents_digest,
             cause: stored_cause,
             ..
-        } if contents_digest == digest && stop_marker_matches_cause(*stored_cause, cause) => reply(
+        } if contents_digest == digest => reply(
             state,
             response(StopReceiptEnding::Cancelled {
                 reason: CancelReason::Stopped {
@@ -258,10 +232,7 @@ fn apply_stop(
                 },
             }),
         ),
-        ApprovalState::Waiting { saved }
-            if &saved.contents_digest == digest
-                && stop_cause_matches_raise(cause, &saved.raise) =>
-        {
+        ApprovalState::Waiting { saved } if &saved.contents_digest == digest => {
             let (ending, change) = if now >= saved.window.deadline() {
                 (
                     StopReceiptEnding::TimedOut {},
@@ -286,10 +257,7 @@ fn apply_stop(
             effects.push(ApprovalEffect::Reply(response(ending)));
             Ok((next, effects))
         }
-        ApprovalState::Ended { saved, closed }
-            if &saved.contents_digest == digest
-                && stop_cause_matches_raise(cause, &saved.raise) =>
-        {
+        ApprovalState::Ended { saved, closed } if &saved.contents_digest == digest => {
             let receipt = response(standing(&closed.ending.clone().into_ending()));
             if closed.delivery == (Delivery::Owed {}) {
                 Ok((
@@ -340,14 +308,9 @@ fn end_authority(
         AuthorityEnd::ProviderSession => CancelReason::SessionEnded {},
     };
     match (state, authority) {
-        (ApprovalState::Waiting { saved }, AuthorityEnd::ProviderSession)
-            if saved.raise.requesting_session().is_some() =>
-        {
+        (ApprovalState::Waiting { saved }, AuthorityEnd::ProviderSession) => {
             let ending = deadline_ending(saved, Ending::Cancelled { reason }, now);
             finish(saved, ending, Delivery::Owed {}, now)
-        }
-        (ApprovalState::Waiting { .. }, AuthorityEnd::ProviderSession) => {
-            Ok((state.clone(), Vec::new()))
         }
         (ApprovalState::Waiting { saved }, AuthorityEnd::Run | AuthorityEnd::Enrollment) => {
             let ending = deadline_ending(saved, Ending::Cancelled { reason }, now);

@@ -44,7 +44,6 @@ fn stop_standing_case(ending: StopReceiptEnding) -> &'static str {
                 HolderStopCause::AskWithdrawn => "askWithdrawn",
                 HolderStopCause::SessionClosed => "sessionClosed",
                 HolderStopCause::ProviderConnectionLost => "providerConnectionLost",
-                HolderStopCause::CallWithdrawn => "callWithdrawn",
                 HolderStopCause::HolderRefusedLocally => "holderRefusedLocally",
             },
         },
@@ -188,13 +187,14 @@ fn table_requests_and_reply_cases_match_the_core_protocol() -> Result<(), String
             }),
         )?;
     }
-    for cause in ["callWithdrawn", "holderRefusedLocally"] {
-        slice_case::<StopRequest>(
-            "Unproven call Stop request",
-            json!({
-                "kind":"unprovenCall","requestId":REQUEST,"routerRun":RUN,"contentsDigest":DIGEST,"cause":cause
-            }),
-        )?;
+    // The held-call Stop was retired with its request kind (`initiative/D120`).
+    for retired in [
+        json!({"kind":"unprovenCall","requestId":REQUEST,"routerRun":RUN,"contentsDigest":DIGEST,"cause":"holderRefusedLocally"}),
+        json!({"kind":"provider","requestId":REQUEST,"routerRun":RUN,"contentsDigest":DIGEST,"cause":"callWithdrawn"}),
+    ] {
+        if serde_json::from_value::<StopRequest>(retired.clone()).is_ok() {
+            return Err(format!("retired Stop decoded: {retired}"));
+        }
     }
     let mut stop_cases = vec![
         (
@@ -215,7 +215,7 @@ fn table_requests_and_reply_cases_match_the_core_protocol() -> Result<(), String
             )
         }),
     );
-    stop_cases.extend(["turnStopped","askReplaced","askWithdrawn","sessionClosed","providerConnectionLost","callWithdrawn","holderRefusedLocally"].map(|cause| {
+    stop_cases.extend(["turnStopped","askReplaced","askWithdrawn","sessionClosed","providerConnectionLost","holderRefusedLocally"].map(|cause| {
         (cause, json!({"kind":"stands","ending":{"kind":"cancelled","reason":{"kind":"stopped","cause":cause}}}))
     }));
     assert_authority_reply::<StopReply>("Stop", &stop_cases, |reply| match reply {

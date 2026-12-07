@@ -8,6 +8,8 @@ mod owner_decision;
 mod replies;
 mod session_create;
 mod session_reattachment;
+mod workspace_content;
+mod workspace_governance;
 
 use replies::{approval_reply, committed_write_reply, organization_read_reply, person_call_reply};
 
@@ -17,24 +19,19 @@ use crate::{
     person_approval_application::PersonApprovalApplication,
 };
 use central_link_protocol::{
-    CentralLinkRpc, LinkCallRefusal, LinkFrame, TypedCallResult,
+    LinkCallRefusal, LinkFrame, TypedCallResult,
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc,
         LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
-        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc, WorkspaceBotRpc,
-        WorkspaceCollaborationRpc,
+        RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
     },
     session_lifecycle_rpc::AuthorizeSessionReattachmentRpc,
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment, dispatch};
 use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
-use fleet_rpc::Envelope;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_signin::{
-    FleetPermission,
-    authorization_floor_store::{
-        organization_guard, person_guard, read_organization_floor, read_person_floor,
-    },
+    authorization_floor_store::{read_organization_floor, read_person_floor},
     person_link_token_store::claim_person_link_token,
     person_proof::{OrganizationFloor, PersonClientType, PersonFloor, PersonRequestRefusal},
 };
@@ -266,18 +263,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     .await;
                 drop(turn);
                 let _ = self.after_event().await;
-                let result = match answer {
-                    Ok(answer) => TypedCallResult::Answered {
-                        reply: CreateOrganizationWorkspaceRpc::reply(Envelope {
-                            target: request.target,
-                            body: answer,
-                        }),
-                    },
-                    Err(_) => TypedCallResult::Refused {
-                        reason: LinkCallRefusal::CentralFault,
-                    },
-                };
-                person_call_reply(correlation, result)
+                // A create whose batch committed before its answer was lost is
+                // not refused: the same operation reads the stored outcome.
+                committed_write_reply::<CreateOrganizationWorkspaceRpc>(
+                    correlation,
+                    request.target,
+                    answer,
+                )?
             }
             PersonFrame::RevokeMachineEnrollment {
                 correlation,
@@ -335,7 +327,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             } => organization_read_reply::<ListOrganizationMachinesRpc>(
                 correlation,
                 request.target,
-                self.read_machine_page_on_person_link(request.body).await,
+                self.read_machine_page_on_person_link(connection, request.body)
+                    .await,
             ),
             PersonFrame::ListWorkspaces {
                 correlation,
@@ -343,7 +336,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             } => organization_read_reply::<ListOrganizationWorkspacesRpc>(
                 correlation,
                 request.target,
-                self.read_person_workspace_page(request.body).await,
+                self.read_person_workspace_page(connection, request.body)
+                    .await,
             ),
             PersonFrame::LookupWorkspace {
                 correlation,
@@ -363,137 +357,18 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 self.read_change_records_on_person_link(connection, request.body)
                     .await,
             ),
-            PersonFrame::WorkspaceCollaboration {
-                correlation,
-                request,
-            } => {
-                let now = self.execution.now()?;
-                if !connection.is_current(now.timestamp_millis()) {
-                    return Ok(PersonLinkReply::Reconnect);
-                }
-                let is_read = matches!(
-                    request.body,
-                    workspace_model::workspace_collaboration_wire::WorkspaceCollaborationOperation::List { .. }
-                        | workspace_model::workspace_collaboration_wire::WorkspaceCollaborationOperation::ListSharedThreads { .. }
-                );
-                if is_read {
-                    if !connection.permits(FleetPermission::ViewOrganization) {
-                        return Ok(person_call_reply(
-                            correlation,
-                            TypedCallResult::Refused {
-                                reason: LinkCallRefusal::NotPermitted,
-                            },
-                        ));
-                    }
-                    let command = workspace_model::workspace_collaboration_wire::WorkspaceCollaborationCommand {
-                        caller: workspace_model::workspace_collaboration_wire::CollaborationCaller::Person {
-                            person_id: connection.person().clone(),
-                        },
-                        operation: request.body,
-                    };
-                    organization_read_reply::<WorkspaceCollaborationRpc>(
-                        correlation,
-                        request.target,
-                        self.execute_workspace_collaboration_held(command, Vec::new(), now)
-                            .await
-                            .map(Box::new),
-                    )
-                } else {
-                    if !connection.permits(FleetPermission::CreateWorkspace)
-                        || !connection.has_fresh_second_factor(now.timestamp_millis())
-                    {
-                        return Ok(person_call_reply(
-                            correlation,
-                            TypedCallResult::Refused {
-                                reason: LinkCallRefusal::NotPermitted,
-                            },
-                        ));
-                    }
-                    let organization_id = connection.organization().as_str();
-                    let floor_guards = vec![
-                        organization_guard(organization_id, &organization)?,
-                        person_guard(organization_id, connection.person().as_str(), &person)?,
-                    ];
-                    let command = workspace_model::workspace_collaboration_wire::WorkspaceCollaborationCommand {
-                        caller: workspace_model::workspace_collaboration_wire::CollaborationCaller::Person {
-                            person_id: connection.person().clone(),
-                        },
-                        operation: request.body,
-                    };
-                    let answer = self
-                        .execute_workspace_collaboration_held(command, floor_guards, now)
-                        .await
-                        .map(Box::new);
-                    drop(turn);
-                    let _ = self.after_event().await;
-                    committed_write_reply::<WorkspaceCollaborationRpc>(
-                        correlation,
-                        request.target,
-                        answer,
-                    )?
-                }
+            frame @ (PersonFrame::WorkspaceCollaboration { .. }
+            | PersonFrame::WorkspaceBot { .. }) => {
+                return self
+                    .handle_workspace_content(connection, turn, frame, organization, person)
+                    .await;
             }
-            PersonFrame::WorkspaceBot {
-                correlation,
-                request,
-            } => {
-                let now = self.execution.now()?;
-                if !connection.is_current(now.timestamp_millis()) {
-                    return Ok(PersonLinkReply::Reconnect);
-                }
-                let is_read = request.body.mutation_request_id().is_none();
-                if is_read {
-                    if !connection.permits(FleetPermission::ViewOrganization) {
-                        return Ok(person_call_reply(
-                            correlation,
-                            TypedCallResult::Refused {
-                                reason: LinkCallRefusal::NotPermitted,
-                            },
-                        ));
-                    }
-                    let command = workspace_model::workspace_bot_wire::WorkspaceBotCommand {
-                        caller: workspace_model::workspace_collaboration_wire::CollaborationCaller::Person {
-                            person_id: connection.person().clone(),
-                        },
-                        operation: request.body,
-                    };
-                    organization_read_reply::<WorkspaceBotRpc>(
-                        correlation,
-                        request.target,
-                        self.execute_workspace_bot_held(command, Vec::new(), now)
-                            .await
-                            .map(Box::new),
-                    )
-                } else {
-                    if !connection.permits(FleetPermission::CreateWorkspace)
-                        || !connection.has_fresh_second_factor(now.timestamp_millis())
-                    {
-                        return Ok(person_call_reply(
-                            correlation,
-                            TypedCallResult::Refused {
-                                reason: LinkCallRefusal::NotPermitted,
-                            },
-                        ));
-                    }
-                    let organization_id = connection.organization().as_str();
-                    let floor_guards = vec![
-                        organization_guard(organization_id, &organization)?,
-                        person_guard(organization_id, connection.person().as_str(), &person)?,
-                    ];
-                    let command = workspace_model::workspace_bot_wire::WorkspaceBotCommand {
-                        caller: workspace_model::workspace_collaboration_wire::CollaborationCaller::Person {
-                            person_id: connection.person().clone(),
-                        },
-                        operation: request.body,
-                    };
-                    let answer = self
-                        .execute_workspace_bot_held(command, floor_guards, now)
-                        .await
-                        .map(Box::new);
-                    drop(turn);
-                    let _ = self.after_event().await;
-                    committed_write_reply::<WorkspaceBotRpc>(correlation, request.target, answer)?
-                }
+            frame @ (PersonFrame::WorkspaceMembership { .. }
+            | PersonFrame::WorkspaceJoinRequest { .. }
+            | PersonFrame::UpdateOrgWorkspaceSettings { .. }) => {
+                return self
+                    .handle_workspace_governance(connection, turn, frame, organization, person)
+                    .await;
             }
             PersonFrame::AuthorizeSessionReattachment {
                 correlation,

@@ -17,6 +17,7 @@ use crate::{
     approval_store_scope::{ApprovalDestinationRowId, ApprovalHolderScope, ApprovalRequestRowId},
     approval_store_transaction::ApprovalStoreTransaction,
     approval_stored_tags::parse_stored_time,
+    approval_workspace_scope::ApprovalWorkspaceScope,
 };
 
 checked_subject_projection!(StoredApprovalRow {
@@ -148,10 +149,12 @@ pub(crate) async fn read_holder_request(
     }
 }
 
+/// The people-destination request, visible only inside `scope`'s workspaces.
 pub(crate) async fn read_people_approval_request(
     transaction: &mut impl ApprovalStoreTransaction,
     organization: &OrganizationId,
     request_id: &ApprovalRequestId,
+    scope: &ApprovalWorkspaceScope,
     at: EngineTime,
 ) -> Result<Option<ApprovalReadRecord>, StoreFailure> {
     let statement = checked_engine_statement!(
@@ -160,6 +163,7 @@ pub(crate) async fn read_people_approval_request(
         "src/queries/read_people_approval_request.sql",
         organization_id = organization.as_str().to_owned(),
         request_id = request_id.as_str().to_owned(),
+        approval_workspaces = scope.bound()?,
     );
     read_visible_approval(transaction, statement, at).await
 }
@@ -411,15 +415,19 @@ pub(crate) async fn read_person_approval_page(
     .await
 }
 
+/// One page of people-destination requests inside `scope`'s workspaces. The scope filters
+/// before the `limit + 1` lookahead, so hidden rows never shorten a page or move its cursor.
 pub(crate) async fn read_approval_request_page_for_person(
     transaction: &mut impl ApprovalStoreTransaction,
     organization: &OrganizationId,
+    scope: &ApprovalWorkspaceScope,
     cursor: Option<&ApprovalRequestId>,
     filter: ApprovalListFilter,
     at: EngineTime,
     limit: u16,
 ) -> Result<Vec<ApprovalReadRecord>, StoreFailure> {
     let scan_limit = usize::from(limit) + 1;
+    let approval_workspaces = scope.bound()?;
     let statement = |expired: i64, count: i64| -> Result<Statement, StoreFailure> {
         Ok(checked_engine_statement!(
             query_file,
@@ -434,6 +442,7 @@ pub(crate) async fn read_approval_request_page_for_person(
             ending_bound = expired_ending_bound(at)?,
             expired = portable_integer(expired, "approval_requests.page_mode")?,
             limit = portable_integer(count, "approval_requests.page_limit")?,
+            approval_workspaces = approval_workspaces.clone(),
         ))
     };
     read_visible_page(

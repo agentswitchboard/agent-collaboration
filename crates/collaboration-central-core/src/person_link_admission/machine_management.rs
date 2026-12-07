@@ -1,6 +1,9 @@
 //! A person lists the organization's machines and sets their workspace allowances.
 
 use crate::WorkspaceRuntime;
+use crate::workspace_governance_store::workspace_access::{
+    ActiveWorkspaces, discovers_all_workspaces, holds_workspace_permission,
+};
 use central_link_protocol::person_link_rpc::{
     ListOrganizationMachines, MACHINE_PAGE_BODY_BUDGET_BYTES, MachineAllowanceState,
     OrganizationMachine, OrganizationMachinePage, OrganizationMachinePresence,
@@ -12,7 +15,7 @@ use central_person_link::PersonSocketAttachment;
 use central_storage::StoreFailure;
 use fleet_identity_protocol::UnixMillis;
 use fleet_machine_login::{
-    MachineListFilter, OrganizationMachineRecord, PersonWorkspaceAllowance,
+    MachineListFilter, MachineWorkspaceScope, OrganizationMachineRecord, PersonWorkspaceAllowance,
     policy::{DecisionTime, MachineState, WorkspaceAllowanceAnswer, WorkspaceAllowanceRefusal},
 };
 use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
@@ -23,6 +26,7 @@ use fleet_signin::{
     person_proof::{OrganizationFloor, PersonFloor, SECOND_FACTOR_WINDOW_SECONDS},
 };
 use workspace_model::ResourceName;
+use workspace_model::workspace_membership::WorkspacePermission;
 
 // The policy enforces the bound the wire's page budget is sized for.
 const _: () = assert!(
@@ -32,9 +36,13 @@ const _: () = assert!(
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     /// The caller holds the central turn, so the page and its allowances are
-    /// read from one consistent store state.
+    /// read from one consistent store state. A caller who cannot discover every
+    /// workspace sees only machines allowed into a workspace they are an active
+    /// member of, with only those allowances, chosen before the page's limit
+    /// and before its body is sized (DA-R1).
     pub(super) async fn read_machine_page_on_person_link(
         &self,
+        connection: &PersonSocketAttachment,
         request: ListOrganizationMachines,
     ) -> Result<OrganizationMachinePage, StoreFailure> {
         let filter = match request.state_filter {
@@ -42,9 +50,28 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             OrganizationMachineStateFilter::Revoked => MachineListFilter::Revoked,
             OrganizationMachineStateFilter::All => MachineListFilter::All,
         };
+        let scope = if discovers_all_workspaces(|permission| connection.permits(permission)) {
+            MachineWorkspaceScope::Every
+        } else {
+            let joined = ActiveWorkspaces::read(
+                self.execution.statement_host(),
+                connection.organization().as_str(),
+                connection.person(),
+            )
+            .await?;
+            MachineWorkspaceScope::Joined(
+                joined
+                    .after(None)
+                    .map(|workspace| {
+                        message_board::WorkspaceId::try_from(workspace.as_str().to_owned())
+                            .map_err(|_| corrupt("workspace_members.workspace_id"))
+                    })
+                    .collect::<Result<_, _>>()?,
+            )
+        };
         let page = self
             .machine_login_service()
-            .organization_machines(request.after.as_ref(), request.limit.into(), filter)
+            .organization_machines(request.after.as_ref(), request.limit.into(), filter, &scope)
             .await?;
         let machines = page
             .machines
@@ -94,6 +121,24 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 .ok_or(StoreFailure::Unavailable)?;
             return Ok(Answer::Refused {
                 reason: Refusal::SecondFactorRequired { within_seconds },
+            });
+        }
+        // D8 (Option A): letting a machine into a workspace is that
+        // workspace's managers' call, checked before the change is decided or
+        // a retained answer replayed. Withdrawing stays the organization's
+        // emergency switch and needs no membership.
+        if matches!(state, StoredAllowanceState::Active)
+            && !holds_workspace_permission(
+                self.execution.statement_host(),
+                connection.organization().as_str(),
+                &request.workspace_id,
+                connection.person(),
+                WorkspacePermission::ManageWorkspace,
+            )
+            .await?
+        {
+            return Ok(Answer::Refused {
+                reason: Refusal::NotPermitted {},
             });
         }
         let allowance = PersonWorkspaceAllowance {

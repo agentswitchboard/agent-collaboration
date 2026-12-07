@@ -19,16 +19,12 @@ impl<'request> AdmittedDestination<'request> {
         actor: &'request DecidedBy,
         current_destinations: &[DecidedBy],
     ) -> Result<Self, InvalidApprovalEnding> {
-        let requester = raise.requesting_session();
         if let DecidedBy::Session { session } = actor
-            && requester == Some(session)
+            && raise.requesting_session() == session
         {
             return Err(InvalidApprovalEnding::RequesterIsReader);
         }
-        if (matches!(raise, Raise::UnprovenCall { .. })
-            && matches!(actor, DecidedBy::Session { .. }))
-            || !current_destinations.contains(actor)
-        {
+        if !current_destinations.contains(actor) {
             return Err(InvalidApprovalEnding::DestinationNotAdmitted);
         }
         Ok(Self { raise, actor })

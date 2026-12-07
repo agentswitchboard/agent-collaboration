@@ -1,10 +1,9 @@
 use std::fmt;
 
 use approval_request_protocol::{
-    Answer, ApprovalWindow, CallStopCause, CentralTime, DecideRequest, DecidedBy,
-    DeliverEndingReply, DeliverEndingRequest, Delivery, EndingView, HolderStopCause, PassOnReply,
-    ProviderStopCause, Raise, RaiseReply, RequestContentsDigest, RequestView, StopReply,
-    StopRequest, WaitingStatus,
+    Answer, ApprovalWindow, CentralTime, DecideRequest, DecidedBy, DeliverEndingReply,
+    DeliverEndingRequest, Delivery, EndingView, HolderStopCause, PassOnReply, ProviderStopCause,
+    Raise, RaiseReply, RequestContentsDigest, RequestView, StopReply, StopRequest, WaitingStatus,
 };
 use central_engine_model::{EventTag, RefusalTag, StateTag};
 
@@ -189,13 +188,12 @@ impl RetainedApproval {
             })
     }
 
-    pub fn provider_session(&self) -> Option<ApprovalSession> {
-        self.raise
-            .requesting_session()
-            .map(|session_id| ApprovalSession {
-                enrollment: self.key.run.enrollment.clone(),
-                session_id: session_id.clone(),
-            })
+    /// Every request is raised by a live provider session (`initiative/D120`).
+    pub fn provider_session(&self) -> ApprovalSession {
+        ApprovalSession {
+            enrollment: self.key.run.enrollment.clone(),
+            session_id: self.raise.requesting_session().clone(),
+        }
     }
 }
 
@@ -211,7 +209,6 @@ pub struct EndedApproval {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StopMarkerCause {
     Provider(ProviderStopCause),
-    UnprovenCall(CallStopCause),
 }
 
 impl StopMarkerCause {
@@ -219,7 +216,6 @@ impl StopMarkerCause {
     pub const fn holder_cause(self) -> HolderStopCause {
         match self {
             Self::Provider(cause) => cause.holder_cause(),
-            Self::UnprovenCall(cause) => HolderStopCause::from_call(cause),
         }
     }
 }
@@ -228,7 +224,6 @@ impl From<&StopRequest> for StopMarkerCause {
     fn from(stop: &StopRequest) -> Self {
         match stop {
             StopRequest::Provider { cause, .. } => Self::Provider(*cause),
-            StopRequest::UnprovenCall { cause, .. } => Self::UnprovenCall(*cause),
         }
     }
 }
@@ -365,7 +360,6 @@ pub enum DestinationReplyMismatch {
 pub enum ProviderSessionAvailability {
     Live,
     NotAvailable,
-    SessionFree,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -36,6 +36,7 @@ tungstenite = { version = "=0.27.0", default-features = false }
 url.workspace = true
 uuid.workspace = true
 workspace-ids.workspace = true
+workspace-model.workspace = true
 zeroize = { workspace = true, features = ["serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

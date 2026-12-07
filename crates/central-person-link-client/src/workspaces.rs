@@ -2,8 +2,9 @@
 
 pub use central_link_protocol::LinkCallRefusal;
 pub use central_link_protocol::person_link_rpc::{
-    CreateOrganizationWorkspaceRefusal, CreateOrganizationWorkspaceResult,
-    InvalidWorkspaceCreateDescription, InvalidWorkspaceCreateName, OrganizationWorkspace,
+    CallerWorkspaceMembership, CreateOrganizationWorkspaceRefusal,
+    CreateOrganizationWorkspaceResult, InvalidWorkspaceCreateDescription,
+    InvalidWorkspaceCreateName, OrganizationWorkspace, OrganizationWorkspaceListEntry,
     OrganizationWorkspaceState, WorkspaceCreateDescription, WorkspaceCreateName,
 };
 pub use workspace_ids::RequestId;

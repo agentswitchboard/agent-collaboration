@@ -126,9 +126,7 @@ export function stopRequest(request: Raise_Serialize): StopRequest {
     routerRun: request.holder.routerRun,
     contentsDigest: createHash("sha256").update(canonical).digest("base64url"),
   };
-  return request.kind === "unprovenCall"
-    ? { ...binding, kind: "unprovenCall", cause: "callWithdrawn" }
-    : { ...binding, kind: "provider", cause: "askReplaced" };
+  return { ...binding, kind: "provider", cause: "askReplaced" };
 }
 
 export function commandPath(database: string): string {

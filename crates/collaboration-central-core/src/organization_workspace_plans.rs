@@ -175,6 +175,9 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 &description,
                 now,
             )?);
+            // The creator is the fresh workspace's first Workspace Manager, in
+            // the same batch; a replay or a NameInUse refusal enrolls no one.
+            statements.extend(self.plan_creator_membership(&workspace_id, person, now)?);
             statements.push(organization_change::insert(&OrganizationChangeRecord {
                 id: self.execution.ids().new_id(),
                 request_id: ChangeRequestId::try_from(request.operation_id.as_str().to_owned())?,

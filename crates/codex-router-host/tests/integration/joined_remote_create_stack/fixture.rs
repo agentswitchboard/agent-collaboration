@@ -36,7 +36,7 @@ use codex_router_host::{
 };
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use collaboration_central_conformance::{
-    session_link_scenarios::SESSION_WORKSPACE,
+    session_link_scenarios::{SESSION_WORKSPACE, session_workspace_member_batch},
     signin_fixtures::{
         ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION,
         person_link::{LinkRoute, client_link_bearer},
@@ -505,6 +505,13 @@ impl TwoMacRemoteCreateStack {
                 .await
                 .unwrap();
         }
+        // The Owner creates sessions only in a workspace they joined (DEL-04).
+        runtime
+            .runtime()
+            .statement_host()
+            .run_batch(session_workspace_member_batch(OWNER))
+            .await
+            .unwrap();
         let fixture_owner = FixturePerson {
             organization: ORGANIZATION,
             person: OWNER,
@@ -514,7 +521,8 @@ impl TwoMacRemoteCreateStack {
         };
         let signin =
             ApprovalSignIn::start(clock.clone(), central.origin(), fixture_owner, |now, _| {
-                let mut person = Person::owner(ORGANIZATION, now).unwrap();
+                // Owner CreateSession requires the Owner-only `workspace:joinAny` (DEL-04).
+                let mut person = Person::witnessing_owner(ORGANIZATION, now).unwrap();
                 person.second_factor_at = Some(now - 30);
                 client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
             })

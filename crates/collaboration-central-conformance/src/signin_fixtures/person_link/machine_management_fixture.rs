@@ -32,9 +32,11 @@ pub(super) const STORED_PAIRS: &str = "SELECT json_array(machine_id,workspace_id
 /// The owner, allowed to manage machines and revoke them.
 pub(super) fn manager(organization: &str) -> Result<Person> {
     let mut person = Person::owner(organization, NOW_SECONDS)?;
+    // The Owner discovers every workspace, so sees every machine and allowance
+    // (`data-and-access-spec` DA-E1, DA-R1).
     person
         .permissions
-        .extend([ALLOW, WITHDRAW, "machine:revoke"].map(str::to_owned));
+        .extend([ALLOW, WITHDRAW, "machine:revoke", "workspace:discover"].map(str::to_owned));
     Ok(person)
 }
 

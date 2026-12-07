@@ -285,6 +285,9 @@ pub fn fleet_permission_specimens(name: &str) -> Vec<WireSpecimen> {
         FleetPermission::ReadOrganizationAudit,
         FleetPermission::DecideApproval,
         FleetPermission::RepairWork,
+        FleetPermission::JoinAnyWorkspace,
+        FleetPermission::DiscoverWorkspaces,
+        FleetPermission::ManageOrgWorkspaceSettings,
     ]
     .into_iter()
     .map(|permission| json!(permission.as_str()))

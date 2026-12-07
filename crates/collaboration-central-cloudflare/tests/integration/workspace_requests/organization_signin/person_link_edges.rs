@@ -14,8 +14,10 @@ use collaboration_central_conformance::{
         person_link::{
             AdmissionRefusalCase, HeldCentralTurn, MachineManagementCase, PersonLinkDeadline,
             PersonLinkEdgeHost, WorkspaceListRefusalCase, check_client_route_allowlist,
-            check_held_create_serializes_floor_revision, check_link_request_gate,
-            check_machine_management, check_person_link_admission_refusal,
+            check_directory_walk_drops_a_workspace_removed_mid_walk,
+            check_held_create_serializes_floor_revision,
+            check_joined_machine_page_hides_unjoined_allowances_before_limit_and_budget,
+            check_link_request_gate, check_machine_management, check_person_link_admission_refusal,
             check_person_link_deadline_edge, check_person_link_replay,
             check_workspace_list_refusal, dial, install_floors, list_workspace_page,
             person_link_bearer,
@@ -298,6 +300,21 @@ machine_management_case!(
 );
 
 #[tokio::test]
+async fn workerd_joined_machine_page_hides_unjoined_allowances_before_limit_and_budget()
+-> Result<()> {
+    with_host(async |host| {
+        check_joined_machine_page_hides_unjoined_allowances_before_limit_and_budget(host).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn workerd_directory_walk_drops_a_workspace_removed_mid_walk() -> Result<()> {
+    with_host(async |host| check_directory_walk_drops_a_workspace_removed_mid_walk(host).await)
+        .await
+}
+
+#[tokio::test]
 async fn workerd_person_list_refuses_without_view_permission() -> Result<()> {
     with_host(async |host| {
         check_workspace_list_refusal(host, WorkspaceListRefusalCase::WithoutViewPermission).await
@@ -339,7 +356,9 @@ async fn workerd_person_list_pages_bound_durable_object_rows_read() -> Result<()
         if !matches!(seeded, BatchOutcome::Applied { .. }) {
             return Err(format!("directory seed refused: {seeded:?}").into());
         }
-        let owner = Person::owner(ORG, NOW_SECONDS)?;
+        // The Owner discovers every workspace, joined or not (DA-R1).
+        let mut owner = Person::owner(ORG, NOW_SECONDS)?;
+        owner.permissions.push("workspace:discover".to_owned());
         let mut socket = dial(
             &host.public_client,
             &host.person_url(ORG),
@@ -370,7 +389,7 @@ async fn workerd_person_list_pages_bound_durable_object_rows_read() -> Result<()
         let late_reads: Option<Vec<u64>> = directory
             .control("workspace-page-read-observations", &false)
             .await?;
-        if late.pointer("/workspaces/0/workspaceId")
+        if late.pointer("/workspaces/0/workspace/workspaceId")
             != Some(&Value::from("019f0000-0000-7000-8000-000000000101"))
             || late.get("next") != Some(&Value::from("019f0000-0000-7000-8000-000000000101"))
         {

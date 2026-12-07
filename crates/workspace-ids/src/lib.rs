@@ -127,7 +127,16 @@ workspace_identifiers!(
     /// One operation on a session, made by the caller before it sends, so a repeat can be recognised.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     SessionOperationId => SessionOperationIdError,
+    /// One person known to Sign-in; Central never mints it.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     PersonId,
+    /// One person's membership row in one workspace (`workspace-collaboration/DEL-04`).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    MembershipId,
+    /// One Ask-to-Join request: the `approval_id` of a `workspace_join` durable
+    /// action approval (`initiative/D119`).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    JoinRequestId,
     AreaId,
     ProjectId,
     InitiativeId,

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT state, allowance_generation\nFROM login_machine_allowances\nWHERE machine_id = ?1 AND workspace_id = ?2\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "state",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machine_allowances",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "allowance_generation",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "login_machine_allowances",
+            "name": "allowance_generation"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "36488b2b1ca225ed010ca48b26129fc7d972f49224c697636ce42957903f2549"
+}
