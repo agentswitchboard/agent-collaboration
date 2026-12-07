@@ -144,6 +144,11 @@ const AWK_OPTIONS = optionGrammar(
 );
 /// awk keywords after which a `/` starts a regular expression, not a division.
 const AWK_REGEX_KEYWORDS = new Set(["print", "printf", "return", "case", "do", "else", "in"]);
+/// After `getline`: an optional target (a variable, an array element, or a
+/// field `$N`, `$name`, `$(...)`), then `<` and a string, the file it reads.
+/// Anywhere else in awk, `<` is a comparison.
+const AWK_GETLINE_FROM_STRING =
+  /^(?:\$[ \t]*(?:[0-9]+|[A-Za-z_][A-Za-z0-9_]*|\([^)\n]*\))|[A-Za-z_][A-Za-z0-9_]*(?:[ \t]*\[[^\]\n]*\])?)?[ \t]*<(?!=)[ \t]*(?=")/;
 
 /// Thrown for input the hook can't read for certain; answered ask.
 class UnreadableCommand extends Error {}
@@ -448,6 +453,9 @@ function shellTokens(command: string): ShellToken[] {
   const tokens: ShellToken[] = [];
   const heredocs: Heredoc[] = [];
   let word: WordCharacter[] | undefined;
+  // Whether any quote or backslash was written in the word, even one that
+  // left no character (`""`, `''`): it makes a heredoc delimiter quoted.
+  let wordQuoted = false;
   let delimiterStripsTabs: boolean | undefined;
   const add = (character: string, quoting: Quoting): void => {
     (word ??= []).push({ character, quoting });
@@ -455,15 +463,12 @@ function shellTokens(command: string): ShellToken[] {
   const endWord = (): void => {
     if (word === undefined) return;
     if (delimiterStripsTabs !== undefined) {
-      heredocs.push({
-        delimiter: literal(word),
-        expands: word.every(({ quoting }) => quoting === "bare"),
-        stripTabs: delimiterStripsTabs,
-      });
+      heredocs.push({ delimiter: literal(word), expands: !wordQuoted, stripTabs: delimiterStripsTabs });
       delimiterStripsTabs = undefined;
     }
     tokens.push({ kind: "word", word });
     word = undefined;
+    wordQuoted = false;
   };
   for (let index = 0; index < command.length; index += 1) {
     const character = command[index];
@@ -472,13 +477,18 @@ function shellTokens(command: string): ShellToken[] {
       const end = command.indexOf("'", index + 1);
       if (end < 0) unreadable("an unterminated quote");
       word ??= [];
+      wordQuoted = true;
       for (let quoted = index + 1; quoted < end; quoted += 1) add(command[quoted], "single");
       index = end;
     } else if (character === '"') {
       word ??= [];
+      wordQuoted = true;
       index = doubleQuoted(command, index + 1, add);
     } else if (character === "\\") {
-      if (next !== "\n") add(next ?? "\\", "escaped");
+      if (next !== "\n") {
+        add(next ?? "\\", "escaped");
+        wordQuoted = true;
+      }
       index += 1;
     } else if (character === "`" || (character === "$" && next === "(")) unreadable("a command substitution");
     else if ((character === "<" || character === ">") && next === "(") unreadable("a process substitution");
@@ -493,12 +503,13 @@ function shellTokens(command: string): ShellToken[] {
         endWord();
         tokens.push({ kind: "separator" });
       } else {
-        // Digits written right before < or > are the descriptor it redirects.
+        // Unquoted digits written right before < or > are the descriptor it redirects.
         const descriptor =
           word !== undefined &&
           word.length > 0 &&
+          !wordQuoted &&
           /^[<>]/.test(operator) &&
-          word.every(({ character: digit, quoting }) => quoting === "bare" && /[0-9]/.test(digit));
+          word.every(({ character: digit }) => /[0-9]/.test(digit));
         if (descriptor) word = undefined;
         else endWord();
         tokens.push({ kind: "redirection", operator });
@@ -738,14 +749,9 @@ function awkProgramFiles(program: string): string[] {
     }
     unreadable("an unterminated awk regular expression");
   };
-  // Where a `getline` input redirection can follow: right after `getline`,
-  // or after `getline var`. Anywhere else `<` is a comparison.
-  let getlineInput: "none" | "getline" | "variable" = "none";
   while (at < program.length) {
     const character = program[at];
     const next = program[at + 1] ?? "";
-    const afterGetline = getlineInput;
-    if (character !== " " && character !== "\t") getlineInput = "none";
     if (character === " " || character === "\t") at += 1;
     else if (character === "\\" && next === "\n") at += 2;
     else if (character === "#") while (at < program.length && program[at] !== "\n") at += 1;
@@ -766,8 +772,18 @@ function awkProgramFiles(program: string): string[] {
       skipBlanks();
       if (name === "system" && program[at] === "(") unreadable("awk's system(), which runs a shell command");
       if (name === "print" || name === "printf") printDepth = depth;
-      if (name === "getline") getlineInput = "getline";
-      else if (afterGetline === "getline") getlineInput = "variable";
+      if (name === "getline") {
+        // Looked ahead, not consumed: the target and the string are still
+        // scanned as usual afterwards.
+        const input = AWK_GETLINE_FROM_STRING.exec(program.slice(at));
+        if (input !== null) {
+          const resume = at;
+          at += input[0].length;
+          const { text, escaped } = stringLiteral();
+          if (!escaped && text !== "") files.push(text);
+          at = resume;
+        }
+      }
       regexAllowed = AWK_REGEX_KEYWORDS.has(name);
     } else if (/[0-9.]/.test(character)) {
       while (/[0-9.eE]/.test(program[at] ?? "")) at += 1;
@@ -786,14 +802,6 @@ function awkProgramFiles(program: string): string[] {
       if (escaped || text === "" || !/^[;\n}#]?$/.test(program[at] ?? ""))
         unreadable("awk output sent to a name it can't read");
       files.push(text);
-    } else if (character === "<" && next !== "=" && afterGetline !== "none") {
-      // `getline < file` and `getline var < file` read the file.
-      at += 1;
-      skipBlanks();
-      regexAllowed = program[at] !== '"';
-      if (program[at] !== '"') continue;
-      const { text, escaped } = stringLiteral();
-      if (!escaped && text !== "") files.push(text);
     } else if (character === "@") unreadable("a gawk @ directive");
     else if ((character === "+" || character === "-") && next === character) at += 2;
     else {

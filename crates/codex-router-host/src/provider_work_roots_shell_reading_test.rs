@@ -222,8 +222,9 @@ fn outside_the_roots_a_descriptor_duplication_is_not_a_write() {
     assert!(searched.contains(OUTSIDE_THE_ROOTS), "{searched}");
 }
 
-/// Rule 4 (the Verifier's finding on 4c885a280): in awk, `<` names a file
-/// only as `getline`'s input; anywhere else it is a comparison, and a string
+/// Rule 4 (the Verifier's findings on 4c885a280 and 655f5aa11): in awk, `<`
+/// names a file only as `getline`'s input, into nothing, a variable, an
+/// array element or a field; anywhere else it is a comparison, and a string
 /// compared with it is data.
 #[test]
 fn awk_reads_a_file_only_through_getline() {
@@ -231,18 +232,47 @@ fn awk_reads_a_file_only_through_getline() {
     let rig = rig();
     let marker = rig.outside.join("marker").display().to_string();
     let compared = format!("awk 'BEGIN {{ if (\"a\" < \"{marker}\") print \"ok\" }}'");
-    let read = format!("awk 'BEGIN {{ getline x < \"{marker}\" }}'");
+    let reads = ["", "x ", "a[1] ", "$1 "]
+        .map(|target| format!("awk 'BEGIN {{ getline {target}< \"{marker}\" }}'"));
 
     // Act
     let comparison = answered_in(&rig, &rig.inside, &compared);
-    let reason = ask_reason(&rig, &rig.inside, &read);
+    let reasons = reads
+        .iter()
+        .map(|read| (read, ask_reason(&rig, &rig.inside, read)))
+        .collect::<Vec<_>>();
 
     // Assert
     assert_eq!(comparison, Answered::Nothing, "{compared}");
-    assert!(
-        reason.contains(&marker) && reason.contains(OUTSIDE_THE_ROOTS),
-        "{read}: {reason}"
-    );
+    for (read, reason) in reasons {
+        assert!(
+            reason.contains(&marker) && reason.contains(OUTSIDE_THE_ROOTS),
+            "{read}: {reason}"
+        );
+    }
+}
+
+/// Rule 2 (the Verifier's finding on 655f5aa11): any quoting in a heredoc
+/// delimiter, even an empty `""` or `''`, makes the body literal, so what
+/// would otherwise be an unreadable expansion in it gets no answer.
+#[test]
+fn a_heredoc_delimiter_with_any_quoting_keeps_its_body_literal() {
+    // Arrange
+    let rig = rig();
+    let commands = [
+        "cat <<\"\"EOF\n$UNSET_VAR_X ${#x}\nEOF",
+        "cat <<''EOF\n$UNSET_VAR_X ${#x}\nEOF",
+        "cat <<EOF''\n$UNSET_VAR_X ${#x}\nEOF",
+        "cat <<\\EOF\n$UNSET_VAR_X ${#x}\nEOF",
+    ];
+
+    for command in commands {
+        // Act
+        let answered = answered_in(&rig, &rig.inside, command);
+
+        // Assert
+        assert_eq!(answered, Answered::Nothing, "no answer: {command}");
+    }
 }
 
 /// Rule 1 (the Verifier's finding on 4c885a280): a command word, a leading
