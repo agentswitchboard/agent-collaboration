@@ -37,6 +37,9 @@ pub struct ProviderSessionEventHub {
     histories: Mutex<BTreeMap<SessionRef, Arc<Mutex<SessionHistory>>>>,
     owner_inboxes: std::sync::Mutex<BTreeMap<SessionRef, owner_inbox::HubSessionInbox>>,
     subscriber_capacity: usize,
+    /// The Router's one session-log writer. Startup composition always attaches it; a hub
+    /// built without one serves only tests of the in-memory hub, and saves nothing.
+    session_log: Option<Arc<crate::SessionLogWriter>>,
 }
 
 struct SessionHistory {
@@ -52,6 +55,9 @@ struct SessionHistory {
     pending: BTreeMap<String, PendingInteraction>,
     turn_running: bool,
     inventory_metadata: SessionInventoryMetadata,
+    /// The session log's confirmed events at their durable numbers. Owned by the inbox's
+    /// durable coverage; no projection reset clears it.
+    durable_events: BTreeMap<u64, switchboard_session_log::StoredSessionLogEvent>,
 }
 
 #[derive(Default)]
@@ -86,6 +92,7 @@ impl SessionHistory {
             pending: BTreeMap::new(),
             turn_running: false,
             inventory_metadata: SessionInventoryMetadata::default(),
+            durable_events: BTreeMap::new(),
         }
     }
 
@@ -261,7 +268,39 @@ impl ProviderSessionEventHub {
             histories: Mutex::new(BTreeMap::new()),
             owner_inboxes: std::sync::Mutex::default(),
             subscriber_capacity: subscriber_capacity.max(1),
+            session_log: None,
         }
+    }
+
+    /// Attaches the Router's one session-log writer; every owner batch is forced into it
+    /// before readers see it.
+    #[must_use]
+    pub fn with_session_log(mut self, writer: Arc<crate::SessionLogWriter>) -> Self {
+        self.session_log = Some(writer);
+        self
+    }
+
+    #[must_use]
+    pub fn session_log(&self) -> Option<&Arc<crate::SessionLogWriter>> {
+        self.session_log.as_ref()
+    }
+
+    /// Central's registration of a session, if it has one: its portable id and workspace.
+    pub async fn registered_workspace(
+        &self,
+        session: &SessionRef,
+    ) -> Option<(workspace_ids::CentralSessionId, workspace_ids::WorkspaceId)> {
+        let session_id =
+            workspace_ids::SessionId::try_from(session.session_id.as_str().to_owned()).ok()?;
+        let (_target, attachment, central_session_id) = self
+            .store
+            .lock()
+            .await
+            .lookup_registered_scope(&session_id)
+            .await
+            .ok()
+            .flatten()?;
+        Some((central_session_id, attachment.workspace_id))
     }
 
     /// Test support: holds `session`'s history lock until the returned guard
@@ -352,6 +391,25 @@ impl ProviderSessionEventHub {
             history.replay_epoch = replay_epoch;
         }
         Ok(item)
+    }
+
+    /// The session log's confirmed events this hub holds for `session`, in durable order.
+    /// Each was confirmed by its forced save before it was installed (R47).
+    pub async fn durable_events(
+        &self,
+        session: &SessionRef,
+    ) -> Vec<switchboard_session_log::StoredSessionLogEvent> {
+        let history = self.histories.lock().await.get(session).cloned();
+        match history {
+            Some(history) => history
+                .lock()
+                .await
+                .durable_events
+                .values()
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        }
     }
 
     /// Start a fresh agent history replay after provider loss or explicit close. Old subscribers

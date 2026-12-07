@@ -160,7 +160,13 @@ impl JoinedApprovalStack {
 
         let registrar_slot = Arc::new(OnceLock::<ProviderSessionRegistration>::new());
         let session_record = ApprovalSessionRecord::new(Arc::downgrade(&registrar_slot));
-        let core = compose_approval_core(clock.clone(), session_record);
+        let session_log = switchboard_session_events::SessionLogWriter::open_running_for_test(
+            &central.root_path().join("mac-session-log.sqlite"),
+            clock.clone(),
+        )
+        .await
+        .unwrap();
+        let core = compose_approval_core(clock.clone(), session_record, session_log);
 
         let dial = DialAddress::test_loopback(
             &central

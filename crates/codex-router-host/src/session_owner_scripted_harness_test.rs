@@ -372,7 +372,11 @@ impl ScriptedRestore {
             binding,
             observations,
             SessionOwnerStorage::new(lane, tasks.clone(), handle.snapshots()),
-            SessionOwnerPublisher::new(inbox, fixture.clock.clone(), tasks.clone()),
+            SessionOwnerPublisher::new(
+                switchboard_session_events::DurablePublisher::for_hub_session(&hub, &board, inbox),
+                fixture.clock.clone(),
+                tasks.clone(),
+            ),
             calls.clone(),
             Default::default(),
         );

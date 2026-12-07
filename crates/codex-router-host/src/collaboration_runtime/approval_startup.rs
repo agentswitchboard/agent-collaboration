@@ -1,18 +1,20 @@
 //! Pure Host startup composition for Mac approval custody (R004: construction and injection only).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use acp_client_runtime::approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness};
 use collaboration_protocol::SessionRef;
 use router_clock::RuntimeClock;
 use switchboard_approval_custody::{
-    ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ClockApprovalIdMint,
+    ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ApprovalWaitForceCallbacks,
+    ApprovalWaitLogPort, ClockApprovalIdMint, WaitForceOutcome, WaitLogOpen,
 };
 use switchboard_approval_ports::{
     ApprovalCustodyPort, SessionBindingCustodyPort, SessionOwnerApprovalValues,
     approval_value_builders,
 };
 use switchboard_message_system::{ApprovalLinkBridge, WorkLinkEnrollment};
+use switchboard_session_events::SessionLogWriter;
 use switchboard_session_registration::ApprovalSessionRecord;
 
 /// Composed handles handed once at startup to the message system and provider supervisor.
@@ -25,15 +27,22 @@ pub struct ComposedApprovalCore {
 }
 
 /// Constructs Mac approval custody, splitting builder tokens exclusively to their owners.
+/// Custody forces each wait's record into the Router's one session log before the link is
+/// offered the wait (R49).
 pub fn compose_approval_core(
     clock: Arc<dyn RuntimeClock>,
     session_record: ApprovalSessionRecord,
+    session_log: Arc<SessionLogWriter>,
 ) -> ComposedApprovalCore {
     let (harness_values, custody_values, owner_values) = approval_value_builders();
     let harness_values = Arc::new(harness_values);
     let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
     let link_bridge = ApprovalLinkBridge::new(Arc::clone(&clock));
     let id_mint = ClockApprovalIdMint::new(Arc::clone(&clock));
+    let wait_log = Arc::new(SessionLogApprovalWaits {
+        session_log,
+        custody: OnceLock::new(),
+    });
 
     let custody = Arc::new(ApprovalCustodyService::new_awaiting_authority(
         custody_values,
@@ -41,10 +50,13 @@ pub fn compose_approval_core(
         link_bridge.clone(),
         session_record,
         id_mint,
+        Arc::clone(&wait_log) as Arc<dyn ApprovalWaitLogPort<SessionRef>>,
     ));
     let link_callbacks: Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>> =
         custody.clone();
     link_bridge.attach_callbacks(Arc::downgrade(&link_callbacks));
+    let force_callbacks: Arc<dyn ApprovalWaitForceCallbacks> = custody.clone();
+    let _attached = wait_log.custody.set(Arc::downgrade(&force_callbacks));
 
     let custody_port: Arc<dyn ApprovalCustodyPort + Send + Sync> = custody.clone();
     let acp_attachment =
@@ -55,5 +67,52 @@ pub fn compose_approval_core(
         acp_attachment,
         session_binding_port: custody,
         owner_values: Arc::new(owner_values),
+    }
+}
+
+/// Wires custody's wait-log port to the session log's writer.
+struct SessionLogApprovalWaits {
+    session_log: Arc<SessionLogWriter>,
+    custody: OnceLock<Weak<dyn ApprovalWaitForceCallbacks>>,
+}
+
+impl ApprovalWaitLogPort<SessionRef> for SessionLogApprovalWaits {
+    fn force_wait_open(&self, open: WaitLogOpen<SessionRef>) {
+        let session_log = Arc::clone(&self.session_log);
+        let custody = self.custody.get().cloned();
+        let board = collaboration_protocol::ProviderIdentity::session_to_board(&open.session);
+        tokio::spawn(async move {
+            let outcome = match board {
+                Ok(board) => session_log
+                    .force_wait_open(
+                        switchboard_session_events::session_log_input(&board),
+                        open.private_ref.to_string(),
+                        open.turn_id.parse().ok(),
+                        open.router_run.to_string(),
+                    )
+                    .await
+                    .map_or(WaitForceOutcome::NotSaved, |event_id| {
+                        WaitForceOutcome::Forced {
+                            durable_ref: event_id.as_str().to_owned(),
+                        }
+                    }),
+                Err(_) => WaitForceOutcome::NotSaved,
+            };
+            if let Some(custody) = custody.and_then(|custody| custody.upgrade()) {
+                custody.on_wait_forced(&open.waiting_request, outcome);
+            }
+        });
+    }
+
+    fn record_wait_closed(&self, private_ref: workspace_ids::ApprovalRequestId) {
+        let session_log = Arc::clone(&self.session_log);
+        tokio::spawn(async move {
+            if let Err(failure) = session_log
+                .record_wait_closed(private_ref.to_string())
+                .await
+            {
+                tracing::warn!(%failure, "an approval wait's close was not saved to the session log");
+            }
+        });
     }
 }

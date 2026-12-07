@@ -91,7 +91,15 @@ async fn a_refused_closed_batch_rebases_the_real_hub_without_another_owner_comma
             fail_input: None,
             close_probe: None,
         },
-        publisher: SessionOwnerPublisher::new(inbox, fixture.clock.clone(), publications.clone()),
+        publisher: SessionOwnerPublisher::new(
+            switchboard_session_events::DurablePublisher::for_hub_session(
+                &hub,
+                &board_session,
+                inbox,
+            ),
+            fixture.clock.clone(),
+            publications.clone(),
+        ),
     };
     let task = tokio::spawn(launch.task.run(ports, shutdown.clone()));
     let mut snapshots = session.owner.handle.snapshots();

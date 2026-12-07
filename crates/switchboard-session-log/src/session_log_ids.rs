@@ -1,0 +1,97 @@
+//! UUIDv7 row and event ids minted from times the caller took from the one injected clock.
+
+use std::sync::{Mutex, PoisonError};
+
+use uuid::{ContextV7, Timestamp, Uuid};
+
+/// Mints time-ordered UUIDv7 ids. It never reads a clock; every id is minted at a time the
+/// writer took from the injected clock and passed in.
+pub struct SessionLogIdMint {
+    context: Mutex<ContextV7>,
+}
+
+impl Default for SessionLogIdMint {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SessionLogIdMint {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            context: Mutex::new(ContextV7::new()),
+        }
+    }
+
+    /// A fresh UUIDv7 at `at_ms` UTC Unix milliseconds; ids minted at one time still sort
+    /// in minting order.
+    #[must_use]
+    pub fn mint(&self, at_ms: i64) -> Uuid {
+        let at_ms = u64::try_from(at_ms).unwrap_or(0);
+        let context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
+        let timestamp = Timestamp::from_unix(
+            &*context,
+            at_ms / 1_000,
+            u32::try_from((at_ms % 1_000) * 1_000_000).unwrap_or(0),
+        );
+        Uuid::new_v7(timestamp)
+    }
+
+    #[must_use]
+    pub fn mint_text(&self, at_ms: i64) -> String {
+        self.mint(at_ms).hyphenated().to_string()
+    }
+}
+
+/// The id of one saved event, minted before its save so an uncertain commit can be matched
+/// exactly (R48).
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SessionLogEventId(String);
+
+impl SessionLogEventId {
+    #[must_use]
+    pub fn mint(ids: &SessionLogIdMint, at_ms: i64) -> Self {
+        Self(ids.mint_text(at_ms))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn from_stored(value: String) -> Self {
+        Self(value)
+    }
+}
+
+/// One history of one session: the space its event numbers live in.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SessionLogHistoryId(String);
+
+impl SessionLogHistoryId {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn from_stored(value: String) -> Self {
+        Self(value)
+    }
+}
+
+/// The Router's local address of a session, as the log keys it.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SessionLogKey(String);
+
+impl SessionLogKey {
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}

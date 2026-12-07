@@ -313,7 +313,17 @@ async fn multi_endpoint_duplicate_session_id_and_replaced_holder_outstanding_wai
     );
 
     // Holder 2 starts via shipped compose_approval_core with a fresh RouterRunId and empty state.
-    let core_2 = compose_approval_core(clock.clone(), ApprovalSessionRecord::default());
+    let session_log_2 = switchboard_session_events::SessionLogWriter::open_running_for_test(
+        &central.root_path().join("mac-session-log.sqlite"),
+        clock.clone(),
+    )
+    .await
+    .unwrap();
+    let core_2 = compose_approval_core(
+        clock.clone(),
+        ApprovalSessionRecord::default(),
+        session_log_2,
+    );
     let bridge_2 = core_2.link_bridge.clone();
     let mac_2 = enrolled
         .start_with_events(

@@ -18,7 +18,13 @@ pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
         "message-board",
         "router-clock",
         "session-event-model",
+        // The session log's single writer forces each batch before the hub applies it.
+        "switchboard-session-log",
+        // The writer turns owner turn facts into the log's typed turn ids.
+        "switchboard-session-payloads",
         "switchboard-session-store",
+        // Central's registration binds the session log's workspace (D43).
+        "workspace-ids",
     ],
 );
 pub(super) const SESSION_REGISTRATION: (&str, &[&str]) = (

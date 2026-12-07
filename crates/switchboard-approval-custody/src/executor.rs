@@ -19,9 +19,11 @@ use crate::{
     },
     ports::{ApprovalIdMint, ApprovalSessionRecordPort},
     state::{
-        AwaitingRunAsk, CustodyState, MAX_OUTSTANDING_WAITS, PendingWireCommand, WaitEntry,
-        build_raise, reply_kind_from_provider_reply, submission_to_writer_outcome,
+        AwaitingRunAsk, CustodyState, DueWaitForce, MAX_OUTSTANDING_WAITS, PendingWireCommand,
+        WaitDurability, WaitEntry, build_raise, reply_kind_from_provider_reply,
+        submission_to_writer_outcome,
     },
+    wait_log::WaitForceOutcome,
 };
 
 pub(crate) fn admit_ask_locked<Enrollment, Connection, Association, H, S, M>(
@@ -92,6 +94,7 @@ where
     }
 
     let request_id = id_mint.mint_request_id();
+    let turn_id = scope.turn_id().as_str().to_owned();
     let Some(router_run) = state
         .run
         .as_ref()
@@ -102,10 +105,17 @@ where
             request_id,
             central_session_id,
             offer,
+            session: association,
+            turn_id,
         });
         return Vec::new();
     };
-    let raise = build_raise(request_id.clone(), central_session_id, router_run, offer);
+    let raise = build_raise(
+        request_id.clone(),
+        central_session_id,
+        router_run.clone(),
+        offer,
+    );
     let Ok(wait) = WaitState::bound(raise, waiting_request.clone()) else {
         tracing::error!("failed to compute canonical digest for admitted approval ask");
         ctx.harness
@@ -120,10 +130,65 @@ where
 
     state.insert_wait(
         waiting_request.clone(),
-        WaitEntry::new(wait, Some(request_id), None),
+        WaitEntry::new(wait, Some(request_id.clone()), None).awaiting_force(),
     );
+    // Published only once the log's record of this exact wait is forced (R49).
+    state.forces_due.push(DueWaitForce {
+        waiting_request,
+        private_ref: request_id,
+        session: association,
+        turn_id,
+        router_run,
+    });
+    Vec::new()
+}
+
+/// The log's answer to a wait's open-force. A forced wait becomes publishable; a wait whose
+/// record could not be saved is never forwarded and is refused locally as the holder having
+/// no room.
+pub(crate) fn wait_forced_locked<Enrollment, Connection, Association, H>(
+    state: &mut CustodyState<Enrollment, Connection, Association>,
+    waiting_request: &WaitingRequestId,
+    outcome: WaitForceOutcome,
+    ctx: &StepContext<'_, H>,
+) -> Vec<PendingWireCommand<Enrollment, Connection>>
+where
+    Enrollment: Clone + Eq,
+    Connection: Clone + Eq,
+    H: ApprovalHarnessPort,
+{
+    let pending = state
+        .waits
+        .get(waiting_request)
+        .is_some_and(|entry| entry.durability == WaitDurability::PendingForce);
+    if !pending {
+        return Vec::new();
+    }
     let mut commands = Vec::new();
-    publish_single_due_locked(state, &waiting_request, &mut commands);
+    match outcome {
+        WaitForceOutcome::Forced { durable_ref } => {
+            if let Some(entry) = state.waits.get_mut(waiting_request) {
+                entry.durability = WaitDurability::Forced { durable_ref };
+            }
+            publish_single_due_locked(state, waiting_request, &mut commands);
+        }
+        WaitForceOutcome::NotSaved => {
+            if let Some(removed) = state.waits.remove(waiting_request)
+                && let Some(request_id) = removed.request_id
+            {
+                state.by_request_id.remove(&request_id);
+            }
+            state.wait_order.retain(|id| id != waiting_request);
+            let entry = WaitEntry::new(
+                WaitState::at_capacity(RequestFamily::ProviderAsk, waiting_request.clone()),
+                None,
+                None,
+            );
+            state.insert_wait(waiting_request.clone(), entry);
+            submit_claimed_locked(state, waiting_request, ctx);
+            state.prune_if_forgettable(waiting_request);
+        }
+    }
     commands
 }
 

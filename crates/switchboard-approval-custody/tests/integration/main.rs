@@ -9,3 +9,4 @@ mod admission_and_ready_test;
 mod authority_and_runs_test;
 mod endings_and_stops_test;
 mod harness;
+mod wait_log_gate_test;

@@ -1,0 +1,322 @@
+use std::time::Duration;
+
+use router_clock::{ManualClock, RuntimeClock};
+use switchboard_session_log::{SessionLogEventPayload, SessionLogSessionInput};
+use switchboard_session_payloads::{
+    AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
+};
+
+use super::*;
+use crate::session_log_writer::{RecordingBehindReason, RecordingBudget, RecordingHealth};
+
+struct Rig {
+    writer: Arc<SessionLogWriter>,
+    clock: Arc<ManualClock>,
+    session: SessionLogKey,
+    stop: CancellationToken,
+    _folder: tempfile::TempDir,
+}
+
+impl Rig {
+    async fn open() -> Self {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let (writer, task) = SessionLogWriter::open(
+            &folder
+                .path()
+                .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+            Arc::clone(&clock) as Arc<dyn RuntimeClock>,
+            RecordingBudget {
+                behind_after: Duration::from_millis(500),
+            },
+        )
+        .await
+        .expect("open writer");
+        writer.run_startup_recovery().await.expect("repair");
+        let stop = CancellationToken::new();
+        tokio::spawn(task.run(stop.clone()));
+        let session = SessionLogKey::new("drafts");
+        writer
+            .ensure_session(&SessionLogSessionInput {
+                session_key: session.clone(),
+                agent_kind: None,
+                agent_session_id: None,
+            })
+            .await
+            .expect("session");
+        Self {
+            writer,
+            clock,
+            session,
+            stop,
+            _folder: folder,
+        }
+    }
+
+    async fn save(&self, payload: SessionLogEventPayload) {
+        self.writer
+            .commit_events(
+                self.session.clone(),
+                None,
+                vec![self.writer.new_event(payload)],
+            )
+            .await
+            .expect("saved");
+    }
+
+    async fn open_reply(&self, id: &str) {
+        self.save(SessionLogEventPayload::ItemOpened {
+            item: reply(id, ""),
+        })
+        .await;
+    }
+
+    fn key(&self, id: &str) -> DraftPartKey {
+        DraftPartKey {
+            session_key: self.session.clone(),
+            item_id: id.parse().expect("item id"),
+            part: DraftPart::Text,
+        }
+    }
+
+    async fn saved_text(&self, id: &str) -> Option<(u32, u64, String)> {
+        self.writer
+            .draft_texts(&self.session, &id.parse().expect("item id"))
+            .await
+            .expect("drafts")
+            .into_iter()
+            .find(|draft| draft.part == DraftPart::Text)
+            .map(|draft| (draft.attempt, draft.revision, draft.text))
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+fn reply(id: &str, text: &str) -> Item {
+    Item {
+        id: id.parse().expect("item id"),
+        turn: Some("turn-1".parse().expect("turn id")),
+        order: ItemOrder::from(1),
+        first_seen_at_ms: FirstSeenAtMs::try_from(1_000).expect("first seen"),
+        body: ItemBody::Assistant {
+            group: GroupPlace {
+                id: "group-1".parse().expect("group id"),
+                order: ItemOrder::from(1),
+            },
+            body: AssistantBody::Message {
+                text: BoundedText::whole(text),
+            },
+        },
+    }
+}
+
+#[tokio::test]
+async fn replace_then_append_rebuilds_exactly_the_live_text_after_a_replace_between_appends() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    let drafts = DraftJournalWriter::new(
+        Arc::clone(&rig.writer),
+        DraftLayoutRollout::ReplaceThenAppend,
+    );
+    let mut layouts = Vec::new();
+
+    for text in ["abc", "abcdef", "é", "é!"] {
+        let saved = match rig.saved_text("reply").await {
+            Some((_, revision, saved)) => (revision, saved),
+            None => (0, String::new()),
+        };
+        layouts.push(drafts.row_for(saved.0, &saved.1, text).0);
+        drafts.note_text(rig.key("reply"), 1, text);
+        let report = drafts.save_due().await;
+        assert_eq!(report.saved, [rig.key("reply")], "{report:?}");
+    }
+
+    assert_eq!(
+        layouts,
+        [
+            DraftLayout::Replace,
+            DraftLayout::Append,
+            DraftLayout::Replace,
+            DraftLayout::Append
+        ]
+    );
+    assert_eq!(rig.saved_text("reply").await, Some((1, 4, "é!".to_owned())));
+}
+
+#[tokio::test]
+async fn while_append_is_not_enabled_every_row_replaces_the_whole_text() {
+    let rig = Rig::open().await;
+    let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
+
+    let rows = [
+        ("abc", 0, ""),
+        ("abcdef", 1, "abc"),
+        ("abcdefg", 2, "abcdef"),
+    ]
+    .map(|(live, revision, saved)| drafts.row_for(revision, saved, live));
+
+    assert_eq!(
+        rows.map(|(layout, text)| (layout, text)),
+        [
+            (DraftLayout::Replace, "abc".to_owned()),
+            (DraftLayout::Replace, "abcdef".to_owned()),
+            (DraftLayout::Replace, "abcdefg".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn unchanged_text_saves_nothing_and_one_tick_saves_every_changed_part_together() {
+    let rig = Rig::open().await;
+    rig.open_reply("first").await;
+    rig.open_reply("second").await;
+    let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
+    drafts.note_text(rig.key("first"), 1, "one");
+    drafts.note_text(rig.key("second"), 1, "two");
+
+    let both = drafts.save_due().await;
+    drafts.note_text(rig.key("first"), 1, "one");
+    let idle = drafts.save_due().await;
+
+    assert_eq!(both.saved, [rig.key("first"), rig.key("second")]);
+    assert!(idle.saved.is_empty() && idle.not_saved.is_empty() && idle.refused.is_empty());
+    assert_eq!(
+        rig.saved_text("first").await,
+        Some((1, 1, "one".to_owned()))
+    );
+    assert_eq!(
+        rig.saved_text("second").await,
+        Some((1, 1, "two".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_journal_that_moved_without_the_writer_is_read_back_before_the_next_row() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
+    // A row this writer never saw already holds revision 1, as a save whose answer was lost
+    // would leave it.
+    rig.writer
+        .save_draft(
+            DraftRowInput {
+                session_key: rig.session.clone(),
+                item_id: "reply".parse().expect("item id"),
+                part: DraftPart::Text,
+                attempt: 1,
+                revision: 1,
+                extends_revision: 0,
+                layout: DraftLayout::Replace,
+                text: "landed".to_owned(),
+                captured_at_ms: 0,
+            },
+            rig.clock.monotonic_now(),
+        )
+        .await
+        .expect("earlier row");
+    drafts.note_text(rig.key("reply"), 1, "landed and more");
+
+    let refused = drafts.save_due().await;
+    let read_back = drafts.save_due().await;
+
+    assert_eq!(
+        refused.refused,
+        [(rig.key("reply"), DraftRefusal::Duplicate)]
+    );
+    assert_eq!(read_back.saved, [rig.key("reply")]);
+    assert_eq!(
+        rig.saved_text("reply").await,
+        Some((1, 2, "landed and more".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_finished_item_and_an_older_attempt_are_no_longer_saved() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    rig.open_reply("retried").await;
+    let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
+    drafts.note_text(rig.key("reply"), 1, "partial");
+    drafts.note_text(rig.key("retried"), 2, "second attempt");
+    drafts.note_text(rig.key("retried"), 1, "late text from the first attempt");
+    rig.save(SessionLogEventPayload::ItemFinished {
+        item: reply("reply", "partial and done"),
+    })
+    .await;
+
+    let report = drafts.save_due().await;
+    drafts.note_text(rig.key("reply"), 1, "partial and done!");
+    let after = drafts.save_due().await;
+
+    assert_eq!(
+        report.refused,
+        [(rig.key("reply"), DraftRefusal::ItemNotOpen)]
+    );
+    assert_eq!(report.saved, [rig.key("retried")]);
+    assert_eq!(
+        rig.saved_text("retried").await,
+        Some((2, 1, "second attempt".to_owned()))
+    );
+    assert_eq!(
+        after.refused,
+        [(rig.key("reply"), DraftRefusal::ItemNotOpen)],
+        "a part told text again after its item finished is refused again, never saved"
+    );
+}
+
+#[tokio::test]
+async fn text_older_than_the_budget_marks_the_session_behind_until_saved_in_time() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
+    drafts.note_text(rig.key("reply"), 1, "waited");
+    rig.clock.advance(Duration::from_secs(2)).expect("advance");
+
+    drafts.save_due().await;
+    let late = rig.writer.recording_health(&rig.session);
+    drafts.note_text(rig.key("reply"), 1, "waited, then saved in time");
+    drafts.save_due().await;
+    let current = rig.writer.recording_health(&rig.session);
+
+    assert_eq!(
+        late,
+        RecordingHealth::Behind(RecordingBehindReason::Overdue)
+    );
+    assert_eq!(current, RecordingHealth::Current);
+}
+
+#[tokio::test]
+async fn the_running_writer_saves_on_each_tick_of_the_injected_clock_only() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    let drafts = Arc::new(DraftJournalWriter::new(
+        Arc::clone(&rig.writer),
+        DraftLayoutRollout::ReplaceOnly,
+    ));
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(Arc::clone(&drafts).run(stop.clone()));
+    drafts.note_text(rig.key("reply"), 1, "ticked");
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    let before_tick = rig.saved_text("reply").await;
+
+    rig.clock.advance(DRAFT_SAVE_TICK).expect("advance");
+    let mut after_tick = None;
+    for _ in 0..10_000 {
+        tokio::task::yield_now().await;
+        after_tick = rig.saved_text("reply").await;
+        if after_tick.is_some() {
+            break;
+        }
+    }
+
+    assert_eq!(before_tick, None);
+    assert_eq!(after_tick, Some((1, 1, "ticked".to_owned())));
+    stop.cancel();
+    running.await.expect("draft writer stopped");
+}

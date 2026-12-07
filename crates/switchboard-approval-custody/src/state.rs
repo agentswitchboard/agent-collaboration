@@ -26,6 +26,7 @@ pub(crate) struct WaitEntry<Connection> {
     pub(crate) local_refusal_override: Option<LocalApprovalRefusal>,
     pub(crate) last_raise_call: Option<CallKey<Connection>>,
     pub(crate) raise_retry_blocked_on: Option<LinkAttempt<Connection>>,
+    pub(crate) durability: WaitDurability,
 }
 
 impl<Connection> WaitEntry<Connection> {
@@ -41,8 +42,41 @@ impl<Connection> WaitEntry<Connection> {
             local_refusal_override,
             last_raise_call: None,
             raise_retry_blocked_on: None,
+            durability: WaitDurability::NeverForwarded,
         }
     }
+
+    /// A wait that will be forwarded to Central: its log record is forced first (R49).
+    pub(crate) fn awaiting_force(mut self) -> Self {
+        self.durability = WaitDurability::PendingForce;
+        self
+    }
+
+    pub(crate) const fn may_reach_link(&self) -> bool {
+        matches!(self.durability, WaitDurability::Forced { .. })
+    }
+}
+
+/// Whether the session log holds this wait's record yet. Nothing about a wait reaches the
+/// link unless its record is `Forced`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum WaitDurability {
+    /// Never forwarded (refused or stopped before a raise); nothing is forced for it.
+    NeverForwarded,
+    /// The forced write is in flight, including a commit being matched by its exact record.
+    PendingForce,
+    Forced {
+        durable_ref: String,
+    },
+}
+
+/// A wait whose log record custody asked the log to force, outside its lock.
+pub(crate) struct DueWaitForce<Association> {
+    pub(crate) waiting_request: WaitingRequestId,
+    pub(crate) private_ref: ApprovalRequestId,
+    pub(crate) session: Association,
+    pub(crate) turn_id: String,
+    pub(crate) router_run: workspace_ids::RouterRunId,
 }
 
 pub(crate) enum PendingWireCommand<Enrollment, Connection> {
@@ -66,22 +100,28 @@ pub(crate) struct ActiveRun<Enrollment, Connection> {
     pub(crate) gate: RunGateState<Enrollment, Connection>,
 }
 
-pub(crate) struct AwaitingRunAsk {
+pub(crate) struct AwaitingRunAsk<Association> {
     pub(crate) waiting_request: WaitingRequestId,
     pub(crate) request_id: ApprovalRequestId,
     pub(crate) central_session_id: CentralSessionId,
     pub(crate) offer: ProviderAskOffer,
+    pub(crate) session: Association,
+    pub(crate) turn_id: String,
 }
 
 pub(crate) struct CustodyState<Enrollment, Connection, Association> {
     pub(crate) run: Option<ActiveRun<Enrollment, Connection>>,
-    pub(crate) awaiting_run: Vec<AwaitingRunAsk>,
+    pub(crate) awaiting_run: Vec<AwaitingRunAsk<Association>>,
     pub(crate) bindings: HashMap<LocalSessionBindingId, Association>,
     pub(crate) waits: HashMap<WaitingRequestId, WaitEntry<Connection>>,
     pub(crate) wait_order: VecDeque<WaitingRequestId>,
     pub(crate) by_request_id: HashMap<ApprovalRequestId, WaitingRequestId>,
     pub(crate) next_call_attempt: u64,
     pub(crate) conflicts: VecDeque<crate::RecordedEndingConflict>,
+    /// Log forces to start once the lock is released (R49).
+    pub(crate) forces_due: Vec<DueWaitForce<Association>>,
+    /// Forced waits that ended; their close is recorded once the lock is released.
+    pub(crate) closes_due: Vec<ApprovalRequestId>,
 }
 
 impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
@@ -100,6 +140,8 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
             by_request_id: HashMap::new(),
             next_call_attempt: 1,
             conflicts: VecDeque::new(),
+            forces_due: Vec::new(),
+            closes_due: Vec::new(),
         }
     }
 
@@ -113,6 +155,8 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
             by_request_id: HashMap::new(),
             next_call_attempt: 1,
             conflicts: VecDeque::new(),
+            forces_due: Vec::new(),
+            closes_due: Vec::new(),
         }
     }
 
@@ -156,6 +200,9 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
         if should_remove && let Some(removed) = self.waits.remove(waiting_request) {
             if let Some(request_id) = removed.request_id {
                 self.by_request_id.remove(&request_id);
+                if matches!(removed.durability, WaitDurability::Forced { .. }) {
+                    self.closes_due.push(request_id);
+                }
             }
             self.wait_order.retain(|id| id != waiting_request);
         }

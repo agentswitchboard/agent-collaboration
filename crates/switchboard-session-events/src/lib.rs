@@ -1,8 +1,27 @@
-//! In-memory publication, inventory metadata, and replay for provider sessions.
+//! In-memory publication, inventory metadata, and replay for provider sessions, and the one
+//! writer of the Router's session log.
 
+mod draft_journal_writer;
+mod durable_publication;
 mod provider_session_event_hub;
+mod session_log_facts;
+mod session_log_writer;
 
+pub use draft_journal_writer::{
+    DRAFT_SAVE_TICK, DraftJournalWriter, DraftLayoutRollout, DraftPartKey, DraftTickReport,
+};
+pub use durable_publication::{
+    DurablePublicationOutcome, DurablePublisher, RegistrationLookup, session_log_input,
+    session_log_key,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_session_event_hub::HeldSessionHistory;
 pub use provider_session_event_hub::owner_inbox;
 pub use provider_session_event_hub::{HubReceiveError, ProviderSessionEventHub, receive_hub_event};
+pub use session_log_facts::lasting_log_facts;
+pub use session_log_writer::{
+    DraftSaveFailure, RecordingBehindReason, RecordingBudget, RecordingHealth,
+    RecoveryReadinessGate, SessionLogCommitFailure, SessionLogCommitted, SessionLogDurableCut,
+    SessionLogReadError, SessionLogWriter, SessionLogWriterTask,
+};
+pub use switchboard_session_log::{SESSION_LOG_FILE_NAME, SessionLogKey};

@@ -242,9 +242,10 @@ impl SessionOwnerDoor {
         let session_id = String::from(target.session_id.clone());
         let board = collaboration_protocol::ProviderIdentity::session_to_board(&target)
             .map_err(|_| OwnerDoorError::Unavailable)?;
-        let (inbox, publisher_task) = self
-            .hub
-            .owner_inbox(board, NonZeroUsize::new(16).unwrap_or(NonZeroUsize::MIN));
+        let (inbox, publisher_task) = self.hub.owner_inbox(
+            board.clone(),
+            NonZeroUsize::new(16).unwrap_or(NonZeroUsize::MIN),
+        );
         inbox
             .install_incarnation(
                 replaced.map(|old| old.0),
@@ -270,7 +271,13 @@ impl SessionOwnerDoor {
             bound.binding,
             bound.observations,
             storage.clone(),
-            SessionOwnerPublisher::new(inbox, self.clock.clone(), self.tasks.clone()),
+            SessionOwnerPublisher::new(
+                switchboard_session_events::DurablePublisher::for_hub_session(
+                    &self.hub, &board, inbox,
+                ),
+                self.clock.clone(),
+                self.tasks.clone(),
+            ),
             calls.clone(),
             work_roots,
         )

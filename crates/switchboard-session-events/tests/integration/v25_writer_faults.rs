@@ -1,0 +1,228 @@
+//! V25, writer half: a lock held by another connection, a full store and a file that is not a
+//! database. Recording falls behind and says why; nothing is confirmed or numbered early, no
+//! earlier event is lost, and nothing is deleted or replaced (R48, A19).
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use router_clock::{ManualClock, RuntimeClock};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+use switchboard_session_events::{
+    RecordingBehindReason, RecordingBudget, RecordingHealth, SessionLogCommitFailure,
+    SessionLogWriter,
+};
+use switchboard_session_log::{
+    NewSessionLogEvent, SESSION_LOG_FILE_NAME, SessionLogEventContext, SessionLogEventId,
+    SessionLogEventPayload, SessionLogGroupMember, SessionLogKey, SessionLogSessionInput,
+    SessionLogStore, SessionLogTrouble,
+};
+use switchboard_session_payloads::{
+    AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
+};
+use tokio_util::sync::CancellationToken;
+
+fn session_input() -> SessionLogSessionInput {
+    SessionLogSessionInput {
+        session_key: SessionLogKey::new("faults"),
+        agent_kind: None,
+        agent_session_id: None,
+    }
+}
+
+fn clock() -> Arc<dyn RuntimeClock> {
+    Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH))
+}
+
+async fn running_writer(store: SessionLogStore) -> (Arc<SessionLogWriter>, CancellationToken) {
+    let (writer, task) = SessionLogWriter::with_store(store, clock(), RecordingBudget::default());
+    writer.run_startup_recovery().await.expect("repair");
+    let stop = CancellationToken::new();
+    tokio::spawn(task.run(stop.clone()));
+    (writer, stop)
+}
+
+async fn start_turn(
+    writer: &SessionLogWriter,
+    turn: &str,
+) -> Result<Vec<u64>, SessionLogCommitFailure> {
+    let session = session_input();
+    writer
+        .commit_events(
+            session.session_key.clone(),
+            Some(session),
+            vec![writer.new_event(SessionLogEventPayload::TurnStarted {
+                turn_id: turn.parse().expect("turn id"),
+            })],
+        )
+        .await
+        .map(|committed| {
+            committed
+                .events
+                .iter()
+                .map(|event| event.event_number)
+                .collect()
+        })
+}
+
+async fn saved_kinds(writer: &SessionLogWriter) -> Vec<(u64, String)> {
+    let head = writer
+        .head(&session_input().session_key)
+        .await
+        .expect("head is readable")
+        .expect("session log");
+    writer
+        .events_after(&head.history_id, 0, 100)
+        .await
+        .expect("events are readable")
+        .into_iter()
+        .map(|event| (event.event_number, event.record.payload.kind().to_owned()))
+        .collect()
+}
+
+async fn other_connection(path: &Path) -> SqliteConnection {
+    SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path)
+            .busy_timeout(Duration::ZERO),
+    )
+    .await
+    .expect("second connection")
+}
+
+fn long_reply(text: &str) -> Item {
+    Item {
+        id: "long-reply".parse().expect("item id"),
+        turn: Some("turn-1".parse().expect("turn id")),
+        order: ItemOrder::from(1),
+        first_seen_at_ms: FirstSeenAtMs::try_from(1_000).expect("first seen"),
+        body: ItemBody::Assistant {
+            group: GroupPlace {
+                id: "group-1".parse().expect("group id"),
+                order: ItemOrder::from(1),
+            },
+            body: AssistantBody::Message {
+                text: BoundedText::whole(text),
+            },
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_lock_held_by_another_connection_delays_recording_and_numbers_nothing_until_it_clears() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    let (writer, stop) = running_writer(SessionLogStore::open(&path).await.expect("open")).await;
+    let first = start_turn(&writer, "turn-1").await.expect("first save");
+    let mut holder = other_connection(&path).await;
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut holder)
+        .await
+        .expect("other connection takes the write lock");
+
+    let while_locked = start_turn(&writer, "turn-2").await;
+    let behind = writer.recording_health(&session_input().session_key);
+    let readable_while_locked = saved_kinds(&writer).await;
+    sqlx::query("ROLLBACK")
+        .execute(&mut holder)
+        .await
+        .expect("lock released");
+    let after = start_turn(&writer, "turn-2")
+        .await
+        .expect("saved once clear");
+    let current = writer.recording_health(&session_input().session_key);
+
+    assert_eq!(first, [1]);
+    assert_eq!(
+        while_locked,
+        Err(SessionLogCommitFailure::NotSaved(
+            RecordingBehindReason::Busy
+        ))
+    );
+    assert_eq!(behind, RecordingHealth::Behind(RecordingBehindReason::Busy));
+    assert_eq!(readable_while_locked, [(1, "turnStarted".to_owned())]);
+    assert_eq!(after, [2], "the refused save used no number");
+    assert_eq!(current, RecordingHealth::Current);
+    assert_eq!(
+        saved_kinds(&writer).await,
+        [(1, "turnStarted".to_owned()), (2, "turnStarted".to_owned())],
+        "nothing was confirmed or saved twice"
+    );
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn a_full_store_refuses_the_save_reports_full_and_keeps_every_earlier_event_readable() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    let mut store = SessionLogStore::open(&path).await.expect("open");
+    let session = session_input();
+    store.ensure_session(&session, 0).await.expect("session");
+    let first_event = NewSessionLogEvent {
+        event_id: SessionLogEventId::mint(store.ids(), 0),
+        request_id: String::new(),
+        payload: SessionLogEventPayload::TurnStarted {
+            turn_id: "turn-1".parse().expect("turn id"),
+        },
+        context: SessionLogEventContext::default(),
+    };
+    store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: session.session_key.clone(),
+                events: vec![first_event],
+            }],
+            0,
+        )
+        .await
+        .expect("first save");
+    // The cap is the file's size now: any save that needs another page meets a full store.
+    store.cap_file_pages(1).await.expect("cap the file");
+    let (writer, stop) = running_writer(store).await;
+
+    let large = writer
+        .commit_events(
+            session.session_key.clone(),
+            None,
+            vec![writer.new_event(SessionLogEventPayload::ItemFinished {
+                item: long_reply(&"a reply longer than the capped file ".repeat(4096)),
+            })],
+        )
+        .await;
+    let health = writer.recording_health(&session.session_key);
+    let readable = saved_kinds(&writer).await;
+
+    assert_eq!(
+        large,
+        Err(SessionLogCommitFailure::NotSaved(
+            RecordingBehindReason::Full
+        ))
+    );
+    assert_eq!(health, RecordingHealth::Behind(RecordingBehindReason::Full));
+    assert_eq!(
+        readable,
+        [
+            (1, "turnStarted".to_owned()),
+            // The startup repair closed the turn the earlier run left open.
+            (2, "turnInterrupted".to_owned())
+        ],
+        "every earlier event is still read and the refused one never is"
+    );
+    stop.cancel();
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_a_database_is_refused_as_damaged_and_left_as_it_was() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    let not_a_database = "these bytes are not a SQLite database\n".repeat(128);
+    std::fs::write(&path, &not_a_database).expect("write the file");
+
+    let opened = SessionLogWriter::open(&path, clock(), RecordingBudget::default()).await;
+
+    let trouble = opened.err().map(|error| error.trouble());
+    assert_eq!(trouble, Some(SessionLogTrouble::Damaged));
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the file is still there"),
+        not_a_database,
+        "nothing was deleted or replaced"
+    );
+}

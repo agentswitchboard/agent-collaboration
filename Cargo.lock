@@ -6492,6 +6492,9 @@ dependencies = [
  "serde",
  "serde_json",
  "session-event-model",
+ "sqlx",
+ "switchboard-session-log",
+ "switchboard-session-payloads",
  "switchboard-session-store",
  "tempfile",
  "thiserror 2.0.18",
@@ -6499,6 +6502,24 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-session-log"
+version = "0.1.181"
+dependencies = [
+ "hegeltest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "switchboard-session-log",
+ "switchboard-session-payloads",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "uuid",
+ "workspace-ids",
 ]
 
 [[package]]

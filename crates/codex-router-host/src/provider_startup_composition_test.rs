@@ -30,8 +30,18 @@ async fn unavailable_provider_start_uses_host_timestamp() {
         "enable fixture".into(),
     )
     .expect("unavailable startup");
+    let root = tempfile::tempdir().expect("fixture root");
+    let session_log = switchboard_session_events::SessionLogWriter::open_running_for_test(
+        &root
+            .path()
+            .join(switchboard_session_events::SESSION_LOG_FILE_NAME),
+        clock.clone(),
+    )
+    .await
+    .expect("session log");
     let startup = compose_provider_startup(
         vec![disabled],
+        session_log,
         None,
         &identity,
         &identity,
@@ -94,8 +104,17 @@ async fn available_provider_start_and_retirement_use_distinct_host_timestamps() 
         chrono::DateTime::from_timestamp_millis(1_700_012_345_123).expect("start instant");
     clock.set_utc(start_at);
     let identity = new_service_uuid().expect("service ID");
+    let session_log = switchboard_session_events::SessionLogWriter::open_running_for_test(
+        &root
+            .path()
+            .join(switchboard_session_events::SESSION_LOG_FILE_NAME),
+        clock.clone(),
+    )
+    .await
+    .expect("session log");
     let startup = compose_provider_startup(
         vec![ExternalProviderStartup::Launch(binding)],
+        session_log,
         Some(Arc::new(Mutex::new(store))),
         &identity,
         &identity,

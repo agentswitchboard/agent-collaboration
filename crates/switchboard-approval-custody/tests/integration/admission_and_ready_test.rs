@@ -151,13 +151,19 @@ fn held_while_not_ready_has_no_local_timeout_and_receipt_is_never_resent() {
         enrollment: "enr-1".to_owned(),
         router_run: crate::harness::router_run(3),
     };
-    let service = switchboard_approval_custody::ApprovalCustodyService::new(
+    let wait_log = crate::harness::ForcingWaitLog::default();
+    let service = std::sync::Arc::new(switchboard_approval_custody::ApprovalCustodyService::new(
         authority.clone(),
         custody_values,
         harness.clone(),
         link.clone(),
         sessions.clone(),
         ClockApprovalIdMint::new(clock.clone()),
+        std::sync::Arc::new(wait_log.clone()),
+    ));
+    wait_log.attach(
+        &(std::sync::Arc::clone(&service)
+            as std::sync::Arc<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks>),
     );
     let binding = owner_values.allocate_session_binding(request_nonce(1));
     sessions.set("session-alpha", Some(crate::harness::central_session(500)));
@@ -280,12 +286,20 @@ fn pre_authority_awaiting_run_wait_sends_local_refusal_on_replyable_stop_only() 
     let harness = crate::harness::ScriptedHarness::new(std::sync::Arc::clone(&harness_values));
     let link = crate::harness::ScriptedLink::default();
     let sessions = crate::harness::ScriptedSessionRecord::default();
-    let service = switchboard_approval_custody::ApprovalCustodyService::new_awaiting_authority(
-        custody_values,
-        harness.clone(),
-        link.clone(),
-        sessions.clone(),
-        crate::harness::SequentialIdMint::starting_at(8_000),
+    let wait_log = crate::harness::ForcingWaitLog::default();
+    let service = std::sync::Arc::new(
+        switchboard_approval_custody::ApprovalCustodyService::new_awaiting_authority(
+            custody_values,
+            harness.clone(),
+            link.clone(),
+            sessions.clone(),
+            crate::harness::SequentialIdMint::starting_at(8_000),
+            std::sync::Arc::new(wait_log.clone()),
+        ),
+    );
+    wait_log.attach(
+        &(std::sync::Arc::clone(&service)
+            as std::sync::Arc<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks>),
     );
     let binding = owner_values.allocate_session_binding(request_nonce(81));
     sessions.set(

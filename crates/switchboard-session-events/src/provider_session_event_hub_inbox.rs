@@ -1,6 +1,7 @@
 //! One bounded publication inbox for each hub session.
 
 use super::{HubEvent, ProviderSessionEventHub, SessionHistory};
+use crate::session_log_writer::SessionLogDurableCut;
 use message_board::SessionRef;
 use session_event_model::{
     CapabilityReport, SessionEvent, SessionSettings, SessionState, SkillView,
@@ -10,6 +11,7 @@ use std::{
     num::NonZeroUsize,
     sync::{Arc, Mutex, MutexGuard, TryLockError},
 };
+use switchboard_session_log::{SessionLogHistoryId, StoredSessionLogEvent};
 use tokio::sync::{Notify, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -29,6 +31,9 @@ pub enum HubHistoryAvailability {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HubPublicationFact {
     Event(SessionEvent),
+    /// An event the agent replayed from its own history on load; projected like `Event`, but
+    /// never saved to the session log as a new fact (R40 refill owns replays).
+    ReplayedEvent(SessionEvent),
     PreviousTurnEnded {
         turn_id: String,
         outcome: session_event_model::TurnOutcome,
@@ -36,6 +41,9 @@ pub enum HubPublicationFact {
     Skills(SkillView),
     ReplayBoundary,
     HistoryUnavailable,
+    /// One event of the session log, confirmed by its forced save, at its durable number.
+    /// Installed once; an event the inbox already covers is skipped, never shown twice.
+    Durable(Box<StoredSessionLogEvent>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -55,18 +63,49 @@ pub enum HubPublication {
         facts: Vec<HubPublicationFact>,
         observed_at_seconds: i64,
     },
+    /// A metadata rebase: it never advances durable coverage and never clears durable events.
     Rebase {
         stamp: HubPublicationStamp,
         baseline: Box<HubPublicationBaseline>,
     },
+    /// The owner's rebase, carrying the session log's committed durable cut, so a deadline
+    /// rebase restores every confirmed fact rather than dropping it.
+    DurableCutRebase {
+        stamp: HubPublicationStamp,
+        baseline: Box<HubPublicationBaseline>,
+        durable_cut: Box<SessionLogDurableCut>,
+    },
+    /// Installs committed durable events the inbox is missing without consuming an owner
+    /// stamp; the inbox's last applied stamp is left as it is. Its receipt names that stamp.
+    DurableCutRepair {
+        incarnation: Uuid,
+        durable_cut: Box<SessionLogDurableCut>,
+    },
 }
 
 impl HubPublication {
-    fn stamp(&self) -> HubPublicationStamp {
+    fn incarnation(&self) -> Uuid {
         match self {
-            Self::Commit { stamp, .. } | Self::Rebase { stamp, .. } => *stamp,
+            Self::Commit { stamp, .. }
+            | Self::Rebase { stamp, .. }
+            | Self::DurableCutRebase { stamp, .. } => stamp.incarnation,
+            Self::DurableCutRepair { incarnation, .. } => *incarnation,
         }
     }
+}
+
+/// What the inbox has applied for one incarnation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InboxAppliedState {
+    Live {
+        /// The owner-batch stamp order: the highest owner stamp applied.
+        last_applied_stamp: Option<u64>,
+        /// The highest durable session-log number installed, in `durable_history`.
+        durable_coverage: Option<u64>,
+        durable_history: Option<SessionLogHistoryId>,
+    },
+    Superseded,
+    Closed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -106,6 +145,10 @@ struct InboxInner {
 struct InboxState {
     incarnation: Option<Uuid>,
     last_applied: Option<u64>,
+    /// The highest durable session-log number installed in this session's history. Kept apart
+    /// from `last_applied`: only a durable install advances it, and no rebase lowers it.
+    durable_coverage: Option<u64>,
+    durable_history: Option<SessionLogHistoryId>,
     displaced_projection: bool,
     pending: VecDeque<PublicationOffer>,
     closed: bool,
@@ -136,6 +179,14 @@ impl ProviderSessionEventHub {
             .owner_inboxes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A closed inbox lost its worker; a session reopened on a live hub gets a fresh one,
+        // whose owner then restores the committed durable cut.
+        if inboxes
+            .get(&session)
+            .is_some_and(|existing| existing.state().closed)
+        {
+            inboxes.remove(&session);
+        }
         match inboxes.entry(session.clone()) {
             Entry::Occupied(entry) => (entry.get().clone(), None),
             Entry::Vacant(entry) => {
@@ -205,6 +256,16 @@ impl HubSessionInbox {
         &self,
         publication: HubPublication,
     ) -> Result<HubPublicationReceipt, HubPublicationRefusal> {
+        self.try_offer_returning(publication)
+            .map_err(|(refusal, _publication)| refusal)
+    }
+
+    /// Like [`Self::try_offer`], but a refused publication comes back unchanged, so a
+    /// publisher waiting on a full inbox can offer exactly the same batch again.
+    pub fn try_offer_returning(
+        &self,
+        publication: HubPublication,
+    ) -> Result<HubPublicationReceipt, (HubPublicationRefusal, HubPublication)> {
         let mut state = match self.inner.state.try_lock() {
             Ok(state) => state,
             Err(TryLockError::WouldBlock) => {
@@ -225,13 +286,13 @@ impl HubSessionInbox {
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         };
         if state.closed {
-            return Err(HubPublicationRefusal::Closed);
+            return Err((HubPublicationRefusal::Closed, publication));
         }
-        if state.incarnation != Some(publication.stamp().incarnation) {
-            return Err(HubPublicationRefusal::Superseded);
+        if state.incarnation != Some(publication.incarnation()) {
+            return Err((HubPublicationRefusal::Superseded, publication));
         }
         if state.pending.len() == self.inner.capacity {
-            return Err(HubPublicationRefusal::Full);
+            return Err((HubPublicationRefusal::Full, publication));
         }
         let (reply, result) = oneshot::channel();
         state
@@ -245,6 +306,25 @@ impl HubSessionInbox {
     #[must_use]
     pub fn capacity_returned(&self) -> watch::Receiver<()> {
         self.inner.capacity_returned.subscribe()
+    }
+
+    /// What this inbox has applied for `incarnation`: the owner-stamp order and, separately,
+    /// the durable coverage. A publisher reconciles a lost or refused receipt from this,
+    /// without waiting for new traffic.
+    #[must_use]
+    pub fn applied_state(&self, incarnation: Uuid) -> InboxAppliedState {
+        let state = self.state();
+        if state.closed {
+            InboxAppliedState::Closed
+        } else if state.incarnation != Some(incarnation) {
+            InboxAppliedState::Superseded
+        } else {
+            InboxAppliedState::Live {
+                last_applied_stamp: state.last_applied,
+                durable_coverage: state.durable_coverage,
+                durable_history: state.durable_history.clone(),
+            }
+        }
     }
 }
 
@@ -314,25 +394,106 @@ fn apply_publication(
     state: &mut InboxState,
     publication: HubPublication,
 ) -> Result<HubPublicationStamp, HubPublicationRefusal> {
-    let stamp = publication.stamp();
     let prior = state.last_applied;
     let next = prior.and_then(|sequence| sequence.checked_add(1));
-    match publication {
+    let stamp = match publication {
         HubPublication::Commit {
+            stamp,
             facts,
             observed_at_seconds,
-            ..
         } if next == Some(stamp.sequence) => {
-            history.apply_owner_facts(facts, observed_at_seconds)?;
+            let (owner_facts, durable): (Vec<_>, Vec<_>) = facts
+                .into_iter()
+                .partition(|fact| !matches!(fact, HubPublicationFact::Durable(_)));
+            history.apply_owner_facts(owner_facts, observed_at_seconds)?;
+            install_durable_events(
+                history,
+                state,
+                durable.into_iter().filter_map(|fact| match fact {
+                    HubPublicationFact::Durable(event) => Some(*event),
+                    _ => None,
+                }),
+            );
+            stamp
         }
-        HubPublication::Rebase { baseline, .. } if stamp.sequence > prior.unwrap_or(0) => {
+        HubPublication::Rebase { stamp, baseline } if stamp.sequence > prior.unwrap_or(0) => {
             history.rebase_owner_projection(*baseline, state.displaced_projection)?;
             state.displaced_projection = false;
+            stamp
+        }
+        HubPublication::DurableCutRebase {
+            stamp,
+            baseline,
+            durable_cut,
+        } if stamp.sequence > prior.unwrap_or(0) => {
+            check_durable_cut(state, &durable_cut)?;
+            history.rebase_owner_projection(*baseline, state.displaced_projection)?;
+            state.displaced_projection = false;
+            install_durable_events(history, state, durable_cut.events);
+            stamp
+        }
+        HubPublication::DurableCutRepair {
+            incarnation,
+            durable_cut,
+        } => {
+            check_durable_cut(state, &durable_cut)?;
+            install_durable_events(history, state, durable_cut.events);
+            // Stamp-neutral: the receipt names the owner stamp the inbox still stands at.
+            return Ok(HubPublicationStamp {
+                incarnation,
+                sequence: prior.unwrap_or(0),
+            });
         }
         _ => return Err(HubPublicationRefusal::OutOfSequence),
-    }
+    };
     state.last_applied = Some(stamp.sequence);
     Ok(stamp)
+}
+
+/// A committed durable cut must reach back to what the inbox covers in the same log history,
+/// or start that history from its first event. Installing it skips events already covered, so
+/// nothing is shown twice, and coverage only moves forward.
+fn check_durable_cut(
+    state: &InboxState,
+    cut: &SessionLogDurableCut,
+) -> Result<(), HubPublicationRefusal> {
+    let covered = if state.durable_history.as_ref() == Some(&cut.history_id) {
+        state.durable_coverage.unwrap_or(0)
+    } else {
+        0
+    };
+    if cut.events_after > covered {
+        // The cut would leave a hole between the coverage and its first event.
+        return Err(HubPublicationRefusal::Projection);
+    }
+    Ok(())
+}
+
+fn install_durable_events(
+    history: &mut SessionHistory,
+    state: &mut InboxState,
+    events: impl IntoIterator<Item = StoredSessionLogEvent>,
+) {
+    for event in events {
+        if state.durable_history.as_ref() != Some(&event.history_id) {
+            if event.event_number != 1 {
+                // A later event of an unseen history cannot be installed without its start.
+                break;
+            }
+            state.durable_history = Some(event.history_id.clone());
+            state.durable_coverage = None;
+            history.durable_events.clear();
+        }
+        let covered = state.durable_coverage.unwrap_or(0);
+        if event.event_number <= covered {
+            continue;
+        }
+        if event.event_number != covered.saturating_add(1) {
+            break;
+        }
+        state.durable_coverage = Some(event.event_number);
+        history.durable_events.insert(event.event_number, event);
+    }
 }
 
 impl SessionHistory {
@@ -356,7 +517,9 @@ impl SessionHistory {
         }
         for fact in facts {
             match fact {
-                HubPublicationFact::Event(event) => self.commit_owner_event(event)?,
+                HubPublicationFact::Event(event) | HubPublicationFact::ReplayedEvent(event) => {
+                    self.commit_owner_event(event)?;
+                }
                 HubPublicationFact::PreviousTurnEnded { turn_id, outcome } => {
                     self.retain_owner_event(SessionEvent::TurnEnded { turn_id, outcome })?;
                 }
@@ -366,6 +529,8 @@ impl SessionHistory {
                 HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
                     self.reset_owner_history(true)?;
                 }
+                // Durable events are installed by the inbox against its coverage.
+                HubPublicationFact::Durable(_) => {}
             }
         }
         self.inventory_metadata
@@ -378,7 +543,7 @@ impl SessionHistory {
         fact: &HubPublicationFact,
     ) -> Result<(), HubPublicationRefusal> {
         match fact {
-            HubPublicationFact::Event(event) => {
+            HubPublicationFact::Event(event) | HubPublicationFact::ReplayedEvent(event) => {
                 self.project(event)
                     .map_err(|_| HubPublicationRefusal::Projection)?;
                 self.advance_owner_sequence()?;
@@ -389,7 +554,7 @@ impl SessionHistory {
             HubPublicationFact::ReplayBoundary | HubPublicationFact::HistoryUnavailable => {
                 self.reset_owner_history(true)?;
             }
-            HubPublicationFact::Skills(_) => {}
+            HubPublicationFact::Skills(_) | HubPublicationFact::Durable(_) => {}
         }
         Ok(())
     }
