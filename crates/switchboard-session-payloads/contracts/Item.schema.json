@@ -10,7 +10,7 @@
               "type": "string"
             },
             "text": {
-              "type": "string"
+              "$ref": "#/$defs/BoundedText"
             }
           },
           "required": [
@@ -27,7 +27,7 @@
               "type": "string"
             },
             "text": {
-              "type": "string"
+              "$ref": "#/$defs/BoundedText"
             }
           },
           "required": [
@@ -100,10 +100,27 @@
     },
     "BoundedText": {
       "additionalProperties": false,
-      "description": "Text as reported, with a marker when the producer shortened it.",
+      "description": "Text as reported, or its kept part with the full UTF-8 size when the producer cut it.",
+      "else": {
+        "not": {
+          "required": [
+            "fullBytes"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "cut": {
+            "const": true
+          }
+        }
+      },
       "properties": {
         "cut": {
           "type": "boolean"
+        },
+        "fullBytes": {
+          "$ref": "#/$defs/DecimalCount"
         },
         "text": {
           "type": "string"
@@ -113,6 +130,11 @@
         "text",
         "cut"
       ],
+      "then": {
+        "required": [
+          "fullBytes"
+        ]
+      },
       "type": "object"
     },
     "DecimalCount": {
@@ -248,6 +270,24 @@
             "patch"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The diff did not fit the item's diff budget; only its full size is kept.",
+          "properties": {
+            "bytes": {
+              "$ref": "#/$defs/DecimalCount"
+            },
+            "kind": {
+              "const": "cut",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "bytes"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -263,7 +303,7 @@
           ]
         },
         "path": {
-          "type": "string"
+          "$ref": "#/$defs/BoundedText"
         }
       },
       "required": [
@@ -570,6 +610,28 @@
         },
         {
           "additionalProperties": false,
+          "description": "An item that would still encode over the item limit after every cut, replaced\nat its id and place by this notice of its original kind and full size.",
+          "properties": {
+            "fullBytes": {
+              "$ref": "#/$defs/DecimalCount"
+            },
+            "kind": {
+              "const": "oversizedNotice",
+              "type": "string"
+            },
+            "originalKind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "originalKind",
+            "fullBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "other",
@@ -637,7 +699,7 @@
           "additionalProperties": false,
           "properties": {
             "command": {
-              "type": "string"
+              "$ref": "#/$defs/BoundedText"
             },
             "folder": {
               "type": [
@@ -799,10 +861,22 @@
           "$ref": "#/$defs/ToolKind"
         },
         "locations": {
+          "description": "The touched files kept, in the agent's order, while they fit the item's metadata budget.",
           "items": {
             "$ref": "#/$defs/FileLocation"
           },
           "type": "array"
+        },
+        "omittedLocations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecimalCount"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many further locations the agent reported that did not fit (\"and N more\")."
         },
         "sourceName": {
           "type": [
@@ -814,9 +888,13 @@
           "$ref": "#/$defs/ToolState"
         },
         "title": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundedText"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -1183,13 +1261,18 @@
               "const": "message",
               "type": "string"
             },
-            "text": {
+            "sender": {
+              "description": "Who sent the message. Always present; empty until senders are recorded (M4).",
               "type": "string"
+            },
+            "text": {
+              "$ref": "#/$defs/BoundedText"
             }
           },
           "required": [
             "kind",
-            "text"
+            "text",
+            "sender"
           ],
           "type": "object"
         }

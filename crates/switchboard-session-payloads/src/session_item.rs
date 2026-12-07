@@ -1,5 +1,7 @@
 //! The identity, stable place and typed body of a session item.
 
+use crate::bounded_text::BoundedText;
+use crate::decimal_count::DecimalCount;
 use crate::first_seen_at_ms::FirstSeenAtMs;
 use crate::item_identifiers::{GroupId, ItemId, ItemOrder, TurnId};
 use crate::object_reader::{wire_enum, wire_object, wire_string_enum};
@@ -38,15 +40,20 @@ wire_object! {
 
 wire_enum! {
     pub enum UserBody {
-        Message { text: String },
+        Message {
+            text: BoundedText,
+            /// Who sent the message. Always present; empty until senders are recorded (M4).
+            sender: String,
+        },
     }
 }
 
 wire_enum! {
     pub enum AssistantBody {
-        Message { text: String },
-        Thinking { text: String },
-        ToolCall { call: ToolCall },
+        Message { text: BoundedText },
+        Thinking { text: BoundedText },
+        // Boxed so a message or thinking body does not carry a tool call's size.
+        ToolCall { call: Box<ToolCall> },
         Plan { entries: Vec<PlanEntry> },
         Other {
             source_kind: String,
@@ -61,6 +68,12 @@ wire_enum! {
         Notice { text: String },
         SettingChange { text: String },
         Usage { reading: UsageReading },
+        /// An item that would still encode over the item limit after every cut, replaced
+        /// at its id and place by this notice of its original kind and full size.
+        OversizedNotice {
+            original_kind: String,
+            full_bytes: DecimalCount,
+        },
         Other {
             source_kind: String,
             #[serde(skip_serializing_if = "Option::is_none")]

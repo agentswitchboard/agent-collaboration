@@ -51,6 +51,8 @@ mod renewal_simulation_cases;
 mod renewal_status_witness;
 mod resettable_read;
 mod simulation_clock;
+mod transient_status_cases;
+mod welcomed_renewal_cases;
 mod write_readiness;
 
 const CENTRAL: &str = "central";

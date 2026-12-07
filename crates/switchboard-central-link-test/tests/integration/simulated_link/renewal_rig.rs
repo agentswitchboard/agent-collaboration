@@ -49,7 +49,9 @@ use workspace_ids::MachineId;
 use super::{
     CENTRAL, LINK_PORT,
     renewal_origin_store::LoopbackOriginStore,
-    renewal_sign_in::{INITIAL_REFRESH, MacEnrollment, ScriptedSignIn, SignInConfig},
+    renewal_sign_in::{
+        INITIAL_REFRESH, MacEnrollment, ScriptedSignIn, SignInConfig, SignInExchange,
+    },
     renewal_status_witness::StatusWitness,
     simulation_clock::ObservedClock,
 };
@@ -107,10 +109,12 @@ impl KeychainAccess for FixtureKeychain {
     }
 }
 
-/// Counts the driver's lease requests on their way to the real lease source.
+/// Counts the driver's lease requests on their way to the real lease source,
+/// and the answers it got back.
 struct CountedLeases {
     source: Arc<EnrollmentLeaseSource>,
     acquisitions: Arc<AtomicUsize>,
+    settled: Arc<watch::Sender<usize>>,
 }
 
 impl LeaseSource<EnrollmentKey> for CountedLeases {
@@ -127,7 +131,13 @@ impl LeaseSource<EnrollmentKey> for CountedLeases {
         newer_than: Option<LeaseVersion>,
     ) -> LeaseFuture<'lease, EnrollmentKey> {
         self.acquisitions.fetch_add(1, Ordering::SeqCst);
-        self.source.acquire(key, newer_than)
+        let answer = self.source.acquire(key, newer_than);
+        let settled = self.settled.clone();
+        Box::pin(async move {
+            let answer = answer.await;
+            settled.send_modify(|count| *count += 1);
+            answer
+        })
     }
 
     fn end(&self, key: &EnrollmentKey, cause: EnrollmentEnd) {
@@ -145,6 +155,7 @@ pub(super) struct RenewalRig {
     status: watch::Receiver<LinkStatus>,
     published: Arc<StatusWitness>,
     acquisitions: Arc<AtomicUsize>,
+    settled: Arc<watch::Sender<usize>>,
     dials: Arc<AtomicUsize>,
     barrier: mpsc::UnboundedSender<oneshot::Sender<()>>,
     _lane: LinkLaneHandle,
@@ -234,6 +245,7 @@ impl RenewalRig {
         let published = StatusWitness::attach(&status);
         let (lane, owner_lane) = link_lane_channel();
         let acquisitions = Arc::new(AtomicUsize::new(0));
+        let settled = Arc::new(watch::channel(0).0);
         let dials = Arc::new(AtomicUsize::new(0));
         let driver_clock = Arc::new(ObservedClock::new(clock.clone()));
         let link = LinkDriver {
@@ -242,6 +254,7 @@ impl RenewalRig {
             lease_source: Arc::new(CountedLeases {
                 source: lease.clone(),
                 acquisitions: acquisitions.clone(),
+                settled: settled.clone(),
             }),
             settings: settings_rx,
             shutdown: shutdown_rx,
@@ -278,6 +291,7 @@ impl RenewalRig {
             status,
             published,
             acquisitions,
+            settled,
             dials,
             barrier,
             _lane: lane,
@@ -357,6 +371,65 @@ impl RenewalRig {
         match self.settled_status().await {
             LinkStatus::EnrollmentEnded { cause } => cause,
             status => panic!("expected the enrollment to end, got {status:?}"),
+        }
+    }
+
+    /// The welcomed socket is gone: the link is connecting again, or it ended.
+    pub(super) async fn wait_left_connected(&mut self) -> LinkStatus {
+        self.status
+            .wait_for(|status| !matches!(status, LinkStatus::Connected { .. }))
+            .await
+            .unwrap()
+            .clone()
+    }
+
+    pub(super) fn current_status(&self) -> LinkStatus {
+        self.status.borrow().clone()
+    }
+
+    /// Moves the clock from one driver timer to the next until the driver's
+    /// next sign-in request arrives, never past `limit`. While a lease request
+    /// is out the driver holds no timer of its own, so the clock cannot run
+    /// ahead of an exchange in flight.
+    pub(super) async fn advance_until_exchange(&mut self, limit: ClockInstant) -> SignInExchange {
+        loop {
+            let next = tokio::select! {
+                biased;
+                exchange = self.sign_in.next_exchange() => return exchange,
+                deadline = self.driver_clock.next_active_deadline() => deadline,
+            };
+            assert!(
+                next <= limit,
+                "the driver waited until {next:?}, past {limit:?}"
+            );
+            self.advance_to(next);
+        }
+    }
+
+    /// The driver has received `count` lease answers and taken its turn on the
+    /// last one. The wait spans real I/O, so Turmoil keeps Central serving.
+    pub(super) async fn wait_lease_settled(&self, count: usize) {
+        let mut settled = self.settled.subscribe();
+        drop(settled.wait_for(|settled| *settled >= count).await.unwrap());
+        self.wait_for_driver_poll().await;
+    }
+
+    /// The link settled on a fault, the end of a lease source's terminal answer.
+    pub(super) async fn wait_fault(&mut self) -> central_link_client::LinkFault {
+        let status = self
+            .status
+            .wait_for(|status| {
+                matches!(
+                    status,
+                    LinkStatus::Fault { .. } | LinkStatus::EnrollmentEnded { .. }
+                )
+            })
+            .await
+            .unwrap()
+            .clone();
+        match status {
+            LinkStatus::Fault { kind } => kind,
+            status => panic!("expected a link fault, got {status:?}"),
         }
     }
 

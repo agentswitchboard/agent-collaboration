@@ -49,7 +49,7 @@ fn decimal_sites() -> [(Value, &'static str); 5] {
         (json!(user_item()), "/order"),
         (
             json!(assistant_item(AssistantBody::Message {
-                text: "Hello".into()
+                text: switchboard_session_payloads::BoundedText::whole("Hello")
             })),
             "/body/group/order",
         ),
@@ -137,7 +137,7 @@ fn exported_item_schema_counts_identifier_utf8_bytes() {
     let validator = contract_validator(&schema);
     let plain = jsonschema::validator_for(&schema).unwrap();
     let base = json!(assistant_item(AssistantBody::Message {
-        text: "Hello".into()
+        text: switchboard_session_payloads::BoundedText::whole("Hello")
     }));
     for (definition, pointer) in [
         ("ItemId", "/id"),
