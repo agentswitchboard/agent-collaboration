@@ -21,7 +21,12 @@ fn refused(reason: Refusal) -> Reply {
     Reply::Refused { reason }
 }
 
-fn add(operation: u32, workspace: &WorkspaceId, target: u32, role: WorkspaceRole) -> Request {
+pub(super) fn add(
+    operation: u32,
+    workspace: &WorkspaceId,
+    target: u32,
+    role: WorkspaceRole,
+) -> Request {
     Request::AddMember {
         operation_id: op(operation),
         workspace_id: workspace.clone(),
@@ -37,7 +42,7 @@ fn leave(operation: u32, workspace: &WorkspaceId) -> Request {
     }
 }
 
-fn remove(operation: u32, workspace: &WorkspaceId, target: u32) -> Request {
+pub(super) fn remove(operation: u32, workspace: &WorkspaceId, target: u32) -> Request {
     Request::RemoveMember {
         operation_id: op(operation),
         workspace_id: workspace.clone(),

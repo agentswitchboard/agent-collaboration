@@ -533,3 +533,4 @@ mod org_workspace_settings;
 mod workspace_governance_support;
 mod workspace_join_requests;
 mod workspace_membership;
+mod workspace_membership_order;

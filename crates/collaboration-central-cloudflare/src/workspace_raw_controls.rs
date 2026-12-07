@@ -6,6 +6,8 @@ use crate::workspace_central_object::{
 use crate::{store_wire::OwnedStatement, workspace_rpc_fixture};
 use serde::{Deserialize, Serialize};
 use worker::{Request, Response, Result};
+#[path = "workspace_governance_fixture.rs"]
+mod governance_fixture;
 const CLOCK_KEY: &str = "_workspace_test_clock_ms";
 const RECEIPT_KEY: &str = "_workspace_test_alarm_receipt";
 const ALARM_COUNT_KEY: &str = "_workspace_test_alarm_count";
@@ -78,6 +80,11 @@ pub(in crate::workspace_central_object) async fn raw_control(
                 )
                 .await,
             )
+        }
+        "/test/raw-workspace-governance" => {
+            let (organization, call): (OrganizationId, governance_fixture::GovernanceFixtureCall) =
+                request.json().await?;
+            Response::from_json(&governance_fixture::run(object, organization, call).await?)
         }
         "/test/raw-legacy-workspace-call-count" => Response::from_json(
             &object

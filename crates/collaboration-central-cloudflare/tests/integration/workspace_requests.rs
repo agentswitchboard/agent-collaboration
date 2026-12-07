@@ -518,3 +518,7 @@ mod workspace_collaboration_checkpoints;
 mod workspace_collaboration_discovery;
 mod workspace_collaboration_regressions;
 mod workspace_collaboration_relation_checks;
+mod workspace_governance_support;
+mod workspace_join_requests;
+mod workspace_membership;
+mod workspace_membership_order;
