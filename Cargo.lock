@@ -6525,7 +6525,7 @@ dependencies = [
 
 [[package]]
 name = "switchboard-session-read-version"
-version = "0.1.181"
+version = "0.1.188"
 dependencies = [
  "serde_json",
  "switchboard-session-payloads",
