@@ -5,9 +5,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fmt,
-    fs::{self, OpenOptions},
-    io::{self, Write as _},
+    fmt, fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -19,6 +17,7 @@ use collaboration_contracts::{
 };
 use collaboration_protocol::{EndpointRef, OperationId, SessionRef};
 use sha2::{Digest as _, Sha256};
+use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use interactive_session_token_file::TOKEN_PREFIX;
@@ -37,7 +36,8 @@ impl fmt::Debug for PendingMcpTokenHandle {
 
 /// Newly minted Hop 1 bearer token awaiting session-ID binding.
 ///
-/// Presenting this token before `bind_pending` always returns `McpTokenAuthOutcome::Rejected`.
+/// Presenting this token before `bind_pending` returns `McpTokenAuthOutcome::AwaitingBind`,
+/// which settles as `Authenticated` once it is bound or `Rejected` once it is revoked.
 pub struct PendingSessionMcpToken {
     handle: PendingMcpTokenHandle,
     bearer_token: Zeroizing<String>,
@@ -181,6 +181,9 @@ enum TokenEntry {
         _endpoint: EndpointRef,
         _operation_id: OperationId,
         stdio_token_file: Option<PathBuf>,
+        /// Tells requests presenting this token how its creation settled. Dropped without a
+        /// settlement, it reads as revoked.
+        settlement: watch::Sender<PendingSettlement>,
     },
     Bound {
         session: SessionRef,
@@ -189,12 +192,19 @@ enum TokenEntry {
 }
 
 impl TokenEntry {
-    fn into_stdio_token_file(self) -> Option<PathBuf> {
+    /// Ends this entry, settling any request waiting on a pending token as revoked, and
+    /// answers the stdio token file left to unlink.
+    fn revoke(self) -> Option<PathBuf> {
         match self {
             Self::PendingBind {
-                stdio_token_file, ..
+                stdio_token_file,
+                settlement,
+                ..
+            } => {
+                settlement.send_replace(PendingSettlement::Revoked);
+                stdio_token_file
             }
-            | Self::Bound {
+            Self::Bound {
                 stdio_token_file, ..
             } => stdio_token_file,
         }
@@ -307,6 +317,7 @@ impl SessionMcpTokenRegistry {
                 _endpoint: endpoint,
                 _operation_id: operation_id,
                 stdio_token_file: stdio_token_file.clone(),
+                settlement: watch::Sender::new(PendingSettlement::Waiting),
             },
         );
         state.pending_by_handle.insert(handle, digest);
@@ -332,7 +343,9 @@ impl SessionMcpTokenRegistry {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let digest = state.pending_by_handle.remove(handle)?;
             let Some(TokenEntry::PendingBind {
-                stdio_token_file, ..
+                stdio_token_file,
+                settlement,
+                ..
             }) = state.by_digest.remove(&digest)
             else {
                 return None;
@@ -341,14 +354,17 @@ impl SessionMcpTokenRegistry {
                 .bound_by_session
                 .insert(session.clone(), digest)
                 .and_then(|old_digest| state.by_digest.remove(&old_digest))
-                .and_then(TokenEntry::into_stdio_token_file);
+                .and_then(TokenEntry::revoke);
             state.by_digest.insert(
                 digest,
                 TokenEntry::Bound {
-                    session,
+                    session: session.clone(),
                     stdio_token_file,
                 },
             );
+            // Settled under the lock, after the entry is bound: a waiter woken by this sees
+            // the same session a fresh `authenticate` would.
+            settlement.send_replace(PendingSettlement::Bound(session));
             (SessionMcpTokenLease(digest), prior_file)
         };
         unlink_if_present(removed_file);
@@ -373,7 +389,7 @@ impl SessionMcpTokenRegistry {
                 .bound_by_session
                 .insert(session.clone(), digest)
                 .and_then(|old_digest| state.by_digest.remove(&old_digest))
-                .and_then(TokenEntry::into_stdio_token_file);
+                .and_then(TokenEntry::revoke);
             state.by_digest.insert(
                 digest,
                 TokenEntry::Bound {
@@ -400,7 +416,7 @@ impl SessionMcpTokenRegistry {
                 .pending_by_handle
                 .remove(handle)
                 .and_then(|digest| state.by_digest.remove(&digest))
-                .and_then(TokenEntry::into_stdio_token_file)
+                .and_then(TokenEntry::revoke)
         };
         unlink_if_present(file);
     }
@@ -418,7 +434,7 @@ impl SessionMcpTokenRegistry {
             let file = state
                 .by_digest
                 .remove(&lease.0)
-                .and_then(TokenEntry::into_stdio_token_file);
+                .and_then(TokenEntry::revoke);
             (true, file)
         };
         unlink_if_present(file);
@@ -433,7 +449,7 @@ impl SessionMcpTokenRegistry {
                 .bound_by_session
                 .remove(session)
                 .and_then(|digest| state.by_digest.remove(&digest))
-                .and_then(TokenEntry::into_stdio_token_file)
+                .and_then(TokenEntry::revoke)
         };
         unlink_if_present(file);
     }
@@ -447,7 +463,7 @@ impl SessionMcpTokenRegistry {
             state
                 .by_digest
                 .drain()
-                .filter_map(|(_, entry)| entry.into_stdio_token_file())
+                .filter_map(|(_, entry)| entry.revoke())
                 .collect()
         };
         for file in files {
@@ -485,7 +501,12 @@ impl SessionMcpTokenAuthenticator for SessionMcpTokenRegistry {
             Some(TokenEntry::Bound { session, .. }) => {
                 McpTokenAuthOutcome::Authenticated(session.clone())
             }
-            Some(TokenEntry::PendingBind { .. }) | None => McpTokenAuthOutcome::Rejected,
+            // Subscribed under the lock that binds and revokes, so a settlement racing this
+            // check is never missed.
+            Some(TokenEntry::PendingBind { settlement, .. }) => {
+                McpTokenAuthOutcome::AwaitingBind(bind_wait(settlement.subscribe()))
+            }
+            None => McpTokenAuthOutcome::Rejected,
         }
     }
 
@@ -553,74 +574,15 @@ fn token_digest(bearer_token: &str) -> [u8; 32] {
     out
 }
 
-fn ensure_private_directory(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        // Never set a mode through a symlink: the directory itself must be real.
-        if !fs::symlink_metadata(dir)?.file_type().is_dir() {
-            return Err(io::Error::other(
-                "the token directory must be a real directory, not a symlink",
-            ));
-        }
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(not(unix))]
-    {
-        fs::create_dir_all(dir)?;
-    }
-    Ok(())
-}
+#[path = "session_mcp_pending_settlement.rs"]
+mod pending_settlement;
+use pending_settlement::{PendingSettlement, bind_wait};
 
-fn write_private_token_file(dir: &Path, bearer_token: &str) -> io::Result<PathBuf> {
-    ensure_private_directory(dir)?;
-    let name_bytes = random_bytes::<16>()?;
-    let mut file_name = String::with_capacity("mcp-".len() + 32 + ".token".len());
-    file_name.push_str("mcp-");
-    encode_lowercase_hex(&name_bytes, &mut file_name);
-    file_name.push_str(".token");
-    let path = dir.join(file_name);
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path)?;
-    if let Err(error) = file
-        .write_all(bearer_token.as_bytes())
-        .and_then(|()| file.flush())
-    {
-        drop(file);
-        let _removed = fs::remove_file(&path);
-        return Err(error);
-    }
-    Ok(path)
-}
-
-/// `mcp-<32 lowercase hex>.token`, the only name [`write_private_token_file`] writes.
-fn is_stdio_token_file_name(name: &std::ffi::OsStr) -> bool {
-    name.to_str()
-        .and_then(|name| name.strip_prefix("mcp-"))
-        .and_then(|rest| rest.strip_suffix(".token"))
-        .is_some_and(|hex| {
-            hex.len() == 32
-                && hex
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        })
-}
-
-fn unlink_if_present(path: Option<PathBuf>) {
-    if let Some(path) = path {
-        let _removed = fs::remove_file(path);
-    }
-}
+#[path = "session_mcp_token_files.rs"]
+mod token_files;
+use token_files::{
+    ensure_private_directory, is_stdio_token_file_name, unlink_if_present, write_private_token_file,
+};
 
 #[path = "session_mcp_persistent_tokens.rs"]
 mod persistent_tokens;
