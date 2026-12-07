@@ -378,8 +378,8 @@
           "replace": "                ProviderSessionAvailability::NotAvailable => {}",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "approval_store_guards::an_ended_parent_remains_destination_but_cannot_act",
-          "expectedFailureSignal": "a raise routed to an ended parent was not refused as session ended"
+          "testSelector": "scope::ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_raise",
+          "expectedFailureSignal": "a first raise from an unavailable provider session was not refused as session ended"
         }
       ]
     },
