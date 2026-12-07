@@ -6,6 +6,7 @@
 
 mod conversation_cancel_door;
 mod lifecycle_host;
+mod permission_refusal;
 mod restart_stages;
 mod router_side_close;
 
@@ -121,79 +122,6 @@ async fn queue_full_is_refused() {
     let mut expected = vec!["first".to_owned()];
     expected.extend(queued_texts);
     assert_eq!(received, expected, "all 128 ran once each, in order");
-    stopped.expect("Host shutdown");
-}
-
-/// Oracle: D1 spec R14, C5 and V26 — "a queued API prompt whose turn ends in a
-/// permission refusal settles as a refusal, as an unqueued one does".
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn queued_api_prompt_permission_refusal_settles_as_refused() {
-    // Arrange: a held turn and a queued prompt whose turn requests a
-    // permission the managed Router refuses.
-    let staging = tempfile::tempdir().expect("receipt folder");
-    let receipt = staging.path().join("wire.json");
-    let host = LifecycleHost::start(cursor_reactive(
-        &receipt,
-        &["hold-first-prompt", "prompt-directives"],
-    ))
-    .await;
-    let owner = human("permission-owner");
-    let target = host.create(&owner).await;
-    let _held = host.spawn_prompt(
-        &target,
-        &owner,
-        OperationId::generate(),
-        "first",
-        SHORT_WAIT,
-    );
-    until_recorded(&receipt, "session/prompt", 1).await;
-    let queued = host
-        .queue_in_order_as(&target, &owner, &owner, &["ask-permission".to_owned()])
-        .await;
-    let queued = queued.first().expect("one queued prompt").clone();
-
-    // Act: the turn ends, the queued prompt runs; then the same prompt unqueued.
-    release(&receipt);
-    let queued_settled = host.wait(&queued).await;
-    let unqueued = OperationId::generate();
-    let unqueued_answer = host
-        .prompt_as(
-            &target,
-            &owner,
-            &owner,
-            unqueued.clone(),
-            "ask-permission",
-            SETTLING_WAIT,
-        )
-        .await;
-    let unqueued_settled = host.wait(&unqueued).await;
-    let (_root, stopped) = host.stop().await;
-
-    // Assert: both end as the same permission refusal, with the turn applied.
-    let queued_failure = conversation_failure(
-        queued_settled
-            .as_ref()
-            .err()
-            .unwrap_or_else(|| panic!("the queued prompt settles refused: {queued_settled:?}")),
-    );
-    let unqueued_failure =
-        conversation_failure(unqueued_settled.as_ref().err().unwrap_or_else(|| {
-            panic!("the unqueued prompt settles refused: {unqueued_settled:?}")
-        }));
-    assert_eq!(
-        queued_failure.kind,
-        ConversationOperationFailureKind::PermissionRejected,
-        "{queued_failure:?}"
-    );
-    assert_eq!(queued_failure.kind, unqueued_failure.kind);
-    assert_eq!(queued_failure.effect, ProviderOperationEffect::Applied);
-    assert_eq!(queued_failure.effect, unqueued_failure.effect);
-    assert_eq!(queued_failure.message, unqueued_failure.message);
-    assert_eq!(
-        String::from(queued_failure.message),
-        "approvals are not available on this build"
-    );
-    assert!(unqueued_answer.is_err(), "{unqueued_answer:?}");
     stopped.expect("Host shutdown");
 }
 

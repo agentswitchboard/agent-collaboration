@@ -596,6 +596,7 @@ fn operation_settlement_failure(
         target: Some(target),
         endpoint: None,
         availability: None,
+        permission_denial: None,
     }))
 }
 

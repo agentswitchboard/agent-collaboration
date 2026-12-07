@@ -6,17 +6,18 @@ use agent_client_protocol::schema::v1::{
 };
 
 /// A provider behaviour that reads no titles (every agent but Cursor).
-const NO_TITLES: fn(PermissionRequestAction, &str) -> Option<StatedPermissionTarget> = |_, _| None;
+pub(super) const NO_TITLES: fn(PermissionRequestAction, &str) -> Option<StatedPermissionTarget> =
+    |_, _| None;
 use std::path::{Path, PathBuf};
 
-struct Folders {
+pub(super) struct Folders {
     _root: tempfile::TempDir,
-    root: PathBuf,
-    project: PathBuf,
-    scratch: PathBuf,
+    pub(super) root: PathBuf,
+    pub(super) project: PathBuf,
+    pub(super) scratch: PathBuf,
 }
 
-fn folders() -> Folders {
+pub(super) fn folders() -> Folders {
     let root = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(root.path()).unwrap();
     let project = base.join("project");
@@ -46,7 +47,7 @@ fn folders() -> Folders {
     }
 }
 
-fn options() -> Vec<PermissionOption> {
+pub(super) fn options() -> Vec<PermissionOption> {
     vec![
         PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
         PermissionOption::new("always", "Always", PermissionOptionKind::AllowAlways),
@@ -54,7 +55,7 @@ fn options() -> Vec<PermissionOption> {
     ]
 }
 
-fn file_call(kind: ToolKind, paths: &[&Path]) -> ToolCallUpdate {
+pub(super) fn file_call(kind: ToolKind, paths: &[&Path]) -> ToolCallUpdate {
     ToolCallUpdate::new(
         "call",
         ToolCallUpdateFields::new().kind(kind).locations(
@@ -66,7 +67,7 @@ fn file_call(kind: ToolKind, paths: &[&Path]) -> ToolCallUpdate {
     )
 }
 
-fn shell_call(command: &str) -> ToolCallUpdate {
+pub(super) fn shell_call(command: &str) -> ToolCallUpdate {
     ToolCallUpdate::new(
         "call",
         ToolCallUpdateFields::new()
@@ -131,7 +132,7 @@ fn file_actions_inside_the_project_or_scratch_folder_are_allowed_once_and_nothin
     ];
     for (name, kind, paths, allowed) in cases {
         let decision = grant.allow_once(&file_call(kind, &paths), &options(), &NO_TITLES);
-        assert_eq!(decision.is_some(), allowed, "{name}");
+        assert_eq!(decision.is_ok(), allowed, "{name}");
         if allowed {
             assert_eq!(decision.unwrap().0.as_ref(), "allow", "{name}");
         }
@@ -143,7 +144,7 @@ fn file_actions_inside_the_project_or_scratch_folder_are_allowed_once_and_nothin
                 &options(),
                 &NO_TITLES,
             )
-            .is_none(),
+            .is_err(),
         "only file kinds take the file rule"
     );
 }
@@ -223,7 +224,7 @@ fn shell_commands_are_allowed_once_only_when_every_operand_is_in_the_scratch_fol
         assert_eq!(
             grant
                 .allow_once(&shell_call(&command), &options(), &NO_TITLES)
-                .is_some(),
+                .is_ok(),
             allowed,
             "{command}"
         );
@@ -240,18 +241,14 @@ fn without_one_allow_once_option_the_request_goes_to_approval() {
         "Always",
         PermissionOptionKind::AllowAlways,
     )];
-    assert!(
-        grant
-            .allow_once(&call, &no_allow_once, &NO_TITLES)
-            .is_none()
-    );
+    assert!(grant.allow_once(&call, &no_allow_once, &NO_TITLES).is_err());
     let mut two = options();
     two.push(PermissionOption::new(
         "allow-2",
         "Allow",
         PermissionOptionKind::AllowOnce,
     ));
-    assert!(grant.allow_once(&call, &two, &NO_TITLES).is_none());
+    assert!(grant.allow_once(&call, &two, &NO_TITLES).is_err());
 }
 
 /// Oracle: R4/Q3 — a write through a dangling symlink lands outside the folder
@@ -268,7 +265,7 @@ fn a_dangling_symlink_final_or_ancestor_asks() {
         assert!(
             grant
                 .allow_once(&file_call(ToolKind::Edit, &[path]), &options(), &NO_TITLES)
-                .is_none(),
+                .is_err(),
             "edit {}",
             path.display()
         );
@@ -281,7 +278,7 @@ fn a_dangling_symlink_final_or_ancestor_asks() {
         assert!(
             grant
                 .allow_once(&shell_call(&command), &options(), &NO_TITLES)
-                .is_none(),
+                .is_err(),
             "{command}"
         );
     }
@@ -293,7 +290,7 @@ fn a_dangling_symlink_final_or_ancestor_asks() {
                 &options(),
                 &NO_TITLES
             )
-            .is_some()
+            .is_ok()
     );
 }
 
@@ -314,7 +311,7 @@ fn diff_on_scratch_directories_with_a_child_link_out_asks() {
     assert!(
         grant
             .allow_once(&shell_call(&command), &options(), &NO_TITLES)
-            .is_none(),
+            .is_err(),
         "{command}"
     );
 }
@@ -329,7 +326,7 @@ fn sort_on_a_scratch_file_asks() {
     assert!(
         grant
             .allow_once(&shell_call(&command), &options(), &NO_TITLES)
-            .is_none(),
+            .is_err(),
         "{command}"
     );
 }
@@ -361,7 +358,7 @@ fn a_diff_path_is_a_named_path() {
                 &options(),
                 &NO_TITLES
             )
-            .is_some(),
+            .is_ok(),
         "an in-scratch diff is allowed"
     );
     assert!(
@@ -371,7 +368,7 @@ fn a_diff_path_is_a_named_path() {
                 &options(),
                 &NO_TITLES
             )
-            .is_none(),
+            .is_err(),
         "a diff outside asks"
     );
     let mixed = ToolCallUpdate::new(
@@ -382,7 +379,7 @@ fn a_diff_path_is_a_named_path() {
             .content(vec![ToolCallContent::Diff(Diff::new(&outside, "D1\n"))]),
     );
     assert!(
-        grant.allow_once(&mixed, &options(), &NO_TITLES).is_none(),
+        grant.allow_once(&mixed, &options(), &NO_TITLES).is_err(),
         "an inside location does not cover a diff outside"
     );
 }
@@ -465,7 +462,7 @@ fn a_stated_target_takes_the_same_rule() {
     ];
     for (case, call, read_title, allowed) in cases {
         assert_eq!(
-            grant.allow_once(&call, &options(), read_title).is_some(),
+            grant.allow_once(&call, &options(), read_title).is_ok(),
             allowed,
             "{case}"
         );
@@ -484,7 +481,7 @@ fn a_stated_target_takes_the_same_rule() {
                 &options(),
                 &command("rm /tmp/d1-outside".to_owned())
             )
-            .is_none(),
+            .is_err(),
         "every named command must stay in scratch"
     );
 }
@@ -537,7 +534,7 @@ fn work_roots_widen_the_inside_for_file_actions_and_command_operands() {
         let answered = grant.allow_once(&call, &options(), &NO_TITLES);
 
         // Assert
-        assert_eq!(answered.is_some(), allowed, "{case}");
+        assert_eq!(answered.is_ok(), allowed, "{case}");
     }
 }
 
@@ -636,23 +633,25 @@ fn a_replaced_prompt_scope_cannot_use_its_successors_allowance() {
     let target = folders.scratch.join("note.txt");
     let tool_call = file_call(ToolKind::Edit, &[&target]);
     let permission = || {
-        super::InFolderPermission::from_offer(&tool_call, &options(), &NO_TITLES)
-            .expect("valid in-folder request")
+        Ok(
+            super::InFolderPermission::from_offer(&tool_call, &options(), &NO_TITLES)
+                .expect("valid in-folder request"),
+        )
     };
     assert!(
         routing
             .select_in_folder_permission("session-a", "call", checked_scope, permission())
-            .is_none(),
+            .is_err(),
         "the checked prompt scope {checked_scope:?} cannot inherit the successor's grant"
     );
     assert!(
         routing
             .select_in_folder_permission("session-a", "call", (next, next_turn), permission())
-            .is_some()
+            .is_ok()
     );
 }
 
-fn run_auto_settings(
+pub(super) fn run_auto_settings(
     router_auto_requested: bool,
 ) -> provider_session_machines::session_owner::AcceptedRunSettings {
     use provider_session_machines::{

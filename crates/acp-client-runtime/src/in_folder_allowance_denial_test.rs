@@ -1,0 +1,374 @@
+//! Search requests take the file rule, and every request the allowance does
+//! not allow says why (design 2.1, 2.2).
+
+use super::tests::{
+    Folders, NO_TITLES, file_call, folders, options, run_auto_settings, shell_call,
+};
+use super::{InFolderGrant, InFolderPermission};
+use agent_client_protocol::schema::v1::{
+    PermissionOption, PermissionOptionKind, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+};
+use hegel::generators as gs;
+use session_event_model::{PermissionDenialDetail, PermissionDenialReason};
+use std::path::{Path, PathBuf};
+
+fn text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// A grant over the project, the scratch folder and one work root, with the
+/// folders it reports, in order.
+fn grant_with_work_root(folders: &Folders) -> (InFolderGrant, PathBuf, Vec<String>) {
+    let work_root = folders.root.join("worktrees");
+    std::fs::create_dir_all(&work_root).expect("work root");
+    let grant = InFolderGrant::new(
+        &folders.project,
+        &folders.scratch,
+        std::slice::from_ref(&work_root),
+    )
+    .expect("grant");
+    let roots = vec![
+        text(&folders.project),
+        text(&folders.scratch),
+        text(&work_root),
+    ];
+    (grant, work_root, roots)
+}
+
+fn titled(call: ToolCallUpdate, title: &str) -> ToolCallUpdate {
+    ToolCallUpdate::new(call.tool_call_id, call.fields.title(title.to_owned()))
+}
+
+/// Oracle: design 2.1, "ToolKind::Search inside working_folder,
+/// scratch_folder, and work_roots is allowed once" under the same rule as a
+/// read; the wrong build leaves Search out and refuses in-root searches.
+#[test]
+fn a_search_inside_any_folder_is_allowed_once() {
+    // Arrange
+    let folders = folders();
+    let (grant, work_root, _) = grant_with_work_root(&folders);
+    let cases = [
+        ("working folder", folders.project.join("src")),
+        ("scratch folder", folders.scratch.join("notes")),
+        ("work root", work_root.join("other-checkout")),
+    ];
+
+    for (case, path) in cases {
+        // Act
+        let answered = grant.allow_once(
+            &file_call(ToolKind::Search, &[&path]),
+            &options(),
+            &NO_TITLES,
+        );
+
+        // Assert
+        assert_eq!(
+            answered.expect(case).0.as_ref(),
+            "allow",
+            "{case} is allowed once"
+        );
+    }
+}
+
+/// Oracle: design 2.2, a search outside every folder is refused with
+/// `pathOutsideWorkRoots`, naming the tool kind, its title, the path outside
+/// and the folders it was checked against.
+#[test]
+fn a_search_outside_every_folder_names_the_path_and_the_folders() {
+    // Arrange
+    let folders = folders();
+    let (grant, work_root, roots) = grant_with_work_root(&folders);
+    let inside = work_root.join("src");
+    let outside = folders.root.join("outside");
+    let call = titled(
+        file_call(ToolKind::Search, &[&inside, &outside]),
+        "Grep TODO",
+    );
+
+    // Act
+    let denial = grant
+        .allow_once(&call, &options(), &NO_TITLES)
+        .expect_err("a search outside asks");
+
+    // Assert
+    assert_eq!(
+        denial,
+        PermissionDenialDetail::new(
+            PermissionDenialReason::PathOutsideWorkRoots,
+            Some("search".to_owned()),
+            Some("Grep TODO"),
+            vec![text(&outside)],
+            roots,
+        )
+    );
+}
+
+/// Oracle: design 2.2, each way an offer cannot be checked carries its own
+/// reason, with the tool kind and the folders of the grant that exists.
+#[test]
+fn each_unreadable_offer_names_its_own_reason() {
+    // Arrange
+    let folders = folders();
+    let (grant, _, roots) = grant_with_work_root(&folders);
+    let inside = folders.scratch.join("a");
+    let mut two_allow_once = options();
+    two_allow_once.push(PermissionOption::new(
+        "allow-2",
+        "Allow",
+        PermissionOptionKind::AllowOnce,
+    ));
+    let no_kind = ToolCallUpdate::new("call", ToolCallUpdateFields::new());
+    let cases: [(
+        &str,
+        ToolCallUpdate,
+        Vec<PermissionOption>,
+        PermissionDenialDetail,
+    ); 6] = [
+        (
+            "fetch",
+            file_call(ToolKind::Fetch, &[&inside]),
+            options(),
+            detail(
+                PermissionDenialReason::UnsupportedToolKind,
+                Some("fetch"),
+                &[],
+                &roots,
+            ),
+        ),
+        (
+            "no kind",
+            no_kind,
+            options(),
+            detail(
+                PermissionDenialReason::UnsupportedToolKind,
+                None,
+                &[],
+                &roots,
+            ),
+        ),
+        (
+            "relative path",
+            file_call(ToolKind::Read, &[Path::new("relative/file")]),
+            options(),
+            detail(
+                PermissionDenialReason::UnreadableCommandOrTarget,
+                Some("read"),
+                &["relative/file"],
+                &roots,
+            ),
+        ),
+        (
+            "search naming no path",
+            file_call(ToolKind::Search, &[]),
+            options(),
+            detail(
+                PermissionDenialReason::UnreadableCommandOrTarget,
+                Some("search"),
+                &[],
+                &roots,
+            ),
+        ),
+        (
+            "shell syntax",
+            shell_call(&format!("ls {} | sh", folders.scratch.display())),
+            options(),
+            detail(
+                PermissionDenialReason::UnreadableCommandOrTarget,
+                Some("execute"),
+                &[],
+                &roots,
+            ),
+        ),
+        (
+            "two allow-once options",
+            file_call(ToolKind::Read, &[&inside]),
+            two_allow_once,
+            detail(
+                PermissionDenialReason::AmbiguousOrMissingAllowOnceOption,
+                Some("read"),
+                &[],
+                &roots,
+            ),
+        ),
+    ];
+
+    for (case, call, offered, expected) in cases {
+        // Act
+        let denial = grant
+            .allow_once(&call, &offered, &NO_TITLES)
+            .expect_err(case);
+
+        // Assert
+        assert_eq!(denial, expected, "{case}");
+    }
+}
+
+fn detail(
+    reason: PermissionDenialReason,
+    tool_kind: Option<&str>,
+    paths: &[&str],
+    roots: &[String],
+) -> PermissionDenialDetail {
+    PermissionDenialDetail::new(
+        reason,
+        tool_kind.map(str::to_owned),
+        None,
+        paths.iter().map(|path| (*path).to_owned()).collect(),
+        roots.to_vec(),
+    )
+}
+
+/// Oracle: design 2.2, `noInFolderGrant` when no grant applies: a run whose
+/// mode is not the Router's auto keeps the request's own detail and names no
+/// folders, whatever the request's paths.
+#[test]
+fn a_run_outside_auto_refuses_with_no_in_folder_grant() {
+    use crate::acp_transport::TransportRun;
+    use crate::owner_callback_routing::OwnerCallbackRouting;
+    use provider_session_machines::{
+        SessionGeneration,
+        session_owner::{OwnerIncarnation, TurnMembership},
+        session_turn_machine::TurnId,
+    };
+    use std::{num::NonZeroUsize, sync::Arc};
+
+    // Arrange
+    let folders = folders();
+    let (wire, _output) = crate::owner_wire::OwnerAcpWire::new(
+        NonZeroUsize::MIN,
+        Arc::new(crate::test_behavior::ClaudeLikeAutoBehavior),
+    );
+    let wire = Arc::new(wire);
+    let routing = OwnerCallbackRouting::new(wire.clone());
+    let run = TransportRun {
+        incarnation: OwnerIncarnation(uuid::Uuid::now_v7()),
+        generation: SessionGeneration::from_number(1),
+    };
+    let turn = TurnId(uuid::Uuid::now_v7());
+    wire.open_route(run, "session-a".into());
+    wire.activate_route(run);
+    wire.apply_membership(
+        run.incarnation,
+        TurnMembership::ObservedEligible {
+            run: run.generation,
+            turn,
+        },
+    );
+    let (grant, _, _) = grant_with_work_root(&folders);
+    wire.register_folders(run, grant);
+    wire.publish_run_settings(run, run_auto_settings(false));
+    let inside = folders.scratch.join("note.txt");
+    let inside_call = file_call(ToolKind::Search, &[&inside]);
+    let fetch_call = file_call(ToolKind::Fetch, &[&inside]);
+
+    // Act
+    let in_scratch = routing.select_in_folder_permission(
+        "session-a",
+        "call",
+        (run, turn),
+        InFolderPermission::from_offer(&inside_call, &options(), &NO_TITLES),
+    );
+    let unsupported = routing.select_in_folder_permission(
+        "session-a",
+        "call",
+        (run, turn),
+        InFolderPermission::from_offer(&fetch_call, &options(), &NO_TITLES),
+    );
+
+    // Assert
+    assert_eq!(
+        in_scratch.expect_err("no grant applies outside auto"),
+        detail(
+            PermissionDenialReason::NoInFolderGrant,
+            Some("search"),
+            &[&text(&inside)],
+            &[],
+        )
+    );
+    assert_eq!(
+        unsupported.expect_err("no grant applies outside auto"),
+        detail(
+            PermissionDenialReason::NoInFolderGrant,
+            Some("fetch"),
+            &[],
+            &[]
+        ),
+    );
+    wire.publish_run_settings(run, run_auto_settings(true));
+    assert!(
+        routing
+            .select_in_folder_permission(
+                "session-a",
+                "call",
+                (run, turn),
+                InFolderPermission::from_offer(&inside_call, &options(), &NO_TITLES),
+            )
+            .is_ok(),
+        "the same search is allowed once the run is in auto"
+    );
+}
+
+/// Oracle: design 2.1 and 2.2 together, generated over which folder each of a
+/// search's paths lies in: it is allowed exactly when every path lies inside
+/// some folder, and otherwise names exactly the paths outside, never more
+/// than the bound, with a title cut to one bounded line.
+#[hegel::test]
+fn a_search_is_allowed_iff_every_path_is_inside_and_otherwise_names_the_outside_ones(
+    case: hegel::TestCase,
+) {
+    // Arrange
+    let folders = folders();
+    let (grant, work_root, roots) = grant_with_work_root(&folders);
+    let places = [
+        Some(folders.project.clone()),
+        Some(folders.scratch.clone()),
+        Some(work_root),
+        None,
+    ];
+    let count = case.draw(gs::integers::<usize>().min_value(1).max_value(12));
+    let paths: Vec<PathBuf> = (0..count)
+        .map(|index| {
+            let place = case.draw(gs::integers::<usize>().max_value(places.len() - 1));
+            places[place].as_ref().map_or_else(
+                || folders.root.join(format!("outside/{index}")),
+                |folder| folder.join(format!("file-{index}")),
+            )
+        })
+        .collect();
+    let title = case.draw(gs::text().max_size(400));
+    let path_refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+    let call = titled(file_call(ToolKind::Search, &path_refs), &title);
+
+    // Act
+    let answered = grant.allow_once(&call, &options(), &NO_TITLES);
+
+    // Assert
+    let outside: Vec<String> = paths
+        .iter()
+        .filter(|path| path.starts_with(folders.root.join("outside")))
+        .map(|path| text(path))
+        .collect();
+    match answered {
+        Ok(option) => {
+            assert!(outside.is_empty(), "allowed with {outside:?} outside");
+            assert_eq!(option.0.as_ref(), "allow");
+        }
+        Err(denial) => {
+            assert!(!outside.is_empty(), "refused with every path inside");
+            assert_eq!(
+                denial.reason(),
+                PermissionDenialReason::PathOutsideWorkRoots
+            );
+            let bounded: Vec<String> = outside
+                .into_iter()
+                .take(PermissionDenialDetail::MAX_PATHS)
+                .collect();
+            assert_eq!(denial.paths(), bounded.as_slice());
+            assert_eq!(denial.effective_work_roots(), roots.as_slice());
+            if let Some(shown) = denial.title() {
+                assert!(shown.chars().count() <= PermissionDenialDetail::MAX_TITLE_CHARS);
+                assert!(!shown.chars().any(char::is_control), "{shown:?}");
+            }
+        }
+    }
+}

@@ -1,5 +1,7 @@
 //! Immediate refusal responses for Router-managed provider interactions.
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,26 +116,221 @@ impl ManagedInteractionRefusal {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExternalProviderApprovalRefusalReason {
     MissingPromptContext,
     ApprovalBrokerUnavailable,
-    Managed(ManagedInteractionRefusal),
+    /// The Router answered the request refused itself. `permission_denial`
+    /// says why its in-folder allowance did not allow it first, when the
+    /// request reached that rule.
+    Managed {
+        refusal: ManagedInteractionRefusal,
+        permission_denial: Option<PermissionDenialDetail>,
+    },
 }
 
 impl ExternalProviderApprovalRefusalReason {
-    pub const fn code(self) -> &'static str {
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
         match self {
             Self::MissingPromptContext => "missingPromptContext",
             Self::ApprovalBrokerUnavailable => "approvalBrokerUnavailable",
-            Self::Managed(refusal) => refusal.code(),
+            Self::Managed { refusal, .. } => refusal.code(),
         }
     }
 
-    pub const fn message(self) -> &'static str {
+    #[must_use]
+    pub const fn message(&self) -> &'static str {
         match self {
-            Self::Managed(refusal) => refusal.reason(),
+            Self::Managed { refusal, .. } => refusal.reason(),
             reason => reason.code(),
         }
     }
+
+    /// Why the in-folder allowance did not allow the refused request.
+    #[must_use]
+    pub const fn permission_denial(&self) -> Option<&PermissionDenialDetail> {
+        match self {
+            Self::Managed {
+                permission_denial, ..
+            } => permission_denial.as_ref(),
+            Self::MissingPromptContext | Self::ApprovalBrokerUnavailable => None,
+        }
+    }
 }
+
+/// Why the Router's in-folder allowance did not allow a provider permission
+/// request on its own, so the request went on to the refusal or approval path.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionDenialReason {
+    /// A named path lies outside the working folder, the scratch folder and
+    /// every work root.
+    PathOutsideWorkRoots,
+    /// The request's tool kind is not one the allowance reads paths from.
+    UnsupportedToolKind,
+    /// The request names no path, or one the allowance cannot read for
+    /// certain: relative, through `..`, a dangling link, a target of the
+    /// wrong kind, or a shell command outside the closed set of utilities.
+    UnreadableCommandOrTarget,
+    /// The offer has no allow-once option, or more than one.
+    AmbiguousOrMissingAllowOnceOption,
+    /// No in-folder grant applies: the session is not in the Router's auto
+    /// mode, its folders could not be resolved, or the request is not the
+    /// running turn's.
+    NoInFolderGrant,
+}
+
+impl PermissionDenialReason {
+    /// The reason as it appears on the wire.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::PathOutsideWorkRoots => "pathOutsideWorkRoots",
+            Self::UnsupportedToolKind => "unsupportedToolKind",
+            Self::UnreadableCommandOrTarget => "unreadableCommandOrTarget",
+            Self::AmbiguousOrMissingAllowOnceOption => "ambiguousOrMissingAllowOnceOption",
+            Self::NoInFolderGrant => "noInFolderGrant",
+        }
+    }
+}
+
+/// What a refused permission request named and the folders it was checked
+/// against, bounded so it fits a log line and a failure message: a title of
+/// at most [`PermissionDenialDetail::MAX_TITLE_CHARS`] characters on one
+/// line, at most [`PermissionDenialDetail::MAX_PATHS`] paths and
+/// [`PermissionDenialDetail::MAX_WORK_ROOTS`] roots, each at most
+/// [`PermissionDenialDetail::MAX_PATH_CHARS`] characters.
+#[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PermissionDenialDetail {
+    reason: PermissionDenialReason,
+    /// The ACP tool kind as the agent sent it (`read`, `search`, `execute`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_kind: Option<String>,
+    /// The tool call's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    /// The paths the request named; for `pathOutsideWorkRoots`, the ones
+    /// outside every root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    paths: Vec<String>,
+    /// The canonical working folder, scratch folder and work roots the
+    /// request was checked against, when an in-folder grant exists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    effective_work_roots: Vec<String>,
+}
+
+impl PermissionDenialDetail {
+    pub const MAX_TITLE_CHARS: usize = 200;
+    pub const MAX_PATHS: usize = 8;
+    pub const MAX_WORK_ROOTS: usize = 16;
+    pub const MAX_PATH_CHARS: usize = 256;
+
+    /// A detail with every field bounded and made single-line.
+    #[must_use]
+    pub fn new(
+        reason: PermissionDenialReason,
+        tool_kind: Option<String>,
+        title: Option<&str>,
+        paths: Vec<String>,
+        effective_work_roots: Vec<String>,
+    ) -> Self {
+        Self {
+            reason,
+            tool_kind: tool_kind.map(|kind| single_line(&kind, Self::MAX_TITLE_CHARS)),
+            title: title
+                .map(|title| single_line(title, Self::MAX_TITLE_CHARS))
+                .filter(|title| !title.is_empty()),
+            paths: bounded_list(paths, Self::MAX_PATHS),
+            effective_work_roots: bounded_list(effective_work_roots, Self::MAX_WORK_ROOTS),
+        }
+    }
+
+    /// The same request checked under `reason` instead.
+    #[must_use]
+    pub fn with_reason(mut self, reason: PermissionDenialReason) -> Self {
+        self.reason = reason;
+        self
+    }
+
+    /// The same request, naming the folders it was checked against.
+    #[must_use]
+    pub fn with_effective_work_roots(mut self, roots: Vec<String>) -> Self {
+        self.effective_work_roots = bounded_list(roots, Self::MAX_WORK_ROOTS);
+        self
+    }
+
+    #[must_use]
+    pub const fn reason(&self) -> PermissionDenialReason {
+        self.reason
+    }
+
+    #[must_use]
+    pub fn tool_kind(&self) -> Option<&str> {
+        self.tool_kind.as_deref()
+    }
+
+    #[must_use]
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    #[must_use]
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
+    #[must_use]
+    pub fn effective_work_roots(&self) -> &[String] {
+        &self.effective_work_roots
+    }
+}
+
+/// `permission rejected (pathOutsideWorkRoots) for read (Read /etc/hosts):
+/// paths=[/etc/hosts]; effectiveWorkRoots=[/project, /scratch]`.
+impl std::fmt::Display for PermissionDenialDetail {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "permission rejected ({})", self.reason.code())?;
+        if let Some(kind) = &self.tool_kind {
+            write!(formatter, " for {kind}")?;
+        }
+        if let Some(title) = &self.title {
+            write!(formatter, " ({title})")?;
+        }
+        write!(
+            formatter,
+            ": paths=[{}]; effectiveWorkRoots=[{}]",
+            self.paths.join(", "),
+            self.effective_work_roots.join(", ")
+        )
+    }
+}
+
+fn bounded_list(entries: Vec<String>, max_entries: usize) -> Vec<String> {
+    entries
+        .iter()
+        .take(max_entries)
+        .map(|entry| single_line(entry, PermissionDenialDetail::MAX_PATH_CHARS))
+        .collect()
+}
+
+/// `text` on one line, control characters as spaces, cut to `max_chars`.
+fn single_line(text: &str, max_chars: usize) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+#[cfg(test)]
+#[path = "managed_interaction_refusal_test.rs"]
+mod tests;

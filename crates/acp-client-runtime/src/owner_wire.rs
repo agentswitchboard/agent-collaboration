@@ -450,8 +450,14 @@ impl OwnerAcpWire {
         session: &str,
         tool: &str,
         scope: (TransportRun, TurnId),
-        permission: crate::in_folder_allowance::InFolderPermission,
-    ) -> Option<agent_client_protocol::schema::v1::PermissionOptionId> {
+        permission: Result<
+            crate::in_folder_allowance::InFolderPermission,
+            session_event_model::PermissionDenialDetail,
+        >,
+    ) -> Result<
+        agent_client_protocol::schema::v1::PermissionOptionId,
+        session_event_model::PermissionDenialDetail,
+    > {
         self.transport.select_in_folder_permission(
             session,
             tool,

@@ -1,7 +1,7 @@
 //! The Router's answer to an auto-mode permission request that stays inside
 //! the session's own folders (R4, owner Q3).
 //!
-//! File reads, edits, deletes and moves whose named paths all lie in the working
+//! File reads, searches, edits, deletes and moves whose named paths all lie in the working
 //! folder, the session's scratch folder or one of the Router's work roots
 //! (D1 R18: same rule, wider set) are allowed once. A request names its
 //! paths in ACP `locations`, in `diff` content, or, for an agent that states
@@ -19,6 +19,7 @@ use agent_client_protocol::schema::v1::{
     PermissionOption, PermissionOptionId, PermissionOptionKind, ToolCallContent, ToolCallUpdate,
     ToolKind,
 };
+use session_event_model::{PermissionDenialDetail, PermissionDenialReason};
 
 use std::path::{Component, Path, PathBuf};
 
@@ -103,18 +104,42 @@ impl InFolderGrant {
         })
     }
 
-    /// Check the normalized request against this run's folders without I/O.
-    pub(crate) fn select(&self, permission: InFolderPermission) -> Option<PermissionOptionId> {
-        permission
+    /// Check the normalized request against this run's folders without I/O;
+    /// a refusal names the paths outside every folder.
+    pub(crate) fn select(
+        &self,
+        permission: InFolderPermission,
+    ) -> Result<PermissionOptionId, PermissionDenialDetail> {
+        let outside: Vec<&PathBuf> = permission
             .paths
             .iter()
-            .all(|path| {
-                (permission.scope == PermissionPathScope::File
+            .filter(|path| {
+                !((permission.scope == PermissionPathScope::File
                     && path.starts_with(&self.working_folder))
                     || path.starts_with(&self.scratch_folder)
-                    || self.work_roots.iter().any(|root| path.starts_with(root))
+                    || self.work_roots.iter().any(|root| path.starts_with(root)))
             })
-            .then_some(permission.option)
+            .collect();
+        if outside.is_empty() {
+            return Ok(permission.option);
+        }
+        Err(self.refuse(
+            permission
+                .offered
+                .denial(PermissionDenialReason::PathOutsideWorkRoots, outside),
+        ))
+    }
+
+    /// `denial` naming the folders this grant checks against, in order:
+    /// working folder, scratch folder, then work roots, once each.
+    pub(crate) fn refuse(&self, denial: PermissionDenialDetail) -> PermissionDenialDetail {
+        let mut roots: Vec<&PathBuf> = vec![&self.working_folder, &self.scratch_folder];
+        for root in &self.work_roots {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        denial.with_effective_work_roots(roots.into_iter().map(|root| path_text(root)).collect())
     }
 
     #[cfg(test)]
@@ -123,11 +148,58 @@ impl InFolderGrant {
         tool_call: &ToolCallUpdate,
         options: &[PermissionOption],
         read_title: &StatedTargetReader<'_>,
-    ) -> Option<PermissionOptionId> {
-        self.select(InFolderPermission::from_offer(
-            tool_call, options, read_title,
-        )?)
+    ) -> Result<PermissionOptionId, PermissionDenialDetail> {
+        match InFolderPermission::from_offer(tool_call, options, read_title) {
+            Ok(permission) => self.select(permission),
+            Err(denial) => Err(self.refuse(denial)),
+        }
     }
+}
+
+/// What a permission request says about itself, kept for its denial detail.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct OfferedToolCall {
+    tool_kind: Option<String>,
+    title: Option<String>,
+}
+
+impl OfferedToolCall {
+    fn of(tool_call: &ToolCallUpdate) -> Self {
+        Self {
+            tool_kind: tool_call.fields.kind.and_then(tool_kind_name),
+            title: tool_call.fields.title.clone(),
+        }
+    }
+
+    /// A denial of this request for `reason`, naming `paths`.
+    pub(crate) fn denial<P: AsRef<Path>>(
+        &self,
+        reason: PermissionDenialReason,
+        paths: impl IntoIterator<Item = P>,
+    ) -> PermissionDenialDetail {
+        PermissionDenialDetail::new(
+            reason,
+            self.tool_kind.clone(),
+            self.title.as_deref(),
+            paths
+                .into_iter()
+                .map(|path| path_text(path.as_ref()))
+                .collect(),
+            Vec::new(),
+        )
+    }
+}
+
+/// The ACP wire name of a tool kind (`read`, `search`, `switch_mode`).
+fn tool_kind_name(kind: ToolKind) -> Option<String> {
+    match serde_json::to_value(kind).ok()? {
+        serde_json::Value::String(name) => Some(name),
+        _ => None,
+    }
+}
+
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,21 +214,31 @@ pub(crate) struct InFolderPermission {
     option: PermissionOptionId,
     paths: Vec<PathBuf>,
     scope: PermissionPathScope,
+    offered: OfferedToolCall,
 }
 
 impl InFolderPermission {
+    /// The request as the grant checks it, or why it can't be checked; the
+    /// grant adds the folders to that denial.
     pub(crate) fn from_offer(
         tool_call: &ToolCallUpdate,
         options: &[PermissionOption],
         read_title: &StatedTargetReader<'_>,
-    ) -> Option<Self> {
+    ) -> Result<Self, PermissionDenialDetail> {
+        let offered = OfferedToolCall::of(tool_call);
+        let unreadable = |paths: &[&Path]| {
+            offered.denial(PermissionDenialReason::UnreadableCommandOrTarget, paths)
+        };
         let mut allow_once = options
             .iter()
             .filter(|option| option.kind == PermissionOptionKind::AllowOnce);
-        let option = allow_once.next()?.option_id.clone();
-        if allow_once.next().is_some() {
-            return None;
-        }
+        let (Some(option), None) = (allow_once.next(), allow_once.next()) else {
+            return Err(offered.denial(
+                PermissionDenialReason::AmbiguousOrMissingAllowOnceOption,
+                std::iter::empty::<&Path>(),
+            ));
+        };
+        let option = option.option_id.clone();
         let fields = &tool_call.fields;
         let stated = |action| {
             fields
@@ -165,10 +247,16 @@ impl InFolderPermission {
                 .and_then(|title| read_title(action, title))
         };
         let (paths, scope) = match fields.kind {
-            Some(ToolKind::Read | ToolKind::Edit | ToolKind::Delete | ToolKind::Move) => {
+            Some(
+                ToolKind::Read
+                | ToolKind::Search
+                | ToolKind::Edit
+                | ToolKind::Delete
+                | ToolKind::Move,
+            ) => {
                 let stated_file = match stated(PermissionRequestAction::FileAccess) {
                     Some(StatedPermissionTarget::File(path)) => Some(path),
-                    Some(StatedPermissionTarget::Command(_)) => return None,
+                    Some(StatedPermissionTarget::Command(_)) => return Err(unreadable(&[])),
                     None => None,
                 };
                 let located = fields
@@ -184,17 +272,21 @@ impl InFolderPermission {
                         ToolCallContent::Diff(diff) => Some(diff.path.as_path()),
                         _ => None,
                     });
-                let paths: Vec<PathBuf> = located
+                let named: Vec<&Path> = located
                     .chain(diffed)
                     .chain(stated_file.as_deref())
-                    .map(permission_path)
-                    .collect::<Option<_>>()?;
+                    .collect();
+                let paths: Vec<PathBuf> = named
+                    .iter()
+                    .map(|path| permission_path(path))
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| unreadable(&named))?;
                 (paths, PermissionPathScope::File)
             }
             Some(ToolKind::Execute) => {
                 let stated_command = match stated(PermissionRequestAction::ShellCommand) {
                     Some(StatedPermissionTarget::Command(command)) => Some(command),
-                    Some(StatedPermissionTarget::File(_)) => return None,
+                    Some(StatedPermissionTarget::File(_)) => return Err(unreadable(&[])),
                     None => None,
                 };
                 let raw_command = fields
@@ -204,17 +296,31 @@ impl InFolderPermission {
                     .and_then(serde_json::Value::as_str);
                 let mut paths = Vec::new();
                 for command in raw_command.into_iter().chain(stated_command.as_deref()) {
-                    paths.extend(command_paths(command)?);
+                    paths.extend(command_paths(command).ok_or_else(|| unreadable(&[]))?);
                 }
                 (paths, PermissionPathScope::Command)
             }
-            _ => return None,
+            _ => {
+                return Err(offered.denial(
+                    PermissionDenialReason::UnsupportedToolKind,
+                    std::iter::empty::<&Path>(),
+                ));
+            }
         };
-        (!paths.is_empty()).then_some(Self {
+        if paths.is_empty() {
+            return Err(unreadable(&[]));
+        }
+        Ok(Self {
             option,
             paths,
             scope,
+            offered,
         })
+    }
+
+    /// This request refused for `reason`, naming every path it named.
+    pub(crate) fn denial(&self, reason: PermissionDenialReason) -> PermissionDenialDetail {
+        self.offered.denial(reason, &self.paths)
     }
 }
 
@@ -285,3 +391,7 @@ fn canonical_existing_prefix(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 #[path = "in_folder_allowance_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "in_folder_allowance_denial_test.rs"]
+mod denial_tests;

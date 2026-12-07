@@ -20,9 +20,32 @@ use collaboration_protocol::{
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
+/// The work roots a `settings.jsonc` whose providers section replaces the
+/// default list with none and adds `extra` through `extraWorkRoots` gives,
+/// read as the CLI's Host startup reads them.
+fn configured_through_extra_work_roots(settings_root: &Path, extra: &Path) -> Vec<PathBuf> {
+    let section = serde_json::json!({
+        "version": 1,
+        "providers": {
+            "claude": {"enabled": true, "executable": null, "arguments": []},
+            "cursor": {"enabled": true, "executable": null, "arguments": ["acp"]},
+        },
+        "workRoots": [],
+        "extraWorkRoots": [extra.display().to_string()],
+    });
+    std::fs::write(
+        codex_router_host::router_settings_path(settings_root),
+        serde_json::json!({ "providers": section }).to_string(),
+    )
+    .expect("settings fixture");
+    codex_router_host::load_or_create_provider_settings(settings_root)
+        .expect("extraWorkRoots settings")
+        .work_roots(Path::new("/home-unused"), Path::new("/tmp-unused"))
+}
+
 /// The Claude binding for the send-race fixture, which offers session/load,
-/// with one configured work root.
-fn claude_with_load(receipt: &Path, work_root: &Path) -> ExternalProviderLaunchBinding {
+/// with these configured work roots.
+fn claude_with_load(receipt: &Path, work_roots: &[PathBuf]) -> ExternalProviderLaunchBinding {
     ExternalProviderLaunchBinding::claude(
         node_test_fixture::node_executable().expect("Node"),
         vec![
@@ -35,7 +58,7 @@ fn claude_with_load(receipt: &Path, work_root: &Path) -> ExternalProviderLaunchB
         ],
     )
     .expect("Claude binding")
-    .with_work_roots(vec![work_root.to_path_buf()])
+    .with_work_roots(work_roots.to_vec())
 }
 
 /// The Router's layer (`_meta.codexRouter`) on the first `method` request the
@@ -68,8 +91,14 @@ async fn a_session_loaded_after_a_restart_gets_its_created_work_roots_back() {
     let named_root = staging.path().join("named-root");
     std::fs::create_dir_all(&work_root).expect("work root");
     std::fs::create_dir_all(&named_root).expect("named root");
+    let configured = configured_through_extra_work_roots(staging.path(), &work_root);
+    assert_eq!(
+        configured,
+        std::slice::from_ref(&work_root),
+        "extraWorkRoots configures the root"
+    );
     let host = ComposedHost::start(
-        claude_with_load(&created_receipt, &work_root),
+        claude_with_load(&created_receipt, &configured),
         "claude-local",
     )
     .await;
@@ -87,7 +116,7 @@ async fn a_session_loaded_after_a_restart_gets_its_created_work_roots_back() {
     let ComposedHost { root, .. } = host;
     let host = ComposedHost::start_in(
         root,
-        claude_with_load(&loaded_receipt, &work_root),
+        claude_with_load(&loaded_receipt, &configured),
         "claude-local",
     )
     .await;
@@ -147,4 +176,44 @@ async fn a_session_loaded_after_a_restart_gets_its_created_work_roots_back() {
     );
     let shown = shown.expect("show answers");
     assert_eq!(shown.requested_mode.as_deref(), Some("auto"), "{shown:?}");
+    assert_inspect_names_the_effective_work_roots(
+        &shown.work_roots,
+        &host.root,
+        &directories,
+        [&work_root, &named_root],
+    );
+}
+
+/// Oracle: design 2.3, inspect reports the session's effective work roots in
+/// order: the working folder, the scratch folder the agent was told about,
+/// the configured root (from `extraWorkRoots`), the project's `tmp/`, then
+/// the named root. The wrong build reports none or drops one.
+fn assert_inspect_names_the_effective_work_roots(
+    shown: &[String],
+    host_root: &tempfile::TempDir,
+    agent_directories: &[PathBuf],
+    [configured, named]: [&PathBuf; 2],
+) {
+    let working_folder = host_root.path().to_path_buf();
+    let project_tmp = working_folder.join("tmp");
+    let scratch: Vec<PathBuf> = agent_directories
+        .iter()
+        .filter(|directory| ![configured, named, &working_folder, &project_tmp].contains(directory))
+        .cloned()
+        .collect();
+    assert_eq!(
+        scratch.len(),
+        1,
+        "the agent was told one scratch folder: {agent_directories:?}"
+    );
+    let expected: Vec<String> = std::iter::once(working_folder.clone())
+        .chain(scratch)
+        .chain([
+            configured.clone(),
+            working_folder.join("tmp"),
+            named.clone(),
+        ])
+        .map(|root| root.display().to_string())
+        .collect();
+    assert_eq!(shown, expected, "inspect names every effective work root");
 }

@@ -76,6 +76,7 @@ pub(super) async fn inspect(
     } else {
         ProviderHistoryAvailability::HistoryUnavailable
     };
+    let work_roots = effective_work_roots(&binding.session_setup.work_roots(), &record);
     let requested_mode = record.resume.requested_mode.or_else(|| {
         binding
             .session_setup
@@ -96,7 +97,35 @@ pub(super) async fn inspect(
             .and_then(|owner| owner.mode_reason)
             .map(crate::provider_operation_settlement::provider_mode_reason),
         fast,
+        work_roots,
     })
+}
+
+/// The folders this session works in, rebuilt from its record the way its
+/// create and every restore build them: the working folder, the scratch
+/// folder, then its work roots, once each.
+fn effective_work_roots(
+    configured: &crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
+    record: &switchboard_session_store::ProviderSessionRecord,
+) -> Vec<String> {
+    let setup = crate::provider_session_setup::restore_setup(
+        configured,
+        std::path::PathBuf::from(String::from(record.working_directory.clone())),
+        &record.resume,
+    );
+    let mut roots = Vec::new();
+    for root in std::iter::once(setup.cwd)
+        .chain(setup.scratch_folder)
+        .chain(setup.work_roots.roots)
+    {
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
+        .iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect()
 }
 
 fn catalog_view(

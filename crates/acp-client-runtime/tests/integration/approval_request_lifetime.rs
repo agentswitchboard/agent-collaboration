@@ -474,10 +474,17 @@ async fn managed_refusal_queues_before_cancel_while_an_independent_batch_sibling
         .expect("original turn settles");
     assert_eq!(
         outcome.permission_refusal_reason,
-        Some(acp_client_runtime::ExternalProviderApprovalRefusalReason::Managed(
-            session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::ApprovalsUnavailableOnBuild
-        )),
-        "the committed managed reply remains visible to the prompt caller"
+        Some(acp_client_runtime::ExternalProviderApprovalRefusalReason::Managed {
+            refusal: session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::ApprovalsUnavailableOnBuild,
+            permission_denial: Some(session_event_model::PermissionDenialDetail::new(
+                session_event_model::PermissionDenialReason::NoInFolderGrant,
+                Some("other".to_owned()),
+                Some("Inspect fixture"),
+                Vec::new(),
+                Vec::new(),
+            )),
+        }),
+        "the committed managed reply, and why no grant allowed it, reach the prompt caller"
     );
     peer.sync().await;
     sibling

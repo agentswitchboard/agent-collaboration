@@ -200,6 +200,65 @@ async fn retained_prompt_converts_coded_and_local_causes_to_exact_failures() {
     supervisor.shutdown().await.expect("fixture shutdown");
 }
 
+/// Oracle: design 2.2, a `permissionRejected` failure names the refusal and
+/// its denial in a message of at most 4096 bytes, cut on a character
+/// boundary, keeping the full detail alongside; a refusal without a denial
+/// keeps the bare refusal message.
+#[test]
+fn a_permission_rejection_names_its_denial_within_the_message_limit() {
+    // Arrange
+    let refusal = session_event_model::managed_interaction_refusal::ManagedInteractionRefusal::ApprovalsUnavailableOnBuild;
+    let wide = |index: usize| format!("/é{}/{index}", "界".repeat(120));
+    let denial = session_event_model::PermissionDenialDetail::new(
+        session_event_model::PermissionDenialReason::PathOutsideWorkRoots,
+        Some("search".to_owned()),
+        Some("Grep 界"),
+        (0..8).map(wide).collect(),
+        (0..16).map(wide).collect(),
+    );
+    let with_denial = session_event_model::ExternalProviderApprovalRefusalReason::Managed {
+        refusal,
+        permission_denial: Some(denial.clone()),
+    };
+    let without_denial = session_event_model::ExternalProviderApprovalRefusalReason::Managed {
+        refusal,
+        permission_denial: None,
+    };
+    let target = super::super::tests::requester();
+
+    // Act
+    let named = permission_rejected_failure(&with_denial, OperationId::generate(), target.clone());
+    let bare = permission_rejected_failure(&without_denial, OperationId::generate(), target);
+
+    // Assert
+    let full = format!("approvals are not available on this build; {denial}");
+    assert!(full.len() > 4096, "the fixture exceeds the limit");
+    let message = String::from(named.message);
+    assert!(
+        message.len() <= 4096 && message.len() > 4096 - 4,
+        "{}",
+        message.len()
+    );
+    assert!(full.starts_with(&message));
+    assert!(message.starts_with(
+        "approvals are not available on this build; permission rejected (pathOutsideWorkRoots) for search (Grep 界): paths=[/é"
+    ));
+    assert_eq!(
+        (named.kind, named.stage, named.effect),
+        (
+            ConversationOperationFailureKind::PermissionRejected,
+            ConversationOperationFailureStage::Settlement,
+            ProviderOperationEffect::Applied
+        )
+    );
+    assert_eq!(named.permission_denial, Some(denial));
+    assert_eq!(
+        String::from(bare.message),
+        "approvals are not available on this build"
+    );
+    assert_eq!(bare.permission_denial, None);
+}
+
 #[test]
 fn oversized_prompt_reply_remains_a_settlement_failure() {
     let target = super::super::tests::requester();
