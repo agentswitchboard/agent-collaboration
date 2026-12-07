@@ -8,7 +8,8 @@ cargo nextest run --locked --profile ci -p codex-router-cli --features keychain-
 
 `integration/main.rs` covers account and recovery commands, debug isolation and
 logging, compiled enrollment help, argument refusal and read-only status with an open WAL,
-compiled Host lifecycle and proxy overload. The retired
+compiled Host lifecycle and proxy overload, and the compiled `central workspace`
+membership subcommands (help, role refusal, target read before any call). The retired
 root-updater guard and its dedicated journeys were removed. `e2e/main.rs` covers
 one-off root conversion with real encrypted OpenAI and Claude credentials,
 production proxy credential resolution and a signed compiled account-list smoke
@@ -16,8 +17,8 @@ check. It also retains the ignored default-port cutover case selected by its
 separate CI job. Ordinary package runs keep that case ignored. Library and binary
 unit tests remain colocated.
 
-The colocated Central approvals tests exercise argument parsing, then run the
-command functions with an isolated TLS issuer and real Tokio Central. They
+The colocated Central approvals and workspace membership tests exercise argument
+parsing, then run the command functions with an isolated TLS issuer and real Tokio Central. They
 capture text, wire JSON, exit classes and the operation ID flushed to stderr
 before a reply is lost. These tests use an in-memory credential store and
 a fixture TLS root.

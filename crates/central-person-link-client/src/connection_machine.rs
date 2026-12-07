@@ -13,7 +13,8 @@ use central_link_protocol::{
         ReadPersonApprovalRpc, SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
         SetMachineWorkspaceAllowanceRpc, WorkspaceBotOperation, WorkspaceBotResult,
         WorkspaceBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
-        WorkspaceCollaborationRpc,
+        WorkspaceCollaborationRpc, WorkspaceMembershipReply, WorkspaceMembershipRequest,
+        WorkspaceMembershipRpc,
     },
     session_create_rpc::{CreateRemoteSessionReply, CreateRemoteSessionRequest, CreateSessionRpc},
 };
@@ -38,6 +39,7 @@ pub(crate) enum PersonCall {
     SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowance),
     WorkspaceCollaboration(WorkspaceCollaborationOperation),
     WorkspaceBot(WorkspaceBotOperation),
+    WorkspaceMembership(WorkspaceMembershipRequest),
     OwnerDecision(OwnerDecisionRequest),
     CreateSession(Box<CreateRemoteSessionRequest>),
 }
@@ -53,6 +55,7 @@ pub(crate) enum PersonReply {
     MachineAllowance(SetMachineWorkspaceAllowanceResult),
     WorkspaceCollaboration(Box<WorkspaceCollaborationResult>),
     WorkspaceBot(Box<WorkspaceBotResult>),
+    WorkspaceMembership(Box<WorkspaceMembershipReply>),
     OwnerDecision(OwnerDecisionReply),
     SessionCreated(CreateRemoteSessionReply),
 }
@@ -81,6 +84,9 @@ impl PersonCall {
                 WorkspaceCollaborationRpc::request(Envelope { target, body })
             }
             Self::WorkspaceBot(body) => WorkspaceBotRpc::request(Envelope { target, body }),
+            Self::WorkspaceMembership(body) => {
+                WorkspaceMembershipRpc::request(Envelope { target, body })
+            }
             Self::OwnerDecision(body) => RecordOwnerDecisionRpc::request(Envelope { target, body }),
             Self::CreateSession(body) => CreateSessionRpc::request(Envelope {
                 target,
@@ -129,6 +135,10 @@ impl PersonCall {
             }
             Self::WorkspaceBot(_) => take_organization_reply::<WorkspaceBotRpc>(target, reply)
                 .map(PersonReply::WorkspaceBot),
+            Self::WorkspaceMembership(_) => {
+                take_organization_reply::<WorkspaceMembershipRpc>(target, reply)
+                    .map(PersonReply::WorkspaceMembership)
+            }
             Self::OwnerDecision(request) => {
                 let answer = take_organization_reply::<RecordOwnerDecisionRpc>(target, reply)?;
                 match &answer {

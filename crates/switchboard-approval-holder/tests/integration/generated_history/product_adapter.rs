@@ -7,7 +7,7 @@
 use approval_request_protocol::Raise;
 use state_machine_core::{StateMachine, TransitionError};
 use switchboard_approval_holder::waiting_request::{
-    LinkAttemptDisposition, LinkCallAnswer, WaitRefusal, WaitState,
+    LinkAttemptDisposition, LinkCallAnswer, WaitState,
 };
 use switchboard_run_gate::{RunGate, RunGateState};
 
@@ -96,9 +96,6 @@ impl Product {
         let (next, effects) = match result {
             Ok(result) => result,
             Err(TransitionError::Stale) => return None,
-            Err(TransitionError::Domain(WaitRefusal::StopCauseForDifferentKind)) => {
-                return Some(vec![Observation::StopCauseRefused]);
-            }
             Err(error) => panic!("Unexpected wait refusal: {error:?}"),
         };
         self.wait = next;

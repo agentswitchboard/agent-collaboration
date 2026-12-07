@@ -16,7 +16,7 @@ use fleet_identity_protocol::{EnrollmentId, HarnessKind, OrganizationId, Session
 use fleet_rpc::{IndependentReplyRpc, Rpc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
-use workspace_ids::{CentralSessionId, MachineId, SessionRef, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, PersonId, SessionRef, WorkspaceId};
 
 /// Maximum UTF-8 byte length of a remote-create `operation_id`.
 pub const MAX_REMOTE_CREATE_OPERATION_ID_LEN: usize = 128;
@@ -278,7 +278,10 @@ pub struct CreateSessionTarget {
     deny_unknown_fields
 )]
 pub enum RemoteCreateCreator {
-    Owner {},
+    /// The signed-in Sign-in Person Central verified on the Person link
+    /// (`data-and-access-spec` DA-R5). The target records this person, never
+    /// its own configured Owner.
+    Person { person_id: PersonId },
     ParentSession {
         parent_central_session_id: CentralSessionId,
     },

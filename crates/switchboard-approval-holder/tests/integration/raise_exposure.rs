@@ -1,28 +1,30 @@
 use approval_request_protocol::{
-    ApprovalWindow, CallStopCause, CancelReason, HolderStopCause, Raise, RaiseReceipt, RaiseReply,
-    RegisterRunReply, RunRefusal, StopReceiptEnding, StopReply, StopRequest,
+    ApprovalWindow, CancelReason, HolderStopCause, ProviderStopCause, Raise, RaiseReceipt,
+    RaiseReply, RegisterRunReply, RunRefusal, StopReceiptEnding, StopReply, StopRequest,
 };
 use state_machine_core::{StateMachine, TransitionError};
 use switchboard_approval_holder::waiting_request::{LinkAttemptDisposition, LinkCallAnswer};
 use switchboard_run_gate::{CallAttempt, CallKey};
 
 use super::fixtures::{
-    Mac, RESPONDER, RequestEffect, RequestEvent, RequestMachine, authority, call, call_raise,
-    raise, try_publish,
+    Mac, RESPONDER, RequestEffect, RequestEvent, RequestMachine, authority, call, raise,
+    try_publish,
 };
 
-const CALL_WITHDREW: RequestEvent = RequestEvent::LocalStop {
-    cause: HolderStopCause::CallWithdrawn,
+const PROVIDER_WITHDREW: RequestEvent = RequestEvent::ProviderWithdrew {
+    responder: RESPONDER,
 };
 
-fn waits() -> [(Raise, RequestEvent); 2] {
+/// Each way the provider gives up its responder, with the Stop cause it owes Central.
+fn waits() -> [(Raise, RequestEvent, ProviderStopCause); 2] {
     [
-        (call_raise(), CALL_WITHDREW),
+        (raise(), PROVIDER_WITHDREW, ProviderStopCause::AskWithdrawn),
         (
             raise(),
-            RequestEvent::ProviderWithdrew {
-                responder: RESPONDER,
+            RequestEvent::LocalStop {
+                cause: HolderStopCause::ProviderConnectionLost,
             },
+            ProviderStopCause::ProviderConnectionLost,
         ),
     ]
 }
@@ -50,23 +52,12 @@ fn settle(call: CallKey<u8>, disposition: LinkAttemptDisposition) -> RequestEven
     RequestEvent::AttemptSettled { call, disposition }
 }
 
-fn expected_stop(request: &Raise) -> StopRequest {
-    let request_id = request.request_id().clone();
-    let router_run = request.router_run().clone();
-    let contents_digest = request.contents_digest().unwrap();
-    match request {
-        Raise::ProviderApproval { .. } | Raise::ProviderQuestion { .. } => StopRequest::Provider {
-            request_id,
-            router_run,
-            contents_digest,
-            cause: approval_request_protocol::ProviderStopCause::AskWithdrawn,
-        },
-        Raise::UnprovenCall { .. } => StopRequest::UnprovenCall {
-            request_id,
-            router_run,
-            contents_digest,
-            cause: CallStopCause::CallWithdrawn,
-        },
+fn expected_stop(request: &Raise, cause: ProviderStopCause) -> StopRequest {
+    StopRequest::Provider {
+        request_id: request.request_id().clone(),
+        router_run: request.router_run().clone(),
+        contents_digest: request.contents_digest().unwrap(),
+        cause,
     }
 }
 
@@ -87,8 +78,8 @@ fn assert_no_publication(mac: &Mac) {
 }
 
 #[test]
-fn first_proven_unseen_raise_owes_no_stop_for_either_family() {
-    for (request, withdraw) in waits() {
+fn first_proven_unseen_raise_owes_no_stop_for_either_withdrawal() {
+    for (request, withdraw, _) in waits() {
         let mut mac = first_attempt(&request);
         assert!(
             mac.wait_event(settle(call(1, 1), LinkAttemptDisposition::NotReached))
@@ -101,8 +92,8 @@ fn first_proven_unseen_raise_owes_no_stop_for_either_family() {
 }
 
 #[test]
-fn first_pre_admission_refusal_owes_no_stop_for_either_family() {
-    for (request, withdraw) in waits() {
+fn first_pre_admission_refusal_owes_no_stop_for_either_withdrawal() {
+    for (request, withdraw, _) in waits() {
         let mut mac = first_attempt(&request);
         let refusal =
             LinkAttemptDisposition::Answered(LinkCallAnswer::Raise(RaiseReply::AuthorityRefused {
@@ -121,7 +112,7 @@ fn first_pre_admission_refusal_owes_no_stop_for_either_family() {
 
 #[test]
 fn withdrawal_awaits_the_exact_first_disposition_even_across_retirement() {
-    for (request, withdraw) in waits() {
+    for (request, withdraw, _) in waits() {
         let mut mac = first_attempt(&request);
         assert_release(&mut mac, withdraw);
         assert_no_publication(&mac);
@@ -147,7 +138,7 @@ fn withdrawal_awaits_the_exact_first_disposition_even_across_retirement() {
 
 #[test]
 fn withdrawal_while_first_raise_is_pending_owes_stop_when_answer_is_lost() {
-    for (request, withdraw) in waits() {
+    for (request, withdraw, cause) in waits() {
         let mut mac = first_attempt(&request);
         assert_release(&mut mac, withdraw);
         assert_no_publication(&mac);
@@ -160,7 +151,7 @@ fn withdrawal_while_first_raise_is_pending_owes_stop_when_answer_is_lost() {
             [RequestEffect::Stop {
                 call: call(1, 2),
                 authority: authority(),
-                request: expected_stop(&request),
+                request: expected_stop(&request, cause),
             }]
         );
     }
@@ -168,7 +159,7 @@ fn withdrawal_while_first_raise_is_pending_owes_stop_when_answer_is_lost() {
 
 #[test]
 fn earlier_answer_loss_keeps_the_stop_after_a_later_unseen_raise() {
-    for (request, withdraw) in waits() {
+    for (request, withdraw, cause) in waits() {
         let mut mac = first_attempt(&request);
         mac.wait_event(settle(call(1, 1), LinkAttemptDisposition::AnswerLost));
         assert_eq!(
@@ -186,15 +177,15 @@ fn earlier_answer_loss_keeps_the_stop_after_a_later_unseen_raise() {
             [RequestEffect::Stop {
                 call: call(1, 3),
                 authority: authority(),
-                request: expected_stop(&request),
+                request: expected_stop(&request, cause),
             }]
         );
     }
 }
 
 #[test]
-fn seen_call_replays_stop_and_only_the_current_standing_cancellation_settles_it() {
-    let request = call_raise();
+fn seen_ask_replays_stop_and_only_the_current_standing_cancellation_settles_it() {
+    let request = raise();
     let mut mac = first_attempt(&request);
     mac.wait_event(settle(
         call(1, 1),
@@ -206,8 +197,8 @@ fn seen_call_replays_stop_and_only_the_current_standing_cancellation_settles_it(
             },
         })),
     ));
-    assert_release(&mut mac, CALL_WITHDREW);
-    let stop = expected_stop(&request);
+    assert_release(&mut mac, PROVIDER_WITHDREW);
+    let stop = expected_stop(&request, ProviderStopCause::AskWithdrawn);
     assert_eq!(
         mac.publish(),
         [RequestEffect::Stop {
@@ -231,7 +222,7 @@ fn seen_call_replays_stop_and_only_the_current_standing_cancellation_settles_it(
 
     let ending = StopReceiptEnding::Cancelled {
         reason: CancelReason::Stopped {
-            cause: HolderStopCause::CallWithdrawn,
+            cause: HolderStopCause::AskWithdrawn,
         },
     };
     let stands =

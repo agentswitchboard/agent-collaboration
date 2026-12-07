@@ -316,6 +316,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             Some(
                 CentralCall::WorkspaceCollaboration(_)
                     | CentralCall::WorkspaceBot(_)
+                    | CentralCall::WorkspaceMembership(_)
+                    | CentralCall::WorkspaceJoinRequest(_)
+                    | CentralCall::UpdateOrgWorkspaceSettings(_)
                     | CentralCall::RecordOwnerDecision(_)
                     | CentralCall::AuthorizeSessionReattachment(_)
             )

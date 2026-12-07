@@ -12,6 +12,7 @@ use super::{ApprovalApplyFailure, ApprovalApplyingStore, ApprovalTransitionOutpu
 use crate::{
     ApprovalReplyAddress, ApprovalStoreTransaction, PendingApprovalReply,
     approval_store_reads::read_approval_request_page_for_person,
+    approval_workspace_scope::ApprovalWorkspaceScope,
 };
 
 const APPROVAL_PAGE_SIZE: u16 = 100;
@@ -25,8 +26,15 @@ where
         admission: &ApprovalPersonAdmission,
         request_id: &ApprovalRequestId,
     ) -> Result<PendingApprovalReply<ApprovalReadReply>, ApprovalApplyFailure> {
+        let scope =
+            ApprovalWorkspaceScope::for_person(self.transaction, admission.person()).await?;
         let applied = self
-            .read_person_approval(admission.organization(), admission.person(), request_id)
+            .read_person_approval(
+                admission.organization(),
+                admission.person(),
+                request_id,
+                &scope,
+            )
             .await?;
         let reply = match applied.reply {
             Some(ref view) => ApprovalReadReply::Request { view: view.clone() },
@@ -53,9 +61,12 @@ where
         }
 
         let at = self.sample_applying_time()?;
+        let scope =
+            ApprovalWorkspaceScope::for_person(self.transaction, admission.person()).await?;
         let mut records = read_approval_request_page_for_person(
             self.transaction,
             admission.organization(),
+            &scope,
             cursor,
             filter,
             at,

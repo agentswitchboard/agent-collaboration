@@ -3,9 +3,7 @@ use crate::approval_wire_codec::approval_wire_union;
 use serde::{Deserialize, Serialize};
 use workspace_ids::{CentralSessionId, PersonId};
 
-use crate::{
-    ApprovalDigestError, CallStopCause, InvalidAnswer, ProviderAnswer, SessionCallDecision,
-};
+use crate::{ApprovalDigestError, InvalidAnswer, ProviderAnswer};
 
 approval_wire_union! {
 #[derive(Clone, Debug, Eq, PartialEq, schemars::JsonSchema)]
@@ -30,12 +28,6 @@ approval_wire_union! {
 )]
 pub enum Ending {
     Decided { answer: ProviderAnswer, by: DecidedBy },
-    /// An observed parked decision. The holder frame authoring API requires checked admission.
-    UnprovenCallDecided {
-        decision: SessionCallDecision,
-        #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), specta(type = String))]
-        person_id: PersonId,
-    },
     Cancelled { reason: CancelReason },
     TimedOut {},
 }
@@ -53,19 +45,7 @@ pub enum HolderStopCause {
     AskWithdrawn,
     SessionClosed,
     ProviderConnectionLost,
-    CallWithdrawn,
     HolderRefusedLocally,
-}
-
-impl HolderStopCause {
-    /// Returns the cause recorded in a holder ending for a parked call.
-    #[must_use]
-    pub const fn from_call(cause: CallStopCause) -> Self {
-        match cause {
-            CallStopCause::CallWithdrawn => Self::CallWithdrawn,
-            CallStopCause::HolderRefusedLocally => Self::HolderRefusedLocally,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -92,7 +92,10 @@ fn create_call(machine: &str) -> Box<MacCall> {
                     "workingDirectory": "/srv/repo",
                     "access": "workspaceWrite",
                     "mode": "default",
-                    "creator": {"kind": "owner"}
+                    "creator": {
+                        "kind": "person",
+                        "personId": "01934a50-1000-7000-8000-000000000052"
+                    }
                 }
             }
         }))

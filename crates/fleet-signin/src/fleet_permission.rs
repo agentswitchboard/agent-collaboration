@@ -29,4 +29,13 @@ fleet_permissions! {
     ReadOrganizationAudit => "organization:readAudit",
     DecideApproval => "approval:decide",
     RepairWork => "organization:repairWork",
+    // Org-level workspace authority (workspace-collaboration/DEL-04, initiative/D116).
+    // None of these grants access to an unjoined workspace's content: every
+    // content surface still requires an active workspace_members row (DA-R2).
+    // Org Owner: discover and explicitly self-join any org workspace.
+    JoinAnyWorkspace => "workspace:joinAny",
+    // Org Owner and Org Manager: list every org workspace and ask to join.
+    DiscoverWorkspaces => "workspace:discover",
+    // Org Owner and Org Manager: rename, describe and archive org workspaces.
+    ManageOrgWorkspaceSettings => "workspace:manageOrgSettings",
 }

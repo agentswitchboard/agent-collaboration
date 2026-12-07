@@ -1,0 +1,127 @@
+//! Person link frames for workspace membership, Ask-to-Join and org workspace
+//! settings (`workspace-collaboration/DEL-04`). Authority is decided in
+//! Central's governance calls, so the person gets typed refusals; this layer
+//! only frames the answers. A write whose commit may have happened answers
+//! nothing, so the person retries with the same operation.
+use super::PersonLinkReply;
+use super::replies::{committed_write_reply, organization_read_reply};
+use crate::{GovernanceCaller, WorkspaceRuntime};
+use central_link_protocol::person_link_rpc::{
+    UpdateOrgWorkspaceSettingsRpc, WorkspaceJoinRequestOp, WorkspaceJoinRequestRpc,
+    WorkspaceMembershipRequest, WorkspaceMembershipRpc,
+};
+use central_person_link::{PersonFrame, PersonSocketAttachment};
+use central_storage::StoreFailure;
+use fleet_runtime::TurnGuard;
+use fleet_runtime_ports::{CentralStore, WorkspaceStores};
+use fleet_signin::person_proof::{OrganizationFloor, PersonFloor};
+
+impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    pub(super) async fn handle_workspace_governance(
+        &self,
+        connection: &PersonSocketAttachment,
+        turn: TurnGuard<'_>,
+        frame: PersonFrame,
+        organization: OrganizationFloor,
+        person: PersonFloor,
+    ) -> Result<PersonLinkReply, StoreFailure> {
+        let now = self.execution.now()?;
+        if !connection.is_current(now.timestamp_millis()) {
+            return Ok(PersonLinkReply::Reconnect);
+        }
+        let caller = GovernanceCaller::from_person_link(
+            connection,
+            now.timestamp_millis(),
+            organization,
+            person,
+        );
+        let reply = match frame {
+            PersonFrame::WorkspaceMembership {
+                correlation,
+                request,
+            } => {
+                let is_read =
+                    matches!(request.body, WorkspaceMembershipRequest::ListMembers { .. });
+                let answer = self
+                    .execute_workspace_membership_held(&caller, request.body, now)
+                    .await
+                    .map(Box::new);
+                drop(turn);
+                let _ = self.after_event().await;
+                if is_read {
+                    organization_read_reply::<WorkspaceMembershipRpc>(
+                        correlation,
+                        request.target,
+                        answer,
+                    )
+                } else {
+                    committed_write_reply::<WorkspaceMembershipRpc>(
+                        correlation,
+                        request.target,
+                        answer,
+                    )?
+                }
+            }
+            PersonFrame::WorkspaceJoinRequest {
+                correlation,
+                request,
+            } => {
+                let is_read = matches!(
+                    request.body,
+                    WorkspaceJoinRequestOp::ListMyJoinRequests { .. }
+                        | WorkspaceJoinRequestOp::ListWorkspaceJoinRequests { .. }
+                );
+                let answer = self
+                    .execute_workspace_join_request_held(&caller, request.body, now)
+                    .await
+                    .map(Box::new);
+                drop(turn);
+                let _ = self.after_event().await;
+                if is_read {
+                    organization_read_reply::<WorkspaceJoinRequestRpc>(
+                        correlation,
+                        request.target,
+                        answer,
+                    )
+                } else {
+                    committed_write_reply::<WorkspaceJoinRequestRpc>(
+                        correlation,
+                        request.target,
+                        answer,
+                    )?
+                }
+            }
+            PersonFrame::UpdateOrgWorkspaceSettings {
+                correlation,
+                request,
+            } => {
+                let answer = self
+                    .execute_org_workspace_settings_held(&caller, request.body, now)
+                    .await;
+                drop(turn);
+                let _ = self.after_event().await;
+                committed_write_reply::<UpdateOrgWorkspaceSettingsRpc>(
+                    correlation,
+                    request.target,
+                    answer,
+                )?
+            }
+            PersonFrame::Reply(_)
+            | PersonFrame::ListWorkspaces { .. }
+            | PersonFrame::CreateWorkspace { .. }
+            | PersonFrame::LookupWorkspace { .. }
+            | PersonFrame::ReadChangeRecords { .. }
+            | PersonFrame::RevokeMachineEnrollment { .. }
+            | PersonFrame::ListMachines { .. }
+            | PersonFrame::SetMachineWorkspaceAllowance { .. }
+            | PersonFrame::WorkspaceCollaboration { .. }
+            | PersonFrame::WorkspaceBot { .. }
+            | PersonFrame::Approval { .. }
+            | PersonFrame::OwnerDecision { .. }
+            | PersonFrame::CreateSession { .. }
+            | PersonFrame::AuthorizeSessionReattachment { .. }
+            | PersonFrame::ProtocolViolation => PersonLinkReply::ProtocolViolation,
+        };
+        Ok(reply)
+    }
+}

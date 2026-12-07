@@ -115,9 +115,9 @@ mod guard_witness_time;
 #[cfg(test)]
 mod native_session_approval_fixture;
 #[cfg(test)]
-mod tampered_loan;
+mod person_membership_decoding;
 #[cfg(test)]
-mod unproven_call_lifecycle;
+mod tampered_loan;
 
 #[cfg(test)]
 mod parent_visibility_budget;

@@ -145,8 +145,7 @@ macro_rules! expected_wire_roots {
             json!({"kind":"provider","requestId":REQUEST_ID,"routerRun":RUN_ID,"contentsDigest":DIGEST,"cause":"turnStopped"}),
             json!({"kind":"provider","requestId":REQUEST_ID,"routerRun":RUN_ID,"contentsDigest":DIGEST,"cause":"askReplaced"}),
             json!({"kind":"provider","requestId":REQUEST_ID,"routerRun":RUN_ID,"contentsDigest":DIGEST,"cause":"askWithdrawn"}),
-            json!({"kind":"provider","requestId":REQUEST_ID,"routerRun":RUN_ID,"contentsDigest":DIGEST,"cause":"holderRefusedLocally"}),
-            json!({"kind":"unprovenCall","requestId":REQUEST_ID,"routerRun":RUN_ID,"contentsDigest":DIGEST,"cause":"holderRefusedLocally"}));
+            json!({"kind":"provider","requestId":REQUEST_ID,"routerRun":RUN_ID,"contentsDigest":DIGEST,"cause":"holderRefusedLocally"}));
         $root!(HolderStopCause, json!("turnStopped"), json!("sessionClosed"),
             json!("providerConnectionLost"), json!("askReplaced"), json!("askWithdrawn"), json!("holderRefusedLocally"));
         $root!(StopReply,
@@ -165,7 +164,7 @@ macro_rules! expected_wire_roots {
             erased_approval_marker(json!({"kind":"cancelled","reason":{"kind":"requesterGone"}})));
         $root!(PrivateEnding, private_approval_ending(),
             json!({"kind":"providerQuestion","ending":{"kind":"decided","answer":{"kind":"declined"},"by":deciding_person()}}),
-            json!({"kind":"unprovenCall","ending":{"kind":"cancelled","reason":{"kind":"stopped","cause":"holderRefusedLocally"}}}));
+            json!({"kind":"providerApproval","ending":{"kind":"cancelled","reason":{"kind":"stopped","cause":"holderRefusedLocally"}}}));
         $root!(DeliverEndingRequest, json!({"requestId":REQUEST_ID,"contentsDigest":DIGEST,"ending":private_approval_ending()}));
         $root!(DeliverEndingReply, json!({"kind":"received"}), json!({"kind":"stopOwed"}),
             json!({"kind":"notHeld"}), json!({"kind":"holderNotReady"}), json!({"kind":"endingDiffers"}));
@@ -253,109 +252,9 @@ fn expected_rust_roots_round_trip_through_serde() -> Result<(), String> {
 }
 
 #[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
-pub(crate) fn check_expected_typescript_roots(typescript: &str) {
-    // These exported dependencies are exercised inside the standalone roots and
-    // concrete generic instantiations. This inventory also detects added exports.
-    let dependencies = [
-        "ApprovalDestination",
-        "ApprovalNotice",
-        "ApprovalNoticeReply",
-        "ApprovalSessionCall",
-        "ApprovalSummaryEnding",
-        "ApprovalSummaryState",
-        "DecideApprovalAsSessionReply",
-        "DecideApprovalAsSessionRequest",
-        "InvalidAnswer",
-        "ListApprovalsForSessionReply",
-        "ListApprovalsForSessionRequest",
-        "PassOnApprovalReply",
-        "PassOnApprovalRequest",
-        "ReadApprovalForSessionReply",
-        "ReadApprovalForSessionRequest",
-        "RequestKind",
-        "RequestSummary",
-        "ApprovalOffer",
-        "ApprovalRequestId",
-        "ApprovalWindowFields",
-        "CancelReason",
-        "CallCancellation",
-        "CallOffer",
-        "CallStopCause",
-        "InvocationDigest",
-        "ParkedCallEnding",
-        "ParkedCallEndingView",
-        "ParkedCallHolder",
-        "ParkedCallStateView",
-        "SessionCallDecision",
-        "SessionCallFolder",
-        "SessionCallMode",
-        "SessionCallOperation",
-        "SessionCallWorkFolder",
-        "SessionCallWorkFolders",
-        "SessionCallProgram",
-        "ChoiceOption",
-        "ChoiceOptions",
-        "DecideReplyWire",
-        "Description",
-        "DestinationEnding",
-        "EndingViewWire",
-        "GiverDecision",
-        "HolderEnding",
-        "Label",
-        "MultiChoiceSelection",
-        "MultiChoiceSelectionFields",
-        "OfferedOption",
-        "OfferedOptionId",
-        "OfferedOptions",
-        "OptionEffect",
-        "ProviderCancellation",
-        "ProviderAnswer",
-        "ProviderEndingView",
-        "ProviderStopCause",
-        "QuestionAnswer",
-        "QuestionAnswerValue",
-        "QuestionField",
-        "QuestionFieldId",
-        "QuestionFields",
-        "QuestionNumber",
-        "RequestStateView",
-        "RequestViewFields",
-        "RetainedOptionStorage",
-        "RouterRunId",
-        "StandingEnding",
-        "Subject",
-        "Title",
-        "TransientOptionStorage",
-        "WaitingStatus",
-    ];
-    let mut expected: std::collections::BTreeSet<_> = dependencies.into_iter().collect();
-    macro_rules! check_export {
-        ($wire_type:ident, $($specimen:expr),+ $(,)?) => {
-            expected.insert(stringify!($wire_type));
-            let declaration = concat!("export type ", stringify!($wire_type), " =");
-            assert!(
-                typescript.lines().any(|line| line.starts_with(declaration)),
-                "missing TypeScript wire root {}",
-                stringify!($wire_type)
-            );
-        };
-    }
-    expected_wire_roots!(check_export);
-    let observed: std::collections::BTreeSet<_> = typescript
-        .lines()
-        .filter_map(|line| line.strip_prefix("export type "))
-        .filter_map(|line| line.split(['<', ' ', '=']).next())
-        .map(|name| {
-            name.strip_suffix("_Serialize")
-                .or_else(|| name.strip_suffix("_Deserialize"))
-                .unwrap_or(name)
-        })
-        .collect();
-    assert_eq!(
-        observed, expected,
-        "exported approval wire type inventory changed"
-    );
-}
+mod typescript_inventory;
+#[cfg(all(feature = "wire-export", not(target_arch = "wasm32")))]
+pub(crate) use typescript_inventory::check_expected_typescript_roots;
 
 #[test]
 fn raise_rejects_wrong_kind_holder_payload_and_extra_fields() {
@@ -525,21 +424,17 @@ fn stop_requires_a_cause_for_the_kind_of_wait_and_the_ending_keeps_that_cause() 
         json!({"kind":"cancelled","reason":{"kind":"stopped","cause":"providerConnectionLost"}})
     );
 
-    for kind in ["provider", "unprovenCall"] {
-        let request: StopRequest = serde_json::from_value(json!({
-            "kind":kind,"requestId":REQUEST_ID,"routerRun":RUN_ID,"contentsDigest":DIGEST,"cause":"holderRefusedLocally"
-        }))
-        .unwrap();
-        assert_eq!(
-            request.cause(),
-            HolderStopCause::HolderRefusedLocally,
-            "{kind}"
-        );
-    }
+    let request: StopRequest = serde_json::from_value(json!({
+        "kind":"provider","requestId":REQUEST_ID,"routerRun":RUN_ID,"contentsDigest":DIGEST,"cause":"holderRefusedLocally"
+    }))
+    .unwrap();
+    assert_eq!(request.cause(), HolderStopCause::HolderRefusedLocally);
 
+    // The held-call Stop and its cause were retired (`initiative/D120`).
     for (kind, cause) in [
         ("provider", "callWithdrawn"),
         ("unprovenCall", "turnStopped"),
+        ("unprovenCall", "holderRefusedLocally"),
     ] {
         let invalid = json!({"kind":kind,"requestId":REQUEST_ID,"routerRun":RUN_ID,"contentsDigest":DIGEST,"cause":cause});
         assert!(
@@ -602,11 +497,7 @@ fn each_concrete_ending_and_request_state_uses_the_named_reader() -> Result<(), 
         ];
         endings.extend(reasons.iter().map(|reason| {
             let cancellation = match *reason {
-                "turnStopped"
-                | "askReplaced"
-                | "askWithdrawn"
-                | "callWithdrawn"
-                | "holderRefusedLocally" => {
+                "turnStopped" | "askReplaced" | "askWithdrawn" | "holderRefusedLocally" => {
                     json!({"kind":"stopped","cause":reason})
                 }
                 _ => json!({"kind":reason}),

@@ -30,6 +30,7 @@ thiserror.workspace = true
 zeroize.workspace = true
 
 workspace-ids.workspace = true
+workspace-model.workspace = true
 
 [dev-dependencies]
 futures-util = "0.3.34"

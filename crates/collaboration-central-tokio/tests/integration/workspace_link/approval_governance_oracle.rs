@@ -157,6 +157,21 @@ impl<'fixture> History<'fixture> {
         let (decision_workspace, entry_id) =
             propose_owner_decision_for_cli(&mut socket, &organization, &target.machine_id).await?;
         publish_owner_floors(&link.link.signin_socket).await?;
+        // The Owner witnesses only inside a workspace they belong to.
+        let client = link.link.client()?;
+        let origin = link.link.origin();
+        PersonApprovalEndpoint {
+            client: &client,
+            origin: &origin,
+            now_seconds: link.now_seconds(),
+        }
+        .connect(&Person::witnessing_owner(
+            organization.as_str(),
+            link.now_seconds(),
+        )?)
+        .await?
+        .join_as_owner(organization.as_str(), decision_workspace.as_str())
+        .await?;
         let runtime = link.link.host.central(&organization).await?;
         for peer in PEERS {
             applied(
@@ -423,7 +438,10 @@ impl<'fixture> History<'fixture> {
             origin: &origin,
             now_seconds: now,
         }
-        .connect(&Person::owner(self.arranged.organization.as_str(), now)?)
+        .connect(&Person::witnessing_owner(
+            self.arranged.organization.as_str(),
+            now,
+        )?)
         .await?;
         Ok(person
             .call(

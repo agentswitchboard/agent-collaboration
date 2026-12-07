@@ -5,9 +5,16 @@ use std::sync::atomic::{AtomicI64, Ordering};
 async fn owner_decision_cli_reads_records_and_replays_on_the_real_person_link() {
     use central_person_link_client::approvals::OwnerDecisionReply;
     use central_storage::{SqlValue, Statement};
-    use collaboration_central_conformance::signin_fixtures::person_approval_races::propose_owner_decision_for_cli;
+    use collaboration_central_conformance::signin_fixtures::{
+        approval_socket::PersonApprovalEndpoint,
+        person_approval_races::propose_owner_decision_for_cli,
+    };
 
-    let fixture = Fixture::start().await;
+    // The Owner witnesses only inside a workspace they belong to (DEL-04).
+    let fixture = Fixture::with_person_claims(|person| {
+        person.permissions.push("workspace:joinAny".to_owned());
+    })
+    .await;
     let mut machine = fixture.central.connect().await.unwrap();
     assert!(matches!(
         receive_frame(&mut machine).await.unwrap(),
@@ -18,6 +25,20 @@ async fn owner_decision_cli_reads_records_and_replays_on_the_real_person_link() 
         &fixture.central.organization_id,
         &MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
     )
+    .await
+    .unwrap();
+    let now = fixture.central.clock.utc_now().timestamp();
+    let web_client = fixture.central.client().unwrap();
+    let origin = fixture.central.origin();
+    PersonApprovalEndpoint {
+        client: &web_client,
+        origin: &origin,
+        now_seconds: now,
+    }
+    .connect(&Person::witnessing_owner(ORGANIZATION, now).unwrap())
+    .await
+    .unwrap()
+    .join_as_owner(ORGANIZATION, workspace.as_str())
     .await
     .unwrap();
     let mut client = fixture.signin.client();
@@ -84,7 +105,7 @@ async fn refusal_on_replay_reports_unknown_and_recovers_with_the_same_operation(
         person.revision = claims_revision.load(Ordering::Acquire);
     })
     .await;
-    let request = fixture.seed().await.held;
+    let request = fixture.seed().await.second;
     let operation = fixture.operation();
     let runtime = fixture
         .central
@@ -100,7 +121,8 @@ async fn refusal_on_replay_reports_unknown_and_recovers_with_the_same_operation(
     let args = [
         "decide",
         request.as_str(),
-        "--allow",
+        "--option",
+        "1",
         "--operation",
         operation.as_str(),
     ];
@@ -132,7 +154,7 @@ async fn refusal_on_replay_reports_unknown_and_recovers_with_the_same_operation(
         format!(
             "Outcome unknown for operation {operation}. Cause: refused on replay: CentralFault.\n\
          Retry with the same operation ID and answer:\n\
-         codex-router central approvals decide --target='fixture'\\''s target.json' {request} --allow --operation {operation}\n"
+         codex-router central approvals decide --target='fixture'\\''s target.json' {request} --option 1 --operation {operation}\n"
         )
     );
     assert_eq!(
@@ -161,7 +183,8 @@ async fn refusal_on_replay_reports_unknown_and_recovers_with_the_same_operation(
         &[
             "decide",
             request.as_str(),
-            "--allow",
+            "--option",
+            "1",
             "--operation",
             operation.as_str(),
             "--json",
@@ -185,13 +208,14 @@ async fn real_central_refusal_reports_the_reason_without_retry_guidance() {
             .retain(|grant| grant != "approval:decide");
     })
     .await;
-    let request = fixture.seed().await.held;
+    let request = fixture.seed().await.second;
     let operation = fixture.operation();
     let mut client = fixture.signin.client();
     let mut args = vec![
         "decide",
         request.as_str(),
-        "--allow",
+        "--option",
+        "1",
         "--operation",
         operation.as_str(),
     ];
@@ -233,8 +257,8 @@ async fn committed_decide_with_an_invalid_reply_reports_unknown_and_recovers() {
         ),
         (
             ApprovalRelayFault::WrongDecideReply,
-            &offers.held,
-            &["--allow"][..],
+            &offers.second,
+            &["--option", "1"][..],
         ),
     ] {
         let operation = fixture.operation();
@@ -305,8 +329,9 @@ async fn real_upgrade_refusal_reports_decision_was_not_sent() {
     let result = run(
         command(&[
             "decide",
-            offers.held.as_str(),
-            "--allow",
+            offers.second.as_str(),
+            "--option",
+            "1",
             "--operation",
             operation.as_str(),
             "--json",

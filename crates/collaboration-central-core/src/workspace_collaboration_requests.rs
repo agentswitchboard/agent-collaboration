@@ -24,9 +24,10 @@ use workspace_rules::workspace_collaboration_checkpoints::{
     admit_shared_thread_invitation,
 };
 use workspace_rules::workspace_collaboration_machine::{
-    BilateralProposalInput, WorkspaceCollaborationEvent, WorkspaceCollaborationMachine,
-    propose_bilateral_collaboration,
+    BilateralProposalInput, propose_bilateral_collaboration,
 };
+
+mod pair_transitions;
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     /// Execute one workspace-collaboration command under the organization's central turn.
@@ -178,6 +179,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         floor_guards: Vec<GuardedStatement>,
         now: Timestamp,
     ) -> Result<WorkspaceCollaborationResult, StoreFailure> {
+        if let Some(refusal) = self.collaboration_scope_refusal(&operation).await? {
+            return Ok(WorkspaceCollaborationResult::Refused { refusal });
+        }
         let digest = fleet_runtime::workspace_request_log::digest(&operation)?;
         let cutoff = (now - chrono::Duration::hours(24)).to_rfc3339();
         let identity = Identity::Person {
@@ -407,96 +411,6 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 )))
             }
             Err(refusal) => Ok(Err(refusal)),
-        }
-    }
-
-    async fn plan_accept_held(
-        &self,
-        request_id: RequestId,
-        caller: CollaborationCaller,
-        collaboration_id: WorkspaceCollaborationId,
-        accepting_workspace_id: WorkspaceId,
-        now: Timestamp,
-    ) -> Result<
-        Result<
-            (Vec<GuardedStatement>, WorkspaceCollaborationAnswer),
-            WorkspaceCollaborationRefusal,
-        >,
-        StoreFailure,
-    > {
-        let Some(existing) =
-            store::read_collaboration_by_id(self.execution.statement_host(), &collaboration_id)
-                .await?
-        else {
-            return Ok(Err(WorkspaceCollaborationRefusal::CollaborationNotFound {
-                collaboration_id,
-            }));
-        };
-        let previous_state = existing.state();
-        match WorkspaceCollaborationMachine::apply(
-            &existing,
-            WorkspaceCollaborationEvent::Accept {
-                caller,
-                accepting_workspace_id,
-                at: now,
-            },
-        ) {
-            Ok((next, _effects)) => {
-                let statement = store::plan_update_collaboration_transition(&next, previous_state);
-                Ok(Ok((
-                    vec![statement],
-                    WorkspaceCollaborationAnswer::Accepted {
-                        request_id,
-                        collaboration: Box::new(next.to_view()),
-                    },
-                )))
-            }
-            Err(refusal) => Ok(Err(refusal.into())),
-        }
-    }
-
-    async fn plan_revoke_held(
-        &self,
-        request_id: RequestId,
-        caller: CollaborationCaller,
-        collaboration_id: WorkspaceCollaborationId,
-        revoking_workspace_id: WorkspaceId,
-        now: Timestamp,
-    ) -> Result<
-        Result<
-            (Vec<GuardedStatement>, WorkspaceCollaborationAnswer),
-            WorkspaceCollaborationRefusal,
-        >,
-        StoreFailure,
-    > {
-        let Some(existing) =
-            store::read_collaboration_by_id(self.execution.statement_host(), &collaboration_id)
-                .await?
-        else {
-            return Ok(Err(WorkspaceCollaborationRefusal::CollaborationNotFound {
-                collaboration_id,
-            }));
-        };
-        let previous_state = existing.state();
-        match WorkspaceCollaborationMachine::apply(
-            &existing,
-            WorkspaceCollaborationEvent::Revoke {
-                caller,
-                revoking_workspace_id,
-                at: now,
-            },
-        ) {
-            Ok((next, _effects)) => {
-                let statement = store::plan_update_collaboration_transition(&next, previous_state);
-                Ok(Ok((
-                    vec![statement],
-                    WorkspaceCollaborationAnswer::Revoked {
-                        request_id,
-                        collaboration: Box::new(next.to_view()),
-                    },
-                )))
-            }
-            Err(refusal) => Ok(Err(refusal.into())),
         }
     }
 

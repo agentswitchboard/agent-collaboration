@@ -78,7 +78,17 @@ pub async fn check_person_session_race(
     publish_person_floors(fixture, organization.as_str()).await?;
 
     let sampled = link.now_seconds();
-    let owner = Person::owner(organization.as_str(), sampled)?;
+    let owner = Person::witnessing_owner(organization.as_str(), sampled)?;
+    // The Owner decides only in a workspace they joined (`initiative/D123`). They join on
+    // their own connection before the race, so the held decide is the only person turn.
+    fixture
+        .connect_person(&owner)
+        .await?
+        .join_as_owner(
+            organization.as_str(),
+            crate::session_link_scenarios::SESSION_WORKSPACE,
+        )
+        .await?;
     let person_operation = fresh_request_id(sampled)?;
     let session_operation = typed_id(0x7351)?;
     let person_value = json!({"kind": "approval", "optionId": 1});
