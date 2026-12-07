@@ -10,7 +10,8 @@ use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use workspace_ids::{RequestId, WorkspaceCollaborationId, WorkspaceId};
 use workspace_model::Timestamp;
 use workspace_model::workspace_collaboration_wire::{
-    CollaborationCaller, WorkspaceCollaborationAnswer, WorkspaceCollaborationRefusal,
+    CollaborationCaller, WorkspaceCollaborationAnswer, WorkspaceCollaborationOperation,
+    WorkspaceCollaborationRefusal,
 };
 use workspace_rules::workspace_collaboration_machine::{
     WorkspaceCollaborationEvent, WorkspaceCollaborationMachine, WorkspaceCollaborationRecord,
@@ -82,6 +83,35 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 },
             )
         }))
+    }
+
+    /// The pre-replay scope guard (`data-and-access-spec` DA-R7): an Accept or
+    /// Revoke whose acting workspace is not a party to the collaboration, or
+    /// whose collaboration does not exist, answers `CollaborationNotFound`
+    /// before the 24-hour request log is consulted, so a retained operation ID
+    /// never reveals itself to an out-of-scope caller. `None` for every other
+    /// operation and for an in-scope Accept or Revoke.
+    pub(super) async fn collaboration_scope_refusal(
+        &self,
+        operation: &WorkspaceCollaborationOperation,
+    ) -> Result<Option<WorkspaceCollaborationRefusal>, StoreFailure> {
+        let (collaboration_id, acting) = match operation {
+            WorkspaceCollaborationOperation::Accept {
+                collaboration_id,
+                accepting_workspace_id,
+                ..
+            } => (collaboration_id, accepting_workspace_id),
+            WorkspaceCollaborationOperation::Revoke {
+                collaboration_id,
+                revoking_workspace_id,
+                ..
+            } => (collaboration_id, revoking_workspace_id),
+            _ => return Ok(None),
+        };
+        Ok(self
+            .read_visible_collaboration(collaboration_id.clone(), acting)
+            .await?
+            .err())
     }
 
     /// The stored collaboration if `acting` is one of its two workspaces;

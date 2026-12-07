@@ -8,8 +8,8 @@ use crate::central_command::{
 use central_person_link_client::{
     PersonLinkClient,
     memberships::{
-        MembershipAddedVia, MembershipState, WorkspaceMemberRecord, WorkspaceMembershipReply,
-        WorkspaceRole,
+        MembershipAddedVia, MembershipCursor, MembershipState, WorkspaceMemberRecord,
+        WorkspaceMembershipReply, WorkspaceRole,
     },
     workspaces::{
         CreateOrganizationWorkspaceResult, WorkspaceCreateDescription, WorkspaceCreateName,
@@ -105,9 +105,29 @@ async fn invoke(
     (exit, out)
 }
 
+/// `members --json` output read as the closed Person-link reply: it must be a
+/// `membersPage` that serializes back to exactly the printed bytes (V5 parity).
+fn members_page(out: &[u8]) -> (Vec<WorkspaceMemberRecord>, Option<MembershipCursor>) {
+    let printed = out.strip_suffix(b"\n").expect("one JSON line");
+    let reply: WorkspaceMembershipReply = serde_json::from_slice(printed).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&reply).unwrap(),
+        printed,
+        "not a round trip"
+    );
+    let doc: Value = serde_json::from_slice(printed).unwrap();
+    assert_eq!(doc["result"], "membersPage", "{doc}");
+    assert!(doc.get("next").is_some(), "next must be present: {doc}");
+    let WorkspaceMembershipReply::MembersPage { members, next } = reply else {
+        panic!("expected a membersPage reply: {reply:?}");
+    };
+    (members, next)
+}
+
 fn members_of(out: &[u8]) -> Vec<WorkspaceMemberRecord> {
-    let doc: Value = serde_json::from_slice(out).unwrap();
-    serde_json::from_value(doc["members"].clone()).unwrap()
+    let (members, next) = members_page(out);
+    assert_eq!(next, None, "a single page was expected");
+    members
 }
 
 #[tokio::test]
@@ -334,6 +354,50 @@ async fn membership_commands_walk_the_whole_lifecycle_over_real_central() {
     ];
     expected.sort_unstable();
     assert_eq!(people, expected);
+
+    // One member per page: the first page carries Central's `next` cursor, and
+    // `--after` with its membership ID returns the rest.
+    let page = [
+        "workspace",
+        "members",
+        "--workspace-id",
+        ws,
+        "--limit",
+        "1",
+        "--json",
+    ];
+    let (exit, out) = invoke(&mut client, &clock, &page).await;
+    assert_eq!(exit, WorkspaceMembershipExit::Done);
+    let (first, next) = members_page(&out);
+    let next = next.expect("a second page");
+    assert_eq!(
+        (first.len(), next.workspace_id.as_str(), &next.membership_id),
+        (1, ws, &first[0].membership_id)
+    );
+    let after = next.membership_id.to_string();
+    let mut rest_args = page.to_vec();
+    rest_args.extend(["--after", after.as_str()]);
+    let (exit, out) = invoke(&mut client, &clock, &rest_args).await;
+    assert_eq!(exit, WorkspaceMembershipExit::Done);
+    let (rest, last) = members_page(&out);
+    assert_eq!((rest.len(), last), (1, None));
+    let mut paged: Vec<_> = first
+        .iter()
+        .chain(&rest)
+        .map(|member| {
+            (
+                member.person_id.as_str().to_owned(),
+                member.role.as_stored(),
+            )
+        })
+        .collect();
+    paged.sort_unstable();
+    assert_eq!(paged, expected);
+    // Text output walks every one-member page.
+    let (exit, out) = invoke(&mut client, &clock, &page[..page.len() - 1]).await;
+    assert_eq!(exit, WorkspaceMembershipExit::Done);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains(OWNER) && text.contains(MEMBER), "{text}");
     // The Sign-in relay drains its sockets on close; release ours first.
     drop(client);
     fixture.close().await;

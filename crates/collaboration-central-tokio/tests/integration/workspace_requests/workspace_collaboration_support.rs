@@ -188,9 +188,12 @@ pub(super) enum PairCall {
     Revoke,
 }
 
-/// DA-R2: an acting workspace outside the collaboration's pair learns
+/// DA-R2, DA-R7: an acting workspace outside the collaboration's pair learns
 /// nothing about it. The record answers exactly like an ID that does not
-/// exist, and neither call writes anything.
+/// exist, fresh, on replay, and under an operation ID (`retained`) that
+/// already has a retained entry in the request log: scope is checked before
+/// the log, so the retained entry never surfaces as `RequestIdReused` or as
+/// its answer. No call writes a collaboration or a request-log row.
 pub(super) async fn assert_collaboration_hidden_from(
     runtime: &collaboration_central_core::WorkspaceRuntime<
         collaboration_central_tokio::ObjectStorage,
@@ -201,38 +204,56 @@ pub(super) async fn assert_collaboration_hidden_from(
     collaboration_id: &WorkspaceCollaborationId,
     outsider: &WorkspaceId,
     request: u32,
+    retained: u32,
 ) {
-    let collaborations = || async {
+    let retained = &id::<RequestId>(retained);
+    let rows = |sql: &'static str| async move {
         runtime
             .runtime()
             .statement_host()
-            .read(Statement {
-                sql: "SELECT * FROM workspace_collaborations ORDER BY collaboration_id",
-                args: vec![],
-            })
+            .read(Statement { sql, args: vec![] })
             .await
             .unwrap()
             .rows
     };
-    let before = collaborations().await;
+    const COLLABORATIONS: &str = "SELECT * FROM workspace_collaborations ORDER BY collaboration_id";
+    const REQUEST_LOG: &str = "SELECT * FROM runtime_request_log ORDER BY request_id";
+    let before = (rows(COLLABORATIONS).await, rows(REQUEST_LOG).await);
+    let retained_rows = runtime
+        .runtime()
+        .statement_host()
+        .read(Statement {
+            sql: "SELECT request_id FROM runtime_request_log WHERE request_id = ?",
+            args: vec![text(retained)],
+        })
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(
+        retained_rows.len(),
+        1,
+        "the reused operation ID must already have a retained entry"
+    );
     let missing: WorkspaceCollaborationId = id(request + 0x8000);
     for (target, request_id) in [
         (collaboration_id, id::<RequestId>(request)),
+        (collaboration_id, retained.clone()),
         (&missing, id::<RequestId>(request + 0x4000)),
+        (&missing, retained.clone()),
     ] {
         let operation = match call {
             PairCall::Accept => WorkspaceCollaborationOperation::Accept {
-                request_id,
+                request_id: request_id.clone(),
                 collaboration_id: target.clone(),
                 accepting_workspace_id: outsider.clone(),
             },
             PairCall::Revoke => WorkspaceCollaborationOperation::Revoke {
-                request_id,
+                request_id: request_id.clone(),
                 collaboration_id: target.clone(),
                 revoking_workspace_id: outsider.clone(),
             },
         };
-        // Fresh, then the retained replay of the same request.
+        // The call, then its replay under the same operation ID.
         for _ in 0..2 {
             let result = runtime
                 .execute_workspace_collaboration(WorkspaceCollaborationCommand {
@@ -248,9 +269,13 @@ pub(super) async fn assert_collaboration_hidden_from(
                         collaboration_id: target.clone(),
                     },
                 },
-                "an outsider must see the record like a missing ID"
+                "an outsider must see the record like a missing ID, under {request_id}"
             );
         }
     }
-    assert_eq!(collaborations().await, before, "a hidden refusal wrote");
+    assert_eq!(
+        (rows(COLLABORATIONS).await, rows(REQUEST_LOG).await),
+        before,
+        "a hidden refusal wrote"
+    );
 }

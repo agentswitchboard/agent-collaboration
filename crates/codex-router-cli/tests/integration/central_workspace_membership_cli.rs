@@ -54,6 +54,14 @@ fn the_compiled_cli_carries_every_membership_subcommand() {
     ] {
         assert!(text.contains(flag), "{flag} missing from:\n{text}");
     }
+    // `members --json` prints one `membersPage`; `--after` continues from its `next`.
+    let help = compiled_cli(home.path(), &["central", "workspace", "members", "--help"])
+        .expect("run signed Router CLI");
+    assert!(help.status.success(), "{help:?}");
+    let text = String::from_utf8_lossy(&help.stdout);
+    for flag in ["--workspace-id", "--after", "--limit", "--json"] {
+        assert!(text.contains(flag), "{flag} missing from:\n{text}");
+    }
 }
 
 #[test]

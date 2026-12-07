@@ -8,7 +8,8 @@
 //! 2. After the Owner rejoins at a new incarnation, the same replay and claim
 //!    are still refused: removal retired the authorization for good.
 //! 3. An authorization with no recorded incarnation (a row from before
-//!    migration 0028) never authorizes.
+//!    migration 0028) never authorizes: its issuing operation's replay is
+//!    refused `NotPermitted` and its claim `OwnerStandingChanged`.
 //!
 //! Every refusal leaves the session, authorization and claim tables untouched;
 //! a fresh authorization under the new incarnation is the positive control.
@@ -145,7 +146,7 @@ pub async fn run_owner_membership_fencing(fixture: &mut impl PortableSessionFixt
     // 2. The Owner rejoins at a new incarnation: the old grant stays retired.
     join_as_owner(&mut owner_sock, &org, ws.clone(), 0xe730, 0xe731).await?;
     let before_rejoined = reattach_storage_snapshot(fixture).await?;
-    let replay = call_person_reattach_auth(&mut owner_sock, &org, issue, 0xe732).await?;
+    let replay = call_person_reattach_auth(&mut owner_sock, &org, issue.clone(), 0xe732).await?;
     assert_eq!(unwrap_auth_reply(replay, &org)?, not_permitted);
     let claim = reattach_raw(
         &mut sock_b,
@@ -184,6 +185,15 @@ pub async fn run_owner_membership_fencing(fixture: &mut impl PortableSessionFixt
         .await;
     cleared?;
     let before_unpinned = reattach_storage_snapshot(fixture).await?;
+    // The Owner, still a member, replays the issuing operation: its retained
+    // grant carries no incarnation, so it is refused, not handed back.
+    let unpinned_issue = AuthorizeSessionReattachment {
+        operation_id: uuid_key(0xe740).parse()?,
+        ..issue
+    };
+    let replay = call_person_reattach_auth(&mut owner_sock, &org, unpinned_issue, 0xe742).await?;
+    assert_eq!(unwrap_auth_reply(replay, &org)?, not_permitted);
+    assert_eq!(reattach_storage_snapshot(fixture).await?, before_unpinned);
     let claim = reattach_raw(&mut sock_b, &org, unpinned, "fenced-on-b", 0xe744).await?;
     assert_eq!(claim, standing_changed);
     assert_eq!(reattach_storage_snapshot(fixture).await?, before_unpinned);

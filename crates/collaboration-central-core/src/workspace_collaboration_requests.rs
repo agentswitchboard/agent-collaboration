@@ -179,6 +179,9 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         floor_guards: Vec<GuardedStatement>,
         now: Timestamp,
     ) -> Result<WorkspaceCollaborationResult, StoreFailure> {
+        if let Some(refusal) = self.collaboration_scope_refusal(&operation).await? {
+            return Ok(WorkspaceCollaborationResult::Refused { refusal });
+        }
         let digest = fleet_runtime::workspace_request_log::digest(&operation)?;
         let cutoff = (now - chrono::Duration::hours(24)).to_rfc3339();
         let identity = Identity::Person {

@@ -3,16 +3,17 @@
 //!
 //! Every write carries an `--operation-id`, minted when omitted and printed when the outcome
 //! is unknown, so the same write can be retried; Central answers an exact retry with its
-//! retained reply. `members` walks every page of the workspace's member list.
+//! retained reply. `members --json` prints one page exactly as Central's `membersPage`
+//! reply, whose `next` cursor continues with `--after`; text output walks every page.
 use std::io::Write;
 
 use central_person_link_client::{
     PersonLinkClient,
     memberships::{
-        LinkCallRefusal, MembershipCursor, MembershipState, PersonId, PersonWorkspacePageLimit,
-        RequestId, WorkspaceId, WorkspaceMemberRecord, WorkspaceMembershipOutcome,
-        WorkspaceMembershipRefusal, WorkspaceMembershipReply, WorkspaceMembershipRequest,
-        WorkspaceRole, write_operation_id,
+        LinkCallRefusal, MembershipCursor, MembershipId, MembershipState, PersonId,
+        PersonWorkspacePageLimit, RequestId, WorkspaceId, WorkspaceMemberRecord,
+        WorkspaceMembershipOutcome, WorkspaceMembershipRefusal, WorkspaceMembershipReply,
+        WorkspaceMembershipRequest, WorkspaceRole, write_operation_id,
     },
 };
 use clap::Args;
@@ -23,8 +24,6 @@ use super::{
     CentralCommandError,
     arguments::{FleetTargetArguments, parse_workspace_id},
 };
-
-const MEMBER_PAGE_LIMIT: u16 = 100;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum WorkspaceMembershipExit {
@@ -115,6 +114,26 @@ pub(crate) struct MemberRoleArguments {
 pub(crate) struct MembersArguments {
     #[command(flatten)]
     pub output: MembershipOutput,
+    /// Start after this membership: the `next.membershipId` of the previous page.
+    #[arg(long, value_name = "MEMBERSHIP_ID", value_parser = parse_membership_id)]
+    pub after: Option<MembershipId>,
+    /// Members per page, 1 to 100.
+    #[arg(long, value_name = "COUNT", default_value = "100", value_parser = parse_page_limit)]
+    pub limit: PersonWorkspacePageLimit,
+}
+
+fn parse_membership_id(value: &str) -> Result<MembershipId, String> {
+    value
+        .parse()
+        .map_err(|_| "use a UUIDv7 membership ID".to_owned())
+}
+
+fn parse_page_limit(value: &str) -> Result<PersonWorkspacePageLimit, String> {
+    value
+        .parse::<u16>()
+        .ok()
+        .and_then(|limit| PersonWorkspacePageLimit::try_from(limit).ok())
+        .ok_or_else(|| "use a page size from 1 to 100".to_owned())
 }
 
 fn parse_operation_id(value: &str) -> Result<RequestId, String> {
@@ -164,7 +183,21 @@ pub(super) async fn run(
     let json = command.output().json;
     let status = match command {
         WorkspaceMembershipCommand::Members(args) => {
-            list_members(&args.output.workspace_id, json, client, stdout).await?
+            let after = args.after.map(|membership_id| MembershipCursor {
+                workspace_id: args.output.workspace_id.clone(),
+                membership_id,
+            });
+            let first = WorkspaceMembershipRequest::ListMembers {
+                workspace_id: args.output.workspace_id,
+                after,
+                limit: args.limit,
+            };
+            if json {
+                // One page, printed as Central's own `membersPage` reply.
+                write_outcome(client.workspace_membership(first).await?, true, stdout)?
+            } else {
+                list_members(first, client, stdout).await?
+            }
         }
         write => {
             let request = write_request(write, clock)?;
@@ -300,16 +333,22 @@ fn write_outcome(
     }
 }
 
-/// Reads every page of the workspace's members; the cursor must move forward.
+/// The text listing: reads every page from `first` on; the cursor must move forward.
 async fn list_members(
-    workspace_id: &WorkspaceId,
-    json: bool,
+    first: WorkspaceMembershipRequest,
     client: &mut PersonLinkClient,
     stdout: &mut impl Write,
 ) -> Result<WorkspaceMembershipExit, CentralCommandError> {
-    let limit = PersonWorkspacePageLimit::try_from(MEMBER_PAGE_LIMIT)
-        .map_err(|_| CentralCommandError::InvalidInput("member page limit"))?;
-    let mut after: Option<MembershipCursor> = None;
+    let WorkspaceMembershipRequest::ListMembers {
+        workspace_id,
+        mut after,
+        limit,
+    } = first
+    else {
+        return Err(CentralCommandError::InvalidInput(
+            "members lists with a ListMembers request",
+        ));
+    };
     let mut members = Vec::new();
     loop {
         let request = WorkspaceMembershipRequest::ListMembers {
@@ -340,15 +379,10 @@ async fn list_members(
                     None => break,
                 }
             }
-            other => return write_outcome(other, json, stdout),
+            other => return write_outcome(other, false, stdout),
         }
     }
-    if json {
-        serde_json::to_writer(&mut *stdout, &serde_json::json!({ "members": members }))?;
-        writeln!(stdout)?;
-    } else {
-        write_members(&members, stdout)?;
-    }
+    write_members(&members, stdout)?;
     Ok(WorkspaceMembershipExit::Done)
 }
 

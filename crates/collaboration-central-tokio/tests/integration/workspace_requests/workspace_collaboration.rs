@@ -155,10 +155,11 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
             },
         }
     );
-    // DA-R2: the outsider sees the pair's record exactly like a missing ID.
-    let hidden_id = collab.collaboration_id().clone();
-    for (call, request) in [(PairCall::Accept, 3105), (PairCall::Revoke, 3120)] {
-        assert_collaboration_hidden_from(&runtime, &owner, call, &hidden_id, &ws_c, request).await;
+    // DA-R2, DA-R7: the outsider sees the pair's record exactly like a missing
+    // ID, even under the retained Propose's operation ID.
+    let hidden = collab.collaboration_id().clone();
+    for (call, req) in [(PairCall::Accept, 3105), (PairCall::Revoke, 3120)] {
+        assert_collaboration_hidden_from(&runtime, &owner, call, &hidden, &ws_c, req, 3103).await;
     }
 
     // 5. Premature thread invite while Proposed refused.
@@ -443,6 +444,7 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
         collab.collaboration_id(),
         &ws_c,
         3124,
+        3109, // the pair's own retained Accept
     )
     .await;
     let revoke_op = WorkspaceCollaborationOperation::Revoke {
