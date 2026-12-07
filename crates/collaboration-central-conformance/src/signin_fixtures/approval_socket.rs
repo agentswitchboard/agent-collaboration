@@ -102,6 +102,27 @@ impl PersonApprovalSocket {
             _ => Err(format!("expected the Owner to join {workspace}, got {answer}").into()),
         }
     }
+
+    /// The person leaves the workspace through `leaveWorkspace`.
+    pub async fn leave_workspace(
+        &mut self,
+        organization: &str,
+        workspace: &str,
+    ) -> ConformanceResult<()> {
+        let request = json!({
+            "operation": "leaveWorkspace",
+            "operationId": fresh_request_id(self.now_seconds)?,
+            "workspaceId": workspace,
+        });
+        let reply = self
+            .call(WORKSPACE_MEMBERSHIP, organization, &request)
+            .await?;
+        let answer: Value = serde_json::from_slice(&reply.answer()?)?;
+        match answer.get("result").and_then(Value::as_str) {
+            Some("left") => Ok(()),
+            _ => Err(format!("expected the person to leave {workspace}, got {answer}").into()),
+        }
+    }
 }
 
 const WORKSPACE_MEMBERSHIP: &str = "workspaceMembership";

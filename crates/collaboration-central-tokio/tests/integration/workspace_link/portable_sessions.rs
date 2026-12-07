@@ -21,6 +21,7 @@ use collaboration_central_conformance::{
         parent_approval_move::run_parent_approval_three_route_move,
         person_create_fencing::run_person_create_session_fencing,
         post_issuance_standing::run_post_issuance_standing_changes,
+        removed_manager_refusals::run_removed_manager_write_refusals,
         starting_schedule_and_backlog::{
             run_large_backlog_reattach_on_already_connected_b,
             run_starting_schedule_recovery_fencing,
@@ -383,6 +384,14 @@ async fn tokio_person_create_session_fencing() -> Result<()> {
 async fn tokio_portable_session_post_issuance_standing_changes() -> Result<()> {
     let mut fixture = TokioPortableFixture::start().await?;
     let outcome = run_post_issuance_standing_changes(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+#[tokio::test]
+async fn tokio_removed_manager_write_refusals() -> Result<()> {
+    let mut fixture = TokioPortableFixture::start().await?;
+    let outcome = run_removed_manager_write_refusals(&mut fixture).await;
     fixture.close().await?;
     outcome
 }

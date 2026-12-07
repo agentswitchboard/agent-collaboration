@@ -210,6 +210,25 @@ async fn register_via_grant(
     agent_session_id: &str,
     execute: &ExecuteCreateSession,
 ) -> (CentralSessionId, SessionRef) {
+    let reply = registration_reply(dispatcher, machine, agent_session_id, execute).await;
+    let RegisterFleetSessionReply::Registered {
+        central_session_id,
+        address,
+        ..
+    } = reply
+    else {
+        panic!("expected Registered reply, got {reply:?}");
+    };
+    (central_session_id, address)
+}
+
+/// The target's `RegisterFleetSession` answer for the grant `execute` carries.
+async fn registration_reply(
+    dispatcher: &OrganizationLinkDispatcher<StoreTx, StoreTx>,
+    machine: &ValidatedMachineConnection,
+    agent_session_id: &str,
+    execute: &ExecuteCreateSession,
+) -> RegisterFleetSessionReply {
     let call = RegisterFleetSessionRpc::request(Envelope {
         target: organization(),
         body: RegisterFleetSession {
@@ -233,15 +252,7 @@ async fn register_via_grant(
     else {
         panic!("expected RegisterFleetSession reply, got {:?}", work.result);
     };
-    let RegisterFleetSessionReply::Registered {
-        central_session_id,
-        address,
-        ..
-    } = reply.body
-    else {
-        panic!("expected Registered reply, got {:?}", reply.body);
-    };
-    (central_session_id, address)
+    reply.body
 }
 
 #[tokio::test]
@@ -424,6 +435,62 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
         ),
         "exact committed grant settlement must succeed: {exact:?}"
     );
+
+    // Case 4b (DEL-04 V3): with the grant at the machine and the Owner's membership
+    // unchanged (same generation), Sign-in raises the Owner's person floor. The
+    // registration re-reads the floors under the held grant and refuses, writing nothing.
+    let disp_for_cb = Arc::clone(&dispatcher);
+    let mac_for_cb = machine.clone();
+    let store_for_cb = Arc::clone(&store);
+    let refused_registration = Arc::new(Mutex::new(None));
+    let refused_slot = Arc::clone(&refused_registration);
+    *transport.on_execute.lock().unwrap() = Some(Box::new(move |_target, req| {
+        let disp = Arc::clone(&disp_for_cb);
+        let mac = mac_for_cb.clone();
+        let store = Arc::clone(&store_for_cb);
+        let slot = Arc::clone(&refused_slot);
+        Box::pin(async move {
+            store
+                .execute(
+                    "UPDATE signin_person_authorization_floors \
+                     SET minimum_revision = minimum_revision + 1",
+                )
+                .await;
+            let reply = registration_reply(&disp, &mac, "floor-raised", &req).await;
+            *slot.lock().unwrap() = Some(reply);
+            Ok(ExecuteCreateSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::execution_failed("registration refused"),
+            })
+        })
+    }));
+    let floor_raised = dispatcher
+        .dispatch_person_create_session(
+            &organization(),
+            owner(),
+            owner_create_request(
+                "019a0000-0000-7000-8000-000000005006",
+                target_machine.clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        refused_registration.lock().unwrap().take(),
+        Some(RegisterFleetSessionReply::Refused {
+            reason: fleet_identity_protocol::RegisterSessionRefusal::CreatorNotAllowed {},
+        }),
+        "a raised floor at an unchanged membership must refuse the registration"
+    );
+    assert!(
+        matches!(floor_raised, PersonCreateSessionOutcome::Refused(_)),
+        "{floor_raised:?}"
+    );
+    store
+        .execute(
+            "UPDATE signin_person_authorization_floors \
+             SET minimum_revision = minimum_revision - 1",
+        )
+        .await;
 
     // Case 5: an Owner who is no longer an active member is refused before any machine is
     // asked (no execute callback is armed, so reaching the machine would panic).

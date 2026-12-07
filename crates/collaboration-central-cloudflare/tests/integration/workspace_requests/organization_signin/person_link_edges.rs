@@ -14,8 +14,10 @@ use collaboration_central_conformance::{
         person_link::{
             AdmissionRefusalCase, HeldCentralTurn, MachineManagementCase, PersonLinkDeadline,
             PersonLinkEdgeHost, WorkspaceListRefusalCase, check_client_route_allowlist,
-            check_held_create_serializes_floor_revision, check_link_request_gate,
-            check_machine_management, check_person_link_admission_refusal,
+            check_directory_walk_drops_a_workspace_removed_mid_walk,
+            check_held_create_serializes_floor_revision,
+            check_joined_machine_page_hides_unjoined_allowances_before_limit_and_budget,
+            check_link_request_gate, check_machine_management, check_person_link_admission_refusal,
             check_person_link_deadline_edge, check_person_link_replay,
             check_workspace_list_refusal, dial, install_floors, list_workspace_page,
             person_link_bearer,
@@ -296,6 +298,21 @@ machine_management_case!(
     workerd_person_allowance_reply_faults_before_commit,
     UnreadableReplyFaultsBeforeCommit
 );
+
+#[tokio::test]
+async fn workerd_joined_machine_page_hides_unjoined_allowances_before_limit_and_budget()
+-> Result<()> {
+    with_host(async |host| {
+        check_joined_machine_page_hides_unjoined_allowances_before_limit_and_budget(host).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn workerd_directory_walk_drops_a_workspace_removed_mid_walk() -> Result<()> {
+    with_host(async |host| check_directory_walk_drops_a_workspace_removed_mid_walk(host).await)
+        .await
+}
 
 #[tokio::test]
 async fn workerd_person_list_refuses_without_view_permission() -> Result<()> {

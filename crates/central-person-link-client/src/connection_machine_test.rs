@@ -13,6 +13,8 @@ use central_link_protocol::{
         SetMachineWorkspaceAllowanceResult, WorkspaceBotOperation, WorkspaceBotResult,
         WorkspaceBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
         WorkspaceCollaborationRpc, WorkspaceCreateDescription, WorkspaceCreateName,
+        WorkspaceMembershipRefusal, WorkspaceMembershipReply, WorkspaceMembershipRequest,
+        WorkspaceMembershipRpc,
     },
     session_create_rpc::{CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateSessionRpc},
 };
@@ -45,7 +47,7 @@ fn correlation(serial: u16) -> CorrelationId {
         .unwrap()
 }
 
-fn person_calls() -> [PersonCall; 10] {
+fn person_calls() -> [PersonCall; 11] {
     let request_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000c813".parse().unwrap();
     [
         PersonCall::ListWorkspaces(ListOrganizationWorkspaces {
@@ -99,6 +101,10 @@ fn person_calls() -> [PersonCall; 10] {
             state: None,
             limit: Default::default(),
             after_bot_id: None,
+        }),
+        PersonCall::WorkspaceMembership(WorkspaceMembershipRequest::LeaveWorkspace {
+            operation_id: "019f0000-0000-7000-8000-00000000c81b".parse().unwrap(),
+            workspace_id: "019f0000-0000-7000-8000-00000000c819".parse().unwrap(),
         }),
     ]
 }
@@ -168,6 +174,12 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
         PersonCall::WorkspaceBot(_) => WorkspaceBotRpc::reply(Envelope {
             target,
             body: Box::new(WorkspaceBotResult::Conflict {}),
+        }),
+        PersonCall::WorkspaceMembership(_) => WorkspaceMembershipRpc::reply(Envelope {
+            target,
+            body: Box::new(WorkspaceMembershipReply::Refused {
+                reason: WorkspaceMembershipRefusal::NotMember {},
+            }),
         }),
         PersonCall::CreateSession(_) => CreateSessionRpc::reply(Envelope {
             target,
@@ -331,6 +343,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         workspace_collaboration,
         owner_decision,
         workspace_bot,
+        workspace_membership,
     ] = person_calls();
     let state = State::Connected(Some(CallAttempt {
         call: person_call(decide),
@@ -347,6 +360,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         workspace_collaboration,
         owner_decision,
         workspace_bot,
+        workspace_membership,
     ] {
         let (next, effects) = Machine::transition(&state, reply(&call, 1, organization())).unwrap();
 

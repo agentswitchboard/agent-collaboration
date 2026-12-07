@@ -52,6 +52,7 @@ pub mod owner_witness;
 pub mod parent_approval_move;
 pub mod person_create_fencing;
 pub mod post_issuance_standing;
+pub mod removed_manager_refusals;
 pub mod starting_schedule_and_backlog;
 
 pub const MACHINE_B: &str = "019f0000-0000-7000-8000-00000000d112";

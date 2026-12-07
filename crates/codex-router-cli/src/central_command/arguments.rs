@@ -1,3 +1,7 @@
+use super::workspace_members::{
+    MemberArguments, MemberRoleArguments, MembersArguments, WorkspaceMembershipCommand,
+    WorkspaceWriteArguments,
+};
 use central_person_link_client::{
     approvals::{
         Answer, ApprovalListFilter, ApprovalRequestId, OfferedOptionId, OwnerDecisionRequest,
@@ -170,6 +174,7 @@ pub(crate) struct WorkspacesListArguments {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum WorkspaceCommand {
     Create(WorkspaceCreateArguments),
+    Membership(WorkspaceMembershipCommand),
 }
 
 #[derive(Args, Clone, Debug, Eq, PartialEq)]
@@ -191,12 +196,39 @@ pub(crate) struct WorkspaceCreateArguments {
 enum WorkspaceAction {
     /// Create an organization workspace through Sign-in.
     Create(WorkspaceCreateArguments),
+    /// Add a person to the workspace (Workspace Manager, recent second factor).
+    AddMember(MemberRoleArguments),
+    /// Change a member's workspace role (Workspace Manager, recent second factor).
+    UpdateMemberRole(MemberRoleArguments),
+    /// Remove a member from the workspace (Workspace Manager, recent second factor).
+    RemoveMember(MemberArguments),
+    /// Leave the workspace.
+    Leave(WorkspaceWriteArguments),
+    /// Join the workspace as its manager (Org Owner, recent second factor).
+    JoinAsOwner(WorkspaceWriteArguments),
+    /// List the workspace's members (active members only).
+    Members(MembersArguments),
 }
 
 impl WorkspaceAction {
     fn into_command(self) -> WorkspaceCommand {
+        let membership = WorkspaceCommand::Membership;
         match self {
             Self::Create(arguments) => WorkspaceCommand::Create(arguments),
+            Self::AddMember(arguments) => {
+                membership(WorkspaceMembershipCommand::AddMember(arguments))
+            }
+            Self::UpdateMemberRole(arguments) => {
+                membership(WorkspaceMembershipCommand::UpdateMemberRole(arguments))
+            }
+            Self::RemoveMember(arguments) => {
+                membership(WorkspaceMembershipCommand::RemoveMember(arguments))
+            }
+            Self::Leave(arguments) => membership(WorkspaceMembershipCommand::Leave(arguments)),
+            Self::JoinAsOwner(arguments) => {
+                membership(WorkspaceMembershipCommand::JoinAsOwner(arguments))
+            }
+            Self::Members(arguments) => membership(WorkspaceMembershipCommand::Members(arguments)),
         }
     }
 }
@@ -281,7 +313,7 @@ fn parse_machine_id(value: &str) -> Result<MachineId, String> {
         .map_err(|_| "use a UUIDv7 machine ID".to_owned())
 }
 
-fn parse_workspace_id(value: &str) -> Result<WorkspaceId, String> {
+pub(super) fn parse_workspace_id(value: &str) -> Result<WorkspaceId, String> {
     value
         .parse()
         .map_err(|_| "use a UUIDv7 workspace ID".to_owned())

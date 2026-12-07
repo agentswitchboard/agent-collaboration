@@ -40,8 +40,10 @@ use super::{
     send_machine_frame, text, uuid_key,
 };
 use crate::{
-    ConformanceResult as Result, approval_link_scenarios::receive_frame,
-    fixture_link_reader::read_fixture_frame, signin_fixtures::OWNER,
+    ConformanceResult as Result,
+    approval_link_scenarios::receive_frame,
+    fixture_link_reader::read_fixture_frame,
+    signin_fixtures::{OWNER, Person},
 };
 
 /// How long the Owner's Person links stay current: their snapshot lifetime,
@@ -59,6 +61,9 @@ enum InFlightChange {
     AllowanceWithdrawnAndRestored,
     /// The clock passes the Owner's Person link expiry.
     PersonLinkExpired,
+    /// Sign-in raises the Owner's person floor; the workspace membership
+    /// keeps its generation.
+    PersonFloorRaised,
 }
 
 /// Whether the change lands before the machine registers or after it
@@ -151,7 +156,8 @@ pub async fn run_person_create_session_fencing(
             InFlightChange::None
             | InFlightChange::OwnerLeaves
             | InFlightChange::OwnerLeavesAndRejoins
-            | InFlightChange::PersonLinkExpired => RegisterSessionRefusal::CreatorNotAllowed {},
+            | InFlightChange::PersonLinkExpired
+            | InFlightChange::PersonFloorRaised => RegisterSessionRefusal::CreatorNotAllowed {},
         };
         assert_eq!(
             refused,
@@ -228,7 +234,54 @@ pub async fn run_person_create_session_fencing(
     ) {
         return Err(format!("expected a Reconnect close and no reply, got {closed:?}").into());
     }
-    expect_person_session(fixture, &central_session_id).await
+    expect_person_session(fixture, &central_session_id).await?;
+
+    // 5. The Owner's person floor rises in flight while the membership keeps
+    // its generation: nothing registers. On the Person link the raised floor
+    // ends the originating link, and that releases the unconsumed grant, so
+    // the machine's registration finds no grant (`WrongSecret`). The
+    // registration's own floor recheck, with the grant still held, is proven
+    // at the dispatcher (`session_create_dispatch_test`). Fresh links replace
+    // the expired ones; the raised floor ends them, so nothing is read from them.
+    let owner = owner_with_machine_management_2fa(&org, fixture.now_seconds())?;
+    let mut owner_sock = fixture.connect_person(&owner, link_seconds, 600).await?;
+    let mut standing_sock = fixture.connect_person(&owner, link_seconds, 600).await?;
+    let mut in_flight = InFlight {
+        owner_sock: &mut owner_sock,
+        standing_sock: &mut standing_sock,
+        machine: &mut machine,
+    };
+    let membership_before = owner_membership(fixture).await?;
+    let sessions_before = session_count(fixture).await?;
+    let attempt = in_flight
+        .create_through(
+            fixture,
+            "owner-floor-raised",
+            0xea70,
+            InFlightChange::PersonFloorRaised,
+            ChangeLands::BeforeRegistration,
+        )
+        .await?;
+    assert_eq!(
+        attempt.registered,
+        RegisterFleetSessionReply::WrongSecret {},
+        "a raised floor at an unchanged membership must leave no grant to register under"
+    );
+    assert_eq!(owner_membership(fixture).await?, membership_before);
+    assert_eq!(session_count(fixture).await?, sessions_before);
+    Ok(())
+}
+
+/// The Owner's membership row in the fixture workspace: state and generation.
+async fn owner_membership(fixture: &impl PortableSessionFixture) -> Result<Vec<Vec<SqlValue>>> {
+    Ok(fixture
+        .read(Statement {
+            sql: "SELECT state, membership_generation FROM workspace_members \
+                  WHERE workspace_id = ?1 AND person_id = ?2",
+            args: vec![text(fixture.workspace_id()?.as_str()), text(OWNER)],
+        })
+        .await?
+        .rows)
 }
 
 /// One Owner create carried through the machine.
@@ -357,6 +410,17 @@ impl InFlight<'_> {
             }
             InFlightChange::PersonLinkExpired => {
                 fixture.advance(OWNER_LINK_SECONDS + 1).await?;
+            }
+            InFlightChange::PersonFloorRaised => {
+                let owner = Person::owner(org.as_str(), fixture.now_seconds())?;
+                fixture
+                    .publish_floors(
+                        owner.organization_revision,
+                        OWNER,
+                        owner.revision + 1,
+                        "active",
+                    )
+                    .await?;
             }
         }
         Ok(())

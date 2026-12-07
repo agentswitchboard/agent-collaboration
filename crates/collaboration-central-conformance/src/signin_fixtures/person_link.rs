@@ -40,11 +40,16 @@ pub use machine_revocation::{
     check_revocation_audit, check_revocation_readback, revocation_allowance_seed,
     revoke_on_person_link, revoke_with_chosen_operation_id,
 };
+mod directory_walk_membership;
+pub use directory_walk_membership::check_directory_walk_drops_a_workspace_removed_mid_walk;
+mod joined_machine_page;
+pub use joined_machine_page::check_joined_machine_page_hides_unjoined_allowances_before_limit_and_budget;
 mod machine_allowance_bounds;
 mod machine_allowance_refusals;
 mod machine_link_admission;
 mod machine_management;
 mod machine_management_fixture;
+mod membership_fixture;
 pub use machine_management::{MachineManagementCase, check_machine_management};
 mod revocation_journey;
 pub use revocation_journey::RevocationJourney;

@@ -3,6 +3,8 @@
 #[path = "owner_decision_race.rs"]
 mod owner_decision_race;
 pub use owner_decision_race::OwnerDecisionRaceStep;
+#[path = "owner_decision_removal.rs"]
+mod owner_decision_removal;
 
 use central_link_protocol::{
     CentralLinkRpc, DataFrame, LinkCallRefusal, LinkFrame, ReplyPayload, RequestScope,
@@ -437,7 +439,13 @@ pub async fn check_record_owner_decision(
         read_workspace(&workspace, effects()).await?.rows,
         vec![vec![safe(1)?, safe(1)?]]
     );
-    Ok(())
+    owner_decision_removal::check_removed_owner_replay(
+        fixture,
+        &read_workspace,
+        &workspace,
+        entry_id,
+    )
+    .await
 }
 
 /// Seed a real Session proposal for the signed-in approval CLI's owning socket journey.

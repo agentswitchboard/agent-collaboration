@@ -35,7 +35,7 @@ pub(super) fn add(
     }
 }
 
-fn leave(operation: u32, workspace: &WorkspaceId) -> Request {
+pub(super) fn leave(operation: u32, workspace: &WorkspaceId) -> Request {
     Request::LeaveWorkspace {
         operation_id: op(operation),
         workspace_id: workspace.clone(),
