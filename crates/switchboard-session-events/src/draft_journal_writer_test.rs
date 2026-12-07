@@ -13,8 +13,15 @@ struct Rig {
     writer: Arc<SessionLogWriter>,
     clock: Arc<ManualClock>,
     session: SessionLogKey,
+    /// The history the session opened in; live text is told in it.
+    history: SessionLogHistoryId,
     stop: CancellationToken,
-    _folder: tempfile::TempDir,
+    folder: tempfile::TempDir,
+}
+
+/// Tells the scheduler `text` for the reply `id` in the rig's opening history.
+fn note(drafts: &DraftJournalWriter, rig: &Rig, id: &str, attempt: u32, text: &str) {
+    drafts.note_text(rig.key(id), &rig.history, attempt, text);
 }
 
 impl Rig {
@@ -36,20 +43,22 @@ impl Rig {
         let stop = CancellationToken::new();
         tokio::spawn(task.run(stop.clone()));
         let session = SessionLogKey::new("drafts");
-        writer
+        let history = writer
             .ensure_session(&SessionLogSessionInput {
                 session_key: session.clone(),
                 agent_kind: None,
                 agent_session_id: None,
             })
             .await
-            .expect("session");
+            .expect("session")
+            .history_id;
         Self {
             writer,
             clock,
             session,
+            history,
             stop,
-            _folder: folder,
+            folder,
         }
     }
 
@@ -130,7 +139,7 @@ async fn replace_then_append_rebuilds_exactly_the_live_text_after_a_replace_betw
             None => (0, String::new()),
         };
         layouts.push(drafts.row_for(saved.0, &saved.1, text).0);
-        drafts.note_text(rig.key("reply"), 1, text);
+        note(&drafts, &rig, "reply", 1, text);
         let report = drafts.save_due().await;
         assert_eq!(report.saved, [rig.key("reply")], "{report:?}");
     }
@@ -175,11 +184,11 @@ async fn unchanged_text_saves_nothing_and_one_tick_saves_every_changed_part_toge
     rig.open_reply("first").await;
     rig.open_reply("second").await;
     let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
-    drafts.note_text(rig.key("first"), 1, "one");
-    drafts.note_text(rig.key("second"), 1, "two");
+    note(&drafts, &rig, "first", 1, "one");
+    note(&drafts, &rig, "second", 1, "two");
 
     let both = drafts.save_due().await;
-    drafts.note_text(rig.key("first"), 1, "one");
+    note(&drafts, &rig, "first", 1, "one");
     let idle = drafts.save_due().await;
 
     assert_eq!(both.saved, [rig.key("first"), rig.key("second")]);
@@ -226,7 +235,7 @@ async fn a_journal_that_moved_without_the_writer_is_read_back_before_the_next_ro
         )
         .await
         .expect("earlier row");
-    drafts.note_text(rig.key("reply"), 1, "landed and more");
+    note(&drafts, &rig, "reply", 1, "landed and more");
 
     let refused = drafts.save_due().await;
     let read_back = drafts.save_due().await;
@@ -248,16 +257,22 @@ async fn a_finished_item_and_an_older_attempt_are_no_longer_saved() {
     rig.open_reply("reply").await;
     rig.open_reply("retried").await;
     let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
-    drafts.note_text(rig.key("reply"), 1, "partial");
-    drafts.note_text(rig.key("retried"), 2, "second attempt");
-    drafts.note_text(rig.key("retried"), 1, "late text from the first attempt");
+    note(&drafts, &rig, "reply", 1, "partial");
+    note(&drafts, &rig, "retried", 2, "second attempt");
+    note(
+        &drafts,
+        &rig,
+        "retried",
+        1,
+        "late text from the first attempt",
+    );
     rig.save(SessionLogEventPayload::ItemFinished {
         item: reply("reply", "partial and done"),
     })
     .await;
 
     let report = drafts.save_due().await;
-    drafts.note_text(rig.key("reply"), 1, "partial and done!");
+    note(&drafts, &rig, "reply", 1, "partial and done!");
     let after = drafts.save_due().await;
 
     assert_eq!(
@@ -277,16 +292,57 @@ async fn a_finished_item_and_an_older_attempt_are_no_longer_saved() {
 }
 
 #[tokio::test]
+async fn text_buffered_before_its_history_is_replaced_is_refused_and_never_saved_in_the_new_one() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
+    note(&drafts, &rig, "reply", 1, "told in the opening history");
+    // The history is replaced before the scheduler's first tick, through a second connection
+    // to the same log file.
+    let replaced = switchboard_session_log::SessionLogStore::open(
+        &rig.folder
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+    )
+    .await
+    .expect("second connection")
+    .replace_history(&rig.session, false, 0)
+    .await
+    .expect("replace history");
+    // The new history opens an item with the same id, so a revision-1 row would fit it.
+    rig.open_reply("reply").await;
+
+    let report = drafts.save_due().await;
+    let after = drafts.save_due().await;
+
+    assert_ne!(replaced, rig.history);
+    assert_eq!(
+        report.refused,
+        [(rig.key("reply"), DraftRefusal::ReplacedHistory)]
+    );
+    assert!(report.saved.is_empty());
+    assert_eq!(
+        rig.saved_text("reply").await,
+        None,
+        "nothing reached the new history's journal"
+    );
+    assert!(
+        after.saved.is_empty() && after.refused.is_empty() && after.not_saved.is_empty(),
+        "the refused part was dropped, not retried"
+    );
+}
+
+#[tokio::test]
 async fn text_older_than_the_budget_marks_the_session_behind_until_saved_in_time() {
     let rig = Rig::open().await;
     rig.open_reply("reply").await;
     let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
-    drafts.note_text(rig.key("reply"), 1, "waited");
+    note(&drafts, &rig, "reply", 1, "waited");
     rig.clock.advance(Duration::from_secs(2)).expect("advance");
 
     drafts.save_due().await;
     let late = rig.writer.recording_health(&rig.session);
-    drafts.note_text(rig.key("reply"), 1, "waited, then saved in time");
+    note(&drafts, &rig, "reply", 1, "waited, then saved in time");
     drafts.save_due().await;
     let current = rig.writer.recording_health(&rig.session);
 
@@ -307,7 +363,7 @@ async fn the_running_writer_saves_on_each_tick_of_the_injected_clock_only() {
     ));
     let stop = CancellationToken::new();
     let running = tokio::spawn(Arc::clone(&drafts).run(stop.clone()));
-    drafts.note_text(rig.key("reply"), 1, "ticked");
+    note(&drafts, &rig, "reply", 1, "ticked");
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }

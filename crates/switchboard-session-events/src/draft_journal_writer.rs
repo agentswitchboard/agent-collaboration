@@ -75,20 +75,20 @@ struct PartJournal {
     changed_during_flight: Option<ClockInstant>,
     in_flight: bool,
     journal: JournalState,
-    /// The session history the part's text is taken in, pinned before its first row. A row
-    /// for a history the session no longer has is refused, and the part is dropped.
-    history: Option<SessionLogHistoryId>,
+    /// The session history the part's text was told in. A row for a history the session no
+    /// longer has is refused, and the part is dropped.
+    history: SessionLogHistoryId,
 }
 
 impl PartJournal {
-    fn new(attempt: u32) -> Self {
+    fn new(attempt: u32, history: SessionLogHistoryId) -> Self {
         Self {
             attempt,
             live_text: String::new(),
             oldest_unsaved_at: None,
             changed_during_flight: None,
             in_flight: false,
-            history: None,
+            history,
             journal: JournalState::Known {
                 revision: 0,
                 text: String::new(),
@@ -123,19 +123,26 @@ impl DraftJournalWriter {
         }
     }
 
-    /// The part's whole text so far for `attempt`. A newer attempt starts the part over; text
-    /// from an older attempt is ignored.
-    pub fn note_text(&self, key: DraftPartKey, attempt: u32, text_so_far: &str) {
+    /// The part's whole text so far for `attempt`, told in `history`: the session history the
+    /// text belongs to, never looked up later. A newer attempt or another history starts the
+    /// part over; text from an older attempt is ignored.
+    pub fn note_text(
+        &self,
+        key: DraftPartKey,
+        history: &SessionLogHistoryId,
+        attempt: u32,
+        text_so_far: &str,
+    ) {
         let now = self.writer.clock().monotonic_now();
         let mut parts = self.lock();
         let part = parts
             .entry(key)
-            .or_insert_with(|| PartJournal::new(attempt));
-        if attempt < part.attempt {
+            .or_insert_with(|| PartJournal::new(attempt, history.clone()));
+        if attempt < part.attempt && &part.history == history {
             return;
         }
-        if attempt > part.attempt {
-            *part = PartJournal::new(attempt);
+        if attempt != part.attempt || &part.history != history {
+            *part = PartJournal::new(attempt, history.clone());
         }
         if part.live_text == text_so_far {
             return;
@@ -157,7 +164,6 @@ impl DraftJournalWriter {
     /// Saves every changed part as one row, all in the same forced group, and waits for the
     /// answers.
     pub async fn save_due(&self) -> DraftTickReport {
-        self.pin_histories().await;
         self.read_back_unknown_journals().await;
         let rows = self.submit_changed_parts();
         let mut report = DraftTickReport::default();
@@ -222,27 +228,6 @@ impl DraftJournalWriter {
         }
     }
 
-    /// Pins each new part to the session's current history, once, before its first row.
-    async fn pin_histories(&self) {
-        let unpinned: Vec<(DraftPartKey, u32)> = self
-            .lock()
-            .iter()
-            .filter(|(_, part)| part.history.is_none())
-            .map(|(key, part)| (key.clone(), part.attempt))
-            .collect();
-        for (key, attempt) in unpinned {
-            let Ok(Some(head)) = self.writer.head(&key.session_key).await else {
-                continue;
-            };
-            if let Some(part) = self.lock().get_mut(&key)
-                && part.attempt == attempt
-                && part.history.is_none()
-            {
-                part.history = Some(head.history_id);
-            }
-        }
-    }
-
     /// Reads back each journal whose last save was not confirmed.
     async fn read_back_unknown_journals(&self) {
         let unknown: Vec<(DraftPartKey, u32)> = self
@@ -286,8 +271,9 @@ impl DraftJournalWriter {
         let mut parts = self.lock();
         let mut rows = Vec::new();
         for (key, part) in parts.iter_mut() {
-            let (Some(oldest_unsaved_at), JournalState::Known { revision, text }, Some(history)) =
-                (part.oldest_unsaved_at, &part.journal, &part.history)
+            let history = &part.history;
+            let (Some(oldest_unsaved_at), JournalState::Known { revision, text }) =
+                (part.oldest_unsaved_at, &part.journal)
             else {
                 continue;
             };
