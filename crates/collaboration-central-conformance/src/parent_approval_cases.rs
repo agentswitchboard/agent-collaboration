@@ -18,7 +18,7 @@ use crate::{
     approval_link_scenarios::{raise, renew, require_receipt},
     approval_provider_scenarios::{ProviderAsk, provider_raise},
 };
-use approval_request_protocol::{ApprovalDestination, CentralTime, DecidedBy, SessionCallDecision};
+use approval_request_protocol::{ApprovalDestination, CentralTime, DecidedBy};
 use reqwest_websocket::CloseCode;
 
 #[derive(Clone, Copy)]
@@ -32,7 +32,6 @@ pub enum Case {
     DecideAlreadyDecided,
     DecideTooLate,
     DecidePersonRequired,
-    DecideHeldPersonRequired,
     DecideInvalid,
     DecideNotVisible,
     DecideConflict,
@@ -148,18 +147,11 @@ pub async fn observe_case(fixture: &impl ApprovalLinkFixture, case: Case) -> Res
                 );
             }
         }
-        Case::DecidePersonRequired | Case::DecideHeldPersonRequired => {
+        Case::DecidePersonRequired => {
             let before = floor_and_log(fixture).await?;
             fixture.advance(1).await?;
-            let value = if matches!(case, Case::DecideHeldPersonRequired) {
-                Answer::UnprovenCall {
-                    decision: SessionCallDecision::Allow,
-                }
-            } else {
-                option(1)?
-            };
             assert_eq!(
-                setup.decide(id, operation, value).await?,
+                setup.decide(id, operation, option(1)?).await?,
                 DecideApprovalAsSessionReply::PersonRequired {}
             );
             assert_eq!(

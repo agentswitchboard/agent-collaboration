@@ -32,13 +32,13 @@ pub use remote_create_transport::{
     NoRemoteCreateMacTransport, REMOTE_CREATE_CALL_TIMEOUT, RemoteCreateExecuteFuture,
     RemoteCreateLookupFuture, RemoteCreateMacTransport, RemoteCreateTransportError,
 };
+#[cfg(feature = "test-support")]
+pub use typed_link_application::FixtureApprovalDecision;
 pub use typed_link_application::{
     AppliedApprovalDeadline, CentralCallDispatch, CentralCallWork, CentralLinkDispatcher,
     CommittedEnrollmentEnd, LinkCallCompletion, MovedSessionBacklog, OwnerCreateAuthority,
     OwnerReattachAuthority, PersonCreateSessionOutcome, TypedCallCarrier, is_approval_holder_call,
 };
-#[cfg(feature = "test-support")]
-pub use typed_link_application::{FixtureApprovalAnswer, FixtureApprovalDecision};
 pub use typed_link_dispatch::{
     DispatchedCentralCall, MacCallResult, TYPED_LINK_CALL_TIMEOUT, TargetCheckedCentralCall,
     TypedCentralCallDispatch, dispatch_fallible_central_call,

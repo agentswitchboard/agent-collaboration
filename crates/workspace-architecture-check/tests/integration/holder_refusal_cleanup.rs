@@ -1,7 +1,6 @@
 use approval_request_protocol::{
-    CallOffer, CallStopCause, CancelReason, DeliverEndingRequest, Delivery, HolderStopCause,
-    InvocationDigest, ParkedCallHolder, ProviderStopCause, Raise, RaiseReply, RegisterRunReply,
-    SessionCallOperation, StopReceiptEnding, StopReply, StopRequest,
+    CancelReason, DeliverEndingRequest, Delivery, ProviderStopCause, Raise, RaiseReply,
+    RegisterRunReply, StopReceiptEnding, StopReply, StopRequest,
 };
 use fleet_approvals::{
     ApprovalCollectionEffect, ApprovalCollectionEvent, ApprovalState, MAX_OUTSTANDING_PER_RUN,
@@ -177,35 +176,20 @@ impl Holder {
 }
 
 #[test]
-fn holder_cleanup_marker_blocks_the_delayed_raise_in_both_families() {
+fn holder_cleanup_marker_blocks_the_delayed_raise() {
     capacity_retry_history(false);
 }
 
 #[test]
-fn holder_cleanup_cancels_the_delayed_raise_after_admission_in_both_families() {
+fn holder_cleanup_cancels_the_delayed_raise_after_admission() {
     capacity_retry_history(true);
 }
 
 fn capacity_retry_history(older_admitted_first: bool) {
-    for held_call in [false, true] {
+    {
         let (mut central, run, requester, _) = setup();
         let target = key(&run, 1);
-        let raise = if held_call {
-            Raise::UnprovenCall {
-                request_id: target.request_id.clone(),
-                holder: ParkedCallHolder {
-                    router_run: run.router_run.clone(),
-                },
-                invocation: InvocationDigest::from_bound_bytes(b"delayed end-for-good call"),
-                offer: CallOffer {
-                    operation: SessionCallOperation::EndSessionForGood {
-                        session_id: requester.session_id.clone(),
-                    },
-                },
-            }
-        } else {
-            provider(&target, &requester, "Delayed provider ask")
-        };
+        let raise = provider(&target, &requester, "Delayed provider ask");
         let mut holder = Holder::new(raise.clone());
         holder.connect(1, RegisterRunReply::Registered {});
         let delayed = holder.publish_raise(call(1, 1));
@@ -287,14 +271,8 @@ fn capacity_retry_history(older_admitted_first: bool) {
         holder.finish_capacity_negative();
         for (mut holder, completed_refusal) in [(holder, true), (withdrawn_holder, false)] {
             if !completed_refusal {
-                let withdrawal = if held_call {
-                    WaitEvent::LocalStop {
-                        cause: HolderStopCause::CallWithdrawn,
-                    }
-                } else {
-                    WaitEvent::ProviderWithdrew {
-                        responder: RESPONDER,
-                    }
+                let withdrawal = WaitEvent::ProviderWithdrew {
+                    responder: RESPONDER,
                 };
                 assert_eq!(
                     holder.event(withdrawal),
@@ -305,12 +283,11 @@ fn capacity_retry_history(older_admitted_first: bool) {
                 assert!(holder.event(refused_retry.clone()).is_empty());
             }
             let mut central = central.clone();
-            let marker = match (held_call, completed_refusal) {
-                (true, true) => StopMarkerCause::UnprovenCall(CallStopCause::HolderRefusedLocally),
-                (true, false) => StopMarkerCause::UnprovenCall(CallStopCause::CallWithdrawn),
-                (false, true) => StopMarkerCause::Provider(ProviderStopCause::HolderRefusedLocally),
-                (false, false) => StopMarkerCause::Provider(ProviderStopCause::AskWithdrawn),
-            };
+            let marker = StopMarkerCause::Provider(if completed_refusal {
+                ProviderStopCause::HolderRefusedLocally
+            } else {
+                ProviderStopCause::AskWithdrawn
+            });
             let digest = delayed.contents_digest().unwrap();
             let (stop_call, request) = match holder.publish(call(2, 3)) {
                 HolderEffect::Stop {
@@ -324,19 +301,12 @@ fn capacity_retry_history(older_admitted_first: bool) {
                 }
                 other => panic!("expected a Stop, got {other:?}"),
             };
-            let expected_request = match marker {
-                StopMarkerCause::Provider(cause) => StopRequest::Provider {
-                    request_id: target.request_id.clone(),
-                    router_run: run.router_run.clone(),
-                    contents_digest: digest.clone(),
-                    cause,
-                },
-                StopMarkerCause::UnprovenCall(cause) => StopRequest::UnprovenCall {
-                    request_id: target.request_id.clone(),
-                    router_run: run.router_run.clone(),
-                    contents_digest: digest.clone(),
-                    cause,
-                },
+            let StopMarkerCause::Provider(cause) = marker;
+            let expected_request = StopRequest::Provider {
+                request_id: target.request_id.clone(),
+                router_run: run.router_run.clone(),
+                contents_digest: digest.clone(),
+                cause,
             };
             assert_eq!(request, expected_request);
             let original = raise_event(&run, delayed.clone(), routing(None));

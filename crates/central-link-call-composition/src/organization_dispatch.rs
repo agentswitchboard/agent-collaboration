@@ -532,10 +532,8 @@ where
                 }
                 CentralCall::Stop(request) => {
                     use approval_request_protocol::StopRequest;
-                    let run = match &request.body {
-                        StopRequest::Provider { router_run, .. }
-                        | StopRequest::UnprovenCall { router_run, .. } => router_run.clone(),
-                    };
+                    let StopRequest::Provider { router_run, .. } = &request.body;
+                    let run = router_run.clone();
                     self.approval_delivery()
                         .dispatch_holder::<StopApprovalRpc>(
                             machine,

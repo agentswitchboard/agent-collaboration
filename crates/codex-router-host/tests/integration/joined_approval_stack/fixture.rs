@@ -29,7 +29,7 @@ use codex_router_secret_store::data_key_custody::{
     KeychainAccess, KeychainAccessError, KeychainDataKeyCustody,
 };
 use collaboration_central_conformance::{
-    session_link_scenarios::SESSION_WORKSPACE,
+    session_link_scenarios::{SESSION_WORKSPACE, session_workspace_member_batch},
     signin_fixtures::{
         ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION,
         person_link::{LinkRoute, client_link_bearer},
@@ -117,6 +117,13 @@ impl JoinedApprovalStack {
                 .await
                 .unwrap();
         }
+        // The Owner approves only in a workspace they joined (`initiative/D123`).
+        runtime
+            .runtime()
+            .statement_host()
+            .run_batch(session_workspace_member_batch(OWNER))
+            .await
+            .unwrap();
         let signin = ApprovalSignIn::start(
             clock.clone(),
             central.origin(),

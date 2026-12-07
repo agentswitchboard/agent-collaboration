@@ -1,6 +1,6 @@
 use approval_request_protocol::{
     Answer, ApprovalDecideReply, ApprovalListFilter, ApprovalListReply, ApprovalReadReply,
-    ApprovalRequestId, SessionCallDecision,
+    ApprovalRequestId,
 };
 use central_link_protocol::{
     CentralCallReply, LinkCallRefusal,
@@ -69,8 +69,8 @@ fn person_calls() -> [PersonCall; 10] {
         PersonCall::DecideApproval(DecidePersonApproval {
             request_id,
             operation_id: "019f0000-0000-7000-8000-00000000c814".parse().unwrap(),
-            answer: Answer::UnprovenCall {
-                decision: SessionCallDecision::Allow,
+            answer: Answer::Approval {
+                option_id: approval_request_protocol::OfferedOptionId::new(1).unwrap(),
             },
         }),
         PersonCall::ListMachines(ListOrganizationMachines {

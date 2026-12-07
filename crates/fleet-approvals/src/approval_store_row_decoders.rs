@@ -1,8 +1,8 @@
 use std::str::FromStr;
 
 use approval_request_protocol::{
-    ApprovalWindow, CentralTime, DecidedBy, DeliverEndingRequest, Ending, InvocationDigest,
-    OfferView, ParkedCallHolder, ProviderHolder, Raise, RequestContentsDigest, WaitingStatus,
+    ApprovalWindow, CentralTime, DecidedBy, DeliverEndingRequest, Ending, OfferView,
+    ProviderHolder, Raise, RequestContentsDigest, WaitingStatus,
 };
 use central_engine_model::supported_time;
 use central_storage::{ReadOutcome, SqlValue, StoreFailure};
@@ -62,9 +62,12 @@ pub(super) fn decode_request_row(
 
     let (state, session_destinations) = match stored.record_state.stored_text()? {
         "stopped_before_raise" => {
-            require_no_runtime_provenance(&stored)?;
+            // A Stop before any Raise names no session, so it has no provenance.
             require_null(
                 &[
+                    stored.provenance_origin_kind.raw(),
+                    stored.provenance_machine_id.raw(),
+                    stored.provenance_workspace_id.raw(),
                     stored.request_kind.raw(),
                     stored.holder_session_id.raw(),
                     stored.offer_json.raw(),
@@ -186,24 +189,6 @@ fn decode_retained_approval(
             holder: decode_provider_holder(stored, &key.run)?,
             offer,
         },
-        OfferView::UnprovenCall { offer } => {
-            require_no_runtime_provenance(stored)?;
-            require_null(
-                &[stored.holder_session_id.raw()],
-                "approval_requests.holder_session_id",
-            )?;
-            let invocation =
-                InvocationDigest::try_from(stored.invocation_digest.stored_text()?.to_owned())
-                    .map_err(|_| corrupt("approval_requests.invocation_digest"))?;
-            Raise::UnprovenCall {
-                request_id: key.request_id.clone(),
-                holder: ParkedCallHolder {
-                    router_run: key.run.router_run.clone(),
-                },
-                invocation,
-                offer,
-            }
-        }
     };
     if stored.request_kind.stored_text()? != request_kind_tag(raise.kind()) {
         return Err(corrupt("approval_requests.request_kind"));
@@ -294,17 +279,6 @@ fn validate_machine_provenance(
     Ok(())
 }
 
-fn require_no_runtime_provenance(stored: &StoredApprovalRow) -> Result<(), StoreFailure> {
-    require_null(
-        &[
-            stored.provenance_origin_kind.raw(),
-            stored.provenance_machine_id.raw(),
-            stored.provenance_workspace_id.raw(),
-        ],
-        "approval_requests.session_free_provenance",
-    )
-}
-
 fn decode_route(
     destinations: &ReadOutcome,
     row_id: &ApprovalRequestRowId,
@@ -376,9 +350,7 @@ fn decode_route(
                     return Err(corrupt("approval_request_destinations.notice_time"));
                 }
                 let session_id = parse_identifier(row.session_id.stored_text()?, "session_id")?;
-                if !raise
-                    .requesting_session()
-                    .is_some_and(|requester| requester != &session_id)
+                if raise.requesting_session() == &session_id
                     || !session_ids.insert(session_id.clone())
                 {
                     return Err(corrupt("approval_request_destinations.membership"));
@@ -457,9 +429,6 @@ fn decode_ending(
                     .ok_or_else(|| corrupt("approval_requests.decided_by"))?,
             ),
         }),
-        Ending::UnprovenCallDecided { person_id, .. } => {
-            Some(ApprovalActor::Person(person_id.clone()))
-        }
         Ending::Cancelled { .. } | Ending::TimedOut {} => None,
     };
     if deciding_actor.is_some() != decided_operation_id.is_some() {

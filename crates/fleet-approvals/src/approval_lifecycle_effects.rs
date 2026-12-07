@@ -115,9 +115,7 @@ pub(super) fn with_delivery(
 
 pub(crate) fn standing(ending: &Ending) -> StopReceiptEnding {
     match ending {
-        Ending::Decided { .. } | Ending::UnprovenCallDecided { .. } => {
-            StopReceiptEnding::DecidedEarlier {}
-        }
+        Ending::Decided { .. } => StopReceiptEnding::DecidedEarlier {},
         Ending::Cancelled { reason } => StopReceiptEnding::Cancelled { reason: *reason },
         Ending::TimedOut {} => StopReceiptEnding::TimedOut {},
     }

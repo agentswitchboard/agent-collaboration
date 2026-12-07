@@ -11,7 +11,7 @@ use std::future::Future;
 
 use approval_request_protocol::{
     CancelReason, CentralTime, DeliverEndingRequest, Ending, HolderStopCause, Raise,
-    RegisterRunReply, SessionCallDecision, StopReceiptEnding, StopReply,
+    RegisterRunReply, StopReceiptEnding, StopReply,
 };
 use central_link_protocol::{
     MachineLinkCloseCode, TypedCallResult, approval_rpc::ApprovalHolderTarget,
@@ -25,9 +25,11 @@ use super::{OWNER, OWNER_SUBJECT, POLICY, Person, fresh_request_id};
 use crate::{
     ConformanceResult as Result,
     approval_link_scenarios::{
-        ApprovalLinkFixture, EnrollmentLoginEnd, heartbeat, held_start, raise, read_request,
-        receive_decision, register_run, renew, require_receipt, stop, stop_request,
+        ApprovalLinkFixture, EnrollmentLoginEnd, bound_provider, heartbeat, provider_ask, raise,
+        read_request, receive_decision, register_run, renew, require_receipt, seeded_allow,
+        seeded_decided, stop, stop_request,
     },
+    session_link_scenarios::SESSION_WORKSPACE,
 };
 
 use super::approval_socket::{DECIDE, PersonApprovalSocket};
@@ -104,13 +106,24 @@ pub async fn check_decision_race(
         register_run(&mut socket, organization, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    let request = held_start(&target.router_run, 0)?;
+    let provider = bound_provider(&mut socket, organization).await?;
+    let request = provider_ask(&target.router_run, &provider, 0)?;
     let receipt = require_receipt(raise(&mut socket, organization, request.clone()).await?)?;
     assert_eq!(
         read_request(link, &request).await?,
         [text("waiting"), SqlValue::Null]
     );
     publish_person_floors(fixture, organization.as_str()).await?;
+    // The Owner decides only in a workspace they joined (`initiative/D123`). They join on
+    // their own connection before the race, so the held decide is the only person turn.
+    fixture
+        .connect_person(&Person::witnessing_owner(
+            organization.as_str(),
+            link.now_seconds(),
+        )?)
+        .await?
+        .join_as_owner(organization.as_str(), SESSION_WORKSPACE)
+        .await?;
     if matches!(competitor, DecisionCompetitor::Deadline) {
         let deadline = receipt.window.deadline().timestamp();
         assert_eq!(deadline.rem_euclid(300), 0);
@@ -130,7 +143,7 @@ pub async fn check_decision_race(
     let person_starts_at = link.now_seconds();
     let owner = Person::owner(organization.as_str(), person_starts_at)?;
     let operation = fresh_request_id(person_starts_at)?;
-    let answer = json!({"kind": "unprovenCall", "decision": "allow"});
+    let answer = serde_json::to_value(seeded_allow()?)?;
     let body = json!({
         "requestId": request.request_id(), "operationId": operation, "answer": answer,
     });
@@ -262,7 +275,7 @@ async fn run_competitor(
             let ending = match order {
                 DecisionRaceOrder::CompetitorFirst => StopReceiptEnding::Cancelled {
                     reason: CancelReason::Stopped {
-                        cause: HolderStopCause::CallWithdrawn,
+                        cause: HolderStopCause::TurnStopped,
                     },
                 },
                 DecisionRaceOrder::PersonFirst => StopReceiptEnding::DecidedEarlier {},
@@ -290,17 +303,14 @@ async fn run_competitor(
 }
 
 fn person_ending() -> Result<Ending> {
-    Ok(Ending::UnprovenCallDecided {
-        decision: SessionCallDecision::Allow,
-        person_id: OWNER.parse()?,
-    })
+    seeded_decided(OWNER.parse()?)
 }
 
 const fn ending_from_competitor(competitor: DecisionCompetitor) -> Ending {
     match competitor {
         DecisionCompetitor::Stop => Ending::Cancelled {
             reason: CancelReason::Stopped {
-                cause: HolderStopCause::CallWithdrawn,
+                cause: HolderStopCause::TurnStopped,
             },
         },
         DecisionCompetitor::Deadline => Ending::TimedOut {},

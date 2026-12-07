@@ -31,7 +31,7 @@ fn parent_session_calls_require_a_named_session_and_canonical_secret() {
             "decideApprovalAsSession",
             json!({
                 "requestId": RECORD, "operationId": SESSION,
-                "value": {"kind": "unprovenCall", "decision": "allow"},
+                "value": {"kind": "approval", "optionId": 1},
             }),
         ),
         inbound(

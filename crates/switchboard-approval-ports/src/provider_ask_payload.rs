@@ -24,21 +24,12 @@ pub enum ProviderAskEnding {
     },
 }
 
-/// The custody conversion rejects private endings outside the provider ask domain.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum InvalidProviderAskEnding {
-    #[error("the ending belongs to a held session call rather than a provider ask")]
-    HeldSessionCall,
-}
-
-impl TryFrom<PrivateEnding> for ProviderAskEnding {
-    type Error = InvalidProviderAskEnding;
-
-    fn try_from(ending: PrivateEnding) -> Result<Self, Self::Error> {
+/// Every private ending belongs to a provider ask (`initiative/D120`).
+impl From<PrivateEnding> for ProviderAskEnding {
+    fn from(ending: PrivateEnding) -> Self {
         match ending {
-            PrivateEnding::ProviderApproval { ending } => Ok(Self::ProviderApproval { ending }),
-            PrivateEnding::ProviderQuestion { ending } => Ok(Self::ProviderQuestion { ending }),
-            PrivateEnding::UnprovenCall { .. } => Err(InvalidProviderAskEnding::HeldSessionCall),
+            PrivateEnding::ProviderApproval { ending } => Self::ProviderApproval { ending },
+            PrivateEnding::ProviderQuestion { ending } => Self::ProviderQuestion { ending },
         }
     }
 }

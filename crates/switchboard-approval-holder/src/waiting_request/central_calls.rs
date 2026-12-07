@@ -1,10 +1,9 @@
 use super::{
-    Call, CallKey, CentralDuty, Effects, FamilyStopCause, LinkAttempt, LocalNegative,
-    MatchedRunRefusal, ProviderReply, RaiseRefusal, RequestFamily, RunAuthority, WaitEffect,
-    WaitError, WaitRefusal, WaitState,
+    Call, CallKey, CentralDuty, Effects, LinkAttempt, LocalNegative, MatchedRunRefusal,
+    ProviderReply, RaiseRefusal, RunAuthority, WaitEffect, WaitError, WaitRefusal, WaitState,
 };
 use approval_request_protocol::{
-    CallStopCause, ProviderStopCause, RaiseReply, RunRefusal, StopReply, StopRequest,
+    ProviderStopCause, RaiseReply, RunRefusal, StopReply, StopRequest,
 };
 use state_machine_core::TransitionError;
 
@@ -46,7 +45,7 @@ impl<Responder: Clone + Eq, Connection: Clone + Eq> WaitState<Responder, Connect
         }
     }
 
-    pub(super) fn begin_stop(&mut self, cause: FamilyStopCause) -> Result<(), WaitError> {
+    pub(super) fn begin_stop(&mut self, cause: ProviderStopCause) -> Result<(), WaitError> {
         match &self.central {
             CentralDuty::Unsent => {
                 self.central = CentralDuty::Refusing;
@@ -77,24 +76,13 @@ impl<Responder: Clone + Eq, Connection: Clone + Eq> WaitState<Responder, Connect
         Ok(())
     }
 
-    fn stop_request(&self, cause: FamilyStopCause) -> Result<StopRequest, WaitError> {
+    fn stop_request(&self, cause: ProviderStopCause) -> Result<StopRequest, WaitError> {
         let frozen = self.frozen.as_ref().ok_or(TransitionError::Stale)?;
-        let request_id = frozen.body.request_id().clone();
-        let router_run = frozen.body.router_run().clone();
-        let contents_digest = frozen.digest.clone();
-        Ok(match cause {
-            FamilyStopCause::Call(cause) => StopRequest::UnprovenCall {
-                request_id,
-                router_run,
-                contents_digest,
-                cause,
-            },
-            FamilyStopCause::Provider(cause) => StopRequest::Provider {
-                request_id,
-                router_run,
-                contents_digest,
-                cause,
-            },
+        Ok(StopRequest::Provider {
+            request_id: frozen.body.request_id().clone(),
+            router_run: frozen.body.router_run().clone(),
+            contents_digest: frozen.digest.clone(),
+            cause,
         })
     }
 
@@ -238,15 +226,7 @@ impl<Responder: Clone + Eq, Connection: Clone + Eq> WaitState<Responder, Connect
             refusal,
         )))?;
         if refusal == RaiseRefusal::TooManyOutstanding && self.earlier_raise_may_be_admitted {
-            let cause = match self.family {
-                RequestFamily::ProviderAsk => {
-                    FamilyStopCause::Provider(ProviderStopCause::HolderRefusedLocally)
-                }
-                RequestFamily::HeldCall => {
-                    FamilyStopCause::Call(CallStopCause::HolderRefusedLocally)
-                }
-            };
-            self.owe_stop(self.stop_request(cause)?);
+            self.owe_stop(self.stop_request(ProviderStopCause::HolderRefusedLocally)?);
         } else {
             self.central = CentralDuty::Refusing;
         }
@@ -275,11 +255,6 @@ impl<Responder: Clone + Eq, Connection: Clone + Eq> WaitState<Responder, Connect
         let CentralDuty::Stopping {
             request:
                 StopRequest::Provider {
-                    request_id,
-                    contents_digest,
-                    ..
-                }
-                | StopRequest::UnprovenCall {
                     request_id,
                     contents_digest,
                     ..

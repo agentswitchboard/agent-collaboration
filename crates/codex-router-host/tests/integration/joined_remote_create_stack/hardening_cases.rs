@@ -348,7 +348,8 @@ async fn originating_person_ws_disconnect_frees_unconsumed_grant_before_mac_b_re
 
     // Open a raw Owner CLI Person WebSocket so we can cleanly disconnect it mid-flight.
     let now = stack.clock.utc_now().timestamp();
-    let mut person = Person::owner(ORGANIZATION, now).unwrap();
+    // Owner CreateSession requires the Owner-only `workspace:joinAny` (DEL-04).
+    let mut person = Person::witnessing_owner(ORGANIZATION, now).unwrap();
     person.second_factor_at = Some(now - 30);
     let bearer = client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap();
     let mut ws_req = format!(

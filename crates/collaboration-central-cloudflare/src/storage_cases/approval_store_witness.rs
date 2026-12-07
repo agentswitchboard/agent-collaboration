@@ -419,18 +419,14 @@ async fn apply_fixture_sql(
                     "UPDATE approval_lifecycle_requests SET request_kind='provider_question' WHERE request_id=?1"
                 }
                 StoredCorruption::EndingBinding => {
-                    // Both decision families project to the same compact ending.
-                    "UPDATE approval_lifecycle_requests SET ending_json=json_set(ending_json,'$.ending',
-                       json_object('kind','unprovenCall','ending',
-                         json_object('kind','decided','decision','allow',
-                                   'personId',json_extract(ending_json,'$.ending.ending.by.personId'))))
-                     WHERE request_id=?1"
+                    // A well-formed ending frame bound to another request.
+                    "UPDATE approval_lifecycle_requests SET ending_json=json_set(ending_json,'$.requestId','019ac19f-aa00-7000-8000-00000000ffff') WHERE request_id=?1"
                 }
-                StoredCorruption::ProviderMarkerWithCallCause => {
+                StoredCorruption::UnknownStopCause => {
                     "UPDATE approval_lifecycle_requests SET stop_cause='call_withdrawn' WHERE request_id=?1 AND stop_family='provider'"
                 }
-                StoredCorruption::CallMarkerWithProviderCause => {
-                    "UPDATE approval_lifecycle_requests SET stop_cause='ask_replaced' WHERE request_id=?1 AND stop_family='unproven_call'"
+                StoredCorruption::RetiredStopFamily => {
+                    "UPDATE approval_lifecycle_requests SET stop_family='unproven_call' WHERE request_id=?1 AND stop_family='provider'"
                 }
             };
             sqlx::query(sql)

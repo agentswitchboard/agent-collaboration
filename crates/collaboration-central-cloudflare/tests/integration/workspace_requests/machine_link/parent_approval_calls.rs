@@ -29,7 +29,6 @@ cases! {
     decide_already_decided => DecideAlreadyDecided,
     decide_at_deadline => DecideTooLate,
     decide_requires_person => DecidePersonRequired,
-    decide_held_requires_person => DecideHeldPersonRequired,
     decide_invalid => DecideInvalid,
     decide_not_visible => DecideNotVisible,
     decide_operation_conflict => DecideConflict,
@@ -187,7 +186,6 @@ macro_rules! proof_cases {
   };
 }
 proof_cases! {
-  held_start_and_ending_require_a_person => HeldOperations,
   restricted_answers_precede_conflicts_and_write_nothing => RestrictedAnswers,
   provider_question_returns_and_delivers_validated_answer => ProviderQuestion,
   list_continues_on_real_cursor => ListContinuation,

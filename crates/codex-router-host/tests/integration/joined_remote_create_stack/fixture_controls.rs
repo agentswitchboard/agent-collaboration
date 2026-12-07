@@ -199,6 +199,17 @@ impl TwoMacRemoteCreateStack {
             ],
         )
         .await;
+        // The Owner has joined every seeded workspace (`JoinWorkspaceAsOwner`), so a case
+        // varies only the machine's allowance (DEL-04 checks membership first).
+        self.exec_central_sql(
+            "INSERT INTO workspace_members (membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,removed_at,removed_by_person_id,created_at,updated_at) VALUES ('019f0000-0000-7000-8000-'||substr(?1,25,12),?1,?2,'workspace_manager','active',1,'owner_self_join',?2,NULL,NULL,?3,?3)",
+            vec![
+                SqlValue::Text(workspace_id.to_string()),
+                SqlValue::Text(collaboration_central_conformance::signin_fixtures::OWNER.to_owned()),
+                SqlValue::Text(now.to_owned()),
+            ],
+        )
+        .await;
         if let Some(machine_id) = allow_machine {
             self.exec_central_sql(
                 "INSERT INTO login_machine_allowances (allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) VALUES (substr(?1,25,8)||'-'||substr(?1,33,4)||'-7000-8000-'||substr(?2,25,12),?1,?2,'active','fixture','person',?3,?3)",

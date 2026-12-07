@@ -105,7 +105,7 @@ async fn refusal_on_replay_reports_unknown_and_recovers_with_the_same_operation(
         person.revision = claims_revision.load(Ordering::Acquire);
     })
     .await;
-    let request = fixture.seed().await.held;
+    let request = fixture.seed().await.second;
     let operation = fixture.operation();
     let runtime = fixture
         .central
@@ -121,7 +121,8 @@ async fn refusal_on_replay_reports_unknown_and_recovers_with_the_same_operation(
     let args = [
         "decide",
         request.as_str(),
-        "--allow",
+        "--option",
+        "1",
         "--operation",
         operation.as_str(),
     ];
@@ -153,7 +154,7 @@ async fn refusal_on_replay_reports_unknown_and_recovers_with_the_same_operation(
         format!(
             "Outcome unknown for operation {operation}. Cause: refused on replay: CentralFault.\n\
          Retry with the same operation ID and answer:\n\
-         codex-router central approvals decide --target='fixture'\\''s target.json' {request} --allow --operation {operation}\n"
+         codex-router central approvals decide --target='fixture'\\''s target.json' {request} --option 1 --operation {operation}\n"
         )
     );
     assert_eq!(
@@ -182,7 +183,8 @@ async fn refusal_on_replay_reports_unknown_and_recovers_with_the_same_operation(
         &[
             "decide",
             request.as_str(),
-            "--allow",
+            "--option",
+            "1",
             "--operation",
             operation.as_str(),
             "--json",
@@ -206,13 +208,14 @@ async fn real_central_refusal_reports_the_reason_without_retry_guidance() {
             .retain(|grant| grant != "approval:decide");
     })
     .await;
-    let request = fixture.seed().await.held;
+    let request = fixture.seed().await.second;
     let operation = fixture.operation();
     let mut client = fixture.signin.client();
     let mut args = vec![
         "decide",
         request.as_str(),
-        "--allow",
+        "--option",
+        "1",
         "--operation",
         operation.as_str(),
     ];
@@ -254,8 +257,8 @@ async fn committed_decide_with_an_invalid_reply_reports_unknown_and_recovers() {
         ),
         (
             ApprovalRelayFault::WrongDecideReply,
-            &offers.held,
-            &["--allow"][..],
+            &offers.second,
+            &["--option", "1"][..],
         ),
     ] {
         let operation = fixture.operation();
@@ -326,8 +329,9 @@ async fn real_upgrade_refusal_reports_decision_was_not_sent() {
     let result = run(
         command(&[
             "decide",
-            offers.held.as_str(),
-            "--allow",
+            offers.second.as_str(),
+            "--option",
+            "1",
             "--operation",
             operation.as_str(),
             "--json",

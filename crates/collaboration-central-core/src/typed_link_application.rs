@@ -42,24 +42,14 @@ impl From<TypedCallResult<CentralCallReply>> for CentralCallWork {
     }
 }
 
+/// A fixture person's decision on a provider approval; it always chooses offered option 1.
 #[cfg(feature = "test-support")]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FixtureApprovalDecision {
-    #[serde(default)]
-    pub answer: FixtureApprovalAnswer,
     pub request_id: workspace_ids::ApprovalRequestId,
     pub operation_id: workspace_ids::RequestId,
     pub person_id: workspace_ids::PersonId,
-}
-
-#[cfg(feature = "test-support")]
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FixtureApprovalAnswer {
-    #[default]
-    HeldStart,
-    ProviderApproval,
 }
 
 /// The host holds the organization turn while using this physical socket's binding.

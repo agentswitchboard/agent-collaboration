@@ -1,6 +1,6 @@
 //! Observe each committed person decision through the real machine holder link.
 
-use approval_request_protocol::{Ending, SessionCallDecision};
+use approval_request_protocol::Ending;
 use central_storage::{SqlValue, Statement};
 use serde_json::{Value, json};
 
@@ -13,6 +13,7 @@ use crate::{
     approval_link_scenarios::{
         ApprovalLinkFixture, heartbeat, receive_decision, registered_waiting_request,
     },
+    session_link_scenarios::SESSION_WORKSPACE,
     signin_fixtures::{
         POLICY,
         approval_socket::{self, PersonApprovalEndpoint, SocketApprovalReply},
@@ -28,11 +29,11 @@ pub async fn check_socket_holder_delivery(
     let (target, mut holder, request) = registered_waiting_request(fixture).await?;
     let organization = target.organization_id.as_str();
     let now = fixture.now_seconds();
-    let person = Person::owner(organization, now)?;
+    let person = Person::witnessing_owner(organization, now)?;
     publish_floors(organization, &post).await?;
 
     let operation = fresh_request_id(now)?;
-    let answer = AnswerClass::HeldStartAllow.answer();
+    let answer = AnswerClass::Once.answer();
     let body = json!({"requestId":request.request_id(),"operationId":operation,"answer":answer});
     for (call, input) in [
         (approval_socket::LIST, json!({"filter":"all"})),
@@ -58,6 +59,10 @@ pub async fn check_socket_holder_delivery(
     }
 
     let mut socket = endpoint.connect(&person).await?;
+    // The Owner decides only in a workspace they joined (`initiative/D123`).
+    socket
+        .join_as_owner(organization, SESSION_WORKSPACE)
+        .await?;
     let first = socket
         .call(approval_socket::DECIDE, organization, &body)
         .await?
@@ -127,13 +132,17 @@ async fn check_publication_failure(
 ) -> ConformanceResult<()> {
     let (target, mut socket, request) = registered_waiting_request(fixture).await?;
     let organization = target.organization_id.as_str();
-    let owner = Person::owner(organization, NOW_SECONDS)?;
+    let owner = Person::witnessing_owner(organization, NOW_SECONDS)?;
     publish_floors(organization, &post).await?;
 
-    let answer = AnswerClass::HeldStartAllow.answer();
+    let answer = AnswerClass::Once.answer();
     let operation = fresh_request_id(NOW_SECONDS)?;
     let body = json!({"requestId":request.request_id(),"operationId":operation,"answer":answer});
     let mut person_socket = endpoint.connect(&owner).await?;
+    // Join before arming the publication failure, so only the decision is cut.
+    person_socket
+        .join_as_owner(organization, SESSION_WORKSPACE)
+        .await?;
     before_decide().await?;
     assert_eq!(
         person_socket
@@ -172,10 +181,7 @@ async fn check_publication_failure(
 }
 
 fn person_ending() -> ConformanceResult<Ending> {
-    Ok(Ending::UnprovenCallDecided {
-        decision: SessionCallDecision::Allow,
-        person_id: OWNER.parse()?,
-    })
+    crate::approval_seed::seeded_decided(OWNER.parse()?)
 }
 
 async fn publish_floors(
