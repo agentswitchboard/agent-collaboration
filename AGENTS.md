@@ -42,7 +42,7 @@ After reducing cycles or their edges, update `architecture/module-cycle-baseline
    - Used by two or more packages: it lives in a named support crate (`*-test-support`, `publish = false`), or behind the owning crate's non-default `test-support` feature when it needs that crate's internals.
    - Never `#[path]` into another crate.
 3. **Production never sees test support.**
-   - A support crate or `test-support` feature appears only in `[dev-dependencies]`, or in another test-support crate.
+   - A support crate or `test-support` feature appears only in `[dev-dependencies]`, or in another test-support crate. See the [exception in REVIEW.md](REVIEW.md#core-blocking-invariants).
    - A test never widens a production API (no `pub` added only for a test).
 4. **Layout.**
    - Every package sets `autotests = false`.

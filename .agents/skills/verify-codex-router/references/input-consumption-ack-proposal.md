@@ -10,7 +10,7 @@ inspected for this proposal; that read is not a declared S4 observation target.
 ## Home and lifetime
 
 Producer DTO/sink:
-`crates/agent-collaboration-tui/src/input_dispatch_receipt.rs`, gated entirely by
+`crates/agent-collaboration-tui/src/input/input_dispatch_receipt.rs`, gated entirely by
 the verification `test-support` feature. The real
 `input_owner.rs::InputOwner` terminal-event closure owns publication, after
 `route_event` and its `on_routed` callback have returned. It writes one complete,

@@ -1,16 +1,18 @@
 # Typed provider callbacks
 
+**Legacy joined route unavailable on this tree.** The old driver still calls `question_list`, `approval_list`, `question_answer` and `approval_decide`, which the current MCP catalog's retirement check excludes. The expected proof remains; the historical plan and commands below are for interpreting retained evidence, not for driving a current Host.
+
 Expected: genuine Question/Approval emission → actual Session test decision → provider callback/tool/turn settlement → typed SQLite terminal/revisions → identical owning-Host reopen. Automated test decisions are not Human decisions. The Claude journey was observed on Sunclaw through successful owning reopen. The final portable parameterized cold entry and Cursor route remain draft until driven.
 
-The real Claude Question path is `AskUserQuestion` → installed ACP adapter `handleAskUserQuestion` → `elicitation/create` → `ProviderFormElicitationHandler` → `HostInteractionPort` → typed broker. Router advertises form elicitation in `provider_initialize_request.rs`. The adapter adds an optional `question_0_custom` text field next to the single-choice field; answering an offered option may omit that text field.
+For current source inspection, ACP forms enter `ProviderFormElicitationHandler` in `crates/acp-client-runtime/src/agent_session_client/provider_form_elicitation.rs`. Permission requests enter `crates/acp-client-runtime/src/agent_session_client/external_approval_dispatch.rs`. Both can hand translated asks to the bound custody scope in `crates/acp-client-runtime/src/approval_bridge/attachment.rs`. This is not evidence that the old broker, decision route or owning-Host reopen survives. The historical Claude adapter added an optional `question_0_custom` field next to the single-choice field; answering an offered option could omit it.
 
-The broker validates and sends Question responses before persisting them; Approval persists before sending the selected option. A public acknowledgement or terminal SQLite row alone does not prove callback consumption. Sources: `crates/acp-client-runtime/src/agent_session_client/{provider_form_elicitation,external_approval_dispatch}.rs`, `crates/codex-router-host/src/acp_interaction_port.rs`, and `crates/collaboration-service/src/interaction_broker/typed_interactions.rs`.
+The historical broker ordering was Question response before persistence and Approval persistence before response. See [R4 and R7 of the interaction SQLite specification](../../../../docs/specs/2026-10-04-interaction-sqlite/specification.md) for that oracle. A public acknowledgement or terminal SQLite row alone does not prove callback consumption. Do not infer the old ordering or the governing actor/target ruling from today's custody code.
 
 ## Bind a real Approver
 
 Use a genuine Router-owned provider Session on this same debug Host as the test Approver. Retain its returned exact SessionRef and current binding. Configure a harmless no-tools response to notices through supported provider operations. The test driver acts explicitly as that actual Session. Do not relabel a production native Session ID with this debug service: the first such route produced a real Question immediately cancelled `approverUnreachable`. Native session inspection does not establish notice reachability.
 
-Typed notices are stored pushes delivered through `typed_interaction_notice.rs`; `session_message_route_composition.rs` installs the provider ACP route. `ProviderAcpDeliveryRoute` claims only actual provider session records, checks live ownership/settings, and submits or steers the prepared notice through its real runtime. Stop at unsupported/ambiguous routing before another model prompt. No product repair or new transport follows from this recipe.
+The retired typed notice module is not a current source anchor. `crates/codex-router-host/src/session_message_route_composition.rs` assembles the generic provider ACP message route; that wiring is not a replacement proof for delivery of the old typed notices. No product repair or new transport follows from this recipe.
 
 ## One fresh requester journey
 
