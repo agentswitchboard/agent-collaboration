@@ -316,11 +316,16 @@ async fn whoami_names_the_enrollment_state_and_still_succeeds_when_the_mac_is_no
         text.contains("\ndm address: unavailable: This Mac is not enrolled.\n"),
         "{text}"
     );
-    // Without a dm address and without a registered endpoint, nothing can reach the session.
+    // An unavailable dm address says nothing about direct messages; only the endpoint
+    // limitation is stated.
     assert!(
         text.trim_end().ends_with(
-            "note: endpoint codex-local is not registered with this Router; others cannot deliver to this session"
+            "note: endpoint codex-local is not registered with this Router; conversation prompts addressed to this endpoint cannot reach this session"
         ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("others cannot deliver to this session"),
         "{text}"
     );
     api.stop().await.unwrap();
@@ -384,11 +389,10 @@ async fn whoami_against_a_router_without_the_address_tool_reports_it_outdated() 
             .contains("unknown tool message_address"),
         "{record}"
     );
-    let calls = tokio::time::timeout(std::time::Duration::from_secs(5), calls)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    // The stand-in ends once it has answered its three replies. The CLI has exited, and the
+    // routerOutdated reason above shows it received the third answer, so this join cannot
+    // wait on a call that never came; no wall-clock bound is needed.
+    let calls = calls.await.unwrap().unwrap();
     assert_eq!(
         calls,
         vec![
