@@ -1,0 +1,250 @@
+#![forbid(unsafe_code)]
+//! Wake handover across managed ACP, Codex app-server and Claude Code peer: the guard is
+//! checked once, the first harness that runs the session answers, and no other is asked.
+
+use super::*;
+use std::sync::Mutex;
+
+use router_clock::RuntimeClock;
+
+use switchboard_message_custody::wake_handover::MessageDelivery;
+
+use crate::{
+    claude_peer_notice_delivery::ClaudePeerWakeAdapter,
+    push_delivery_test_support::{
+        GENERATION, MACHINE, OTHER_MACHINE, PeerRegistry, RecordingPeerWriter, ScriptedProof,
+        manual_clock, supervisor_without_sessions, wake_request,
+    },
+};
+
+type Log = Arc<Mutex<Vec<&'static str>>>;
+
+struct ScriptedTier {
+    name: &'static str,
+    answer: WakeTierOutcome,
+    asked: Log,
+}
+
+impl WakeDeliveryTier for ScriptedTier {
+    fn offer_wake<'call>(
+        &'call self,
+        _request: &'call WakeDeliveryRequest,
+    ) -> WakeTierFuture<'call> {
+        self.asked.lock().expect("asked lock").push(self.name);
+        let answer = self.answer;
+        Box::pin(async move { answer })
+    }
+}
+
+fn tier(asked: &Log, name: &'static str, answer: WakeTierOutcome) -> Arc<dyn WakeDeliveryTier> {
+    Arc::new(ScriptedTier {
+        name,
+        answer,
+        asked: asked.clone(),
+    })
+}
+
+fn composite(proof: ScriptedProof, tiers: WakeDeliveryTiers) -> CompositeWakeDeliveryPort {
+    CompositeWakeDeliveryPort::new(MACHINE.parse().expect("machine"), Arc::new(proof), tiers)
+}
+
+fn asked(log: &Log) -> Vec<&'static str> {
+    log.lock().expect("asked lock").clone()
+}
+
+const ACCEPTED: WakeTierOutcome = WakeTierOutcome::Handled(Ok(WakeHandoverOutcome::Accepted {
+    accepted_at: chrono::DateTime::UNIX_EPOCH,
+}));
+const BUSY: WakeTierOutcome = WakeTierOutcome::Handled(Ok(WakeHandoverOutcome::Deferred));
+
+#[tokio::test]
+async fn guarded_wakes_require_the_current_central_session_and_distinguish_unavailability() {
+    let machine = MACHINE.parse().expect("machine");
+    let mut request = wake_request(MessageDelivery::Auto, true);
+    let unknown = Err(WakeHandoverOutcome::Refused(MessageRefusal::UnknownSession));
+    for (proof, expected) in [
+        (ScriptedProof::Issued(GENERATION), Ok(())),
+        (ScriptedProof::Issued(OTHER_MACHINE), unknown),
+        (ScriptedProof::None, unknown),
+        (
+            ScriptedProof::Unavailable,
+            Err(WakeHandoverOutcome::Deferred),
+        ),
+    ] {
+        assert_eq!(check_generation(&machine, &proof, &request).await, expected);
+    }
+    request.generation_guard = None;
+    assert_eq!(
+        check_generation(&machine, &ScriptedProof::Unavailable, &request).await,
+        Ok(())
+    );
+    assert_eq!(
+        check_generation(
+            &OTHER_MACHINE.parse().expect("machine"),
+            &ScriptedProof::None,
+            &request
+        )
+        .await,
+        unknown
+    );
+}
+
+#[tokio::test]
+async fn a_stale_generation_guard_refuses_the_wake_before_any_harness_is_asked() {
+    for delivery in [MessageDelivery::Auto, MessageDelivery::Steer] {
+        let log = Log::default();
+        let port = composite(
+            ScriptedProof::Issued(OTHER_MACHINE),
+            WakeDeliveryTiers {
+                managed_acp: Some(tier(&log, "acp", WakeTierOutcome::NotMine)),
+                codex_app_server: tier(&log, "codex", ACCEPTED),
+                claude_peer: tier(&log, "claude", ACCEPTED),
+            },
+        );
+        assert_eq!(
+            port.deliver_wake(wake_request(delivery, true)).await,
+            Ok(WakeHandoverOutcome::Refused(MessageRefusal::UnknownSession))
+        );
+        assert!(asked(&log).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn the_first_harness_that_runs_the_session_answers_for_the_wake() {
+    use WakeTierOutcome::NotMine;
+    let uncertain = WakeTierOutcome::Handled(Err(WakeHandoverUncertain));
+    let accepted = Ok(WakeHandoverOutcome::Accepted {
+        accepted_at: chrono::DateTime::UNIX_EPOCH,
+    });
+    let deferred = Ok(WakeHandoverOutcome::Deferred);
+    for (acp, codex, claude, expected_asked, expected) in [
+        (ACCEPTED, NotMine, ACCEPTED, vec!["acp"], accepted),
+        (BUSY, ACCEPTED, ACCEPTED, vec!["acp"], deferred),
+        (NotMine, ACCEPTED, ACCEPTED, vec!["acp", "codex"], accepted),
+        (
+            NotMine,
+            uncertain,
+            ACCEPTED,
+            vec!["acp", "codex"],
+            Err(WakeHandoverUncertain),
+        ),
+        (
+            NotMine,
+            NotMine,
+            ACCEPTED,
+            vec!["acp", "codex", "claude"],
+            accepted,
+        ),
+        (
+            NotMine,
+            NotMine,
+            NotMine,
+            vec!["acp", "codex", "claude"],
+            deferred,
+        ),
+    ] {
+        let log = Log::default();
+        let port = composite(
+            ScriptedProof::Issued(GENERATION),
+            WakeDeliveryTiers {
+                managed_acp: Some(tier(&log, "acp", acp)),
+                codex_app_server: tier(&log, "codex", codex),
+                claude_peer: tier(&log, "claude", claude),
+            },
+        );
+        assert_eq!(
+            port.deliver_wake(wake_request(MessageDelivery::Auto, true))
+                .await,
+            expected
+        );
+        assert_eq!(asked(&log), expected_asked);
+    }
+}
+
+#[tokio::test]
+async fn without_managed_providers_codex_is_asked_first_and_then_the_terminal() {
+    let log = Log::default();
+    let port = composite(
+        ScriptedProof::None,
+        WakeDeliveryTiers {
+            managed_acp: None,
+            codex_app_server: tier(&log, "codex", WakeTierOutcome::NotMine),
+            claude_peer: tier(&log, "claude", ACCEPTED),
+        },
+    );
+    assert!(matches!(
+        port.deliver_wake(wake_request(MessageDelivery::Steer, false))
+            .await,
+        Ok(WakeHandoverOutcome::Accepted { .. })
+    ));
+    assert_eq!(asked(&log), vec!["codex", "claude"]);
+}
+
+fn claude_tier(
+    registry: &PeerRegistry,
+    writer: Arc<RecordingPeerWriter>,
+) -> Arc<ClaudePeerWakeAdapter> {
+    Arc::new(ClaudePeerWakeAdapter::new(
+        registry.terminals(writer, manual_clock()),
+        "Build Mac".to_owned().try_into().expect("machine label"),
+    ))
+}
+
+/// The overlap: a managed ACP Claude session also appears in `~/.claude/sessions`.
+#[tokio::test]
+async fn a_busy_managed_acp_owner_keeps_its_wake_even_when_its_terminal_record_is_writable() {
+    let registry = PeerRegistry::writable();
+    for delivery in [MessageDelivery::Auto, MessageDelivery::Steer] {
+        // Arrange: ACP answers for its session while busy or cancelling.
+        let writer = RecordingPeerWriter::written();
+        let log = Log::default();
+        let port = composite(
+            ScriptedProof::Issued(GENERATION),
+            WakeDeliveryTiers {
+                managed_acp: Some(tier(&log, "acp", BUSY)),
+                codex_app_server: tier(&log, "codex", ACCEPTED),
+                claude_peer: claude_tier(&registry, writer.clone()),
+            },
+        );
+        // Act
+        let outcome = port.deliver_wake(wake_request(delivery, true)).await;
+        // Assert: deferred for a later mark; the terminal socket is never written.
+        assert_eq!(outcome, Ok(WakeHandoverOutcome::Deferred));
+        assert_eq!(asked(&log), vec!["acp"]);
+        assert!(writer.writes().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_supervisor_without_the_session_lets_the_wake_reach_the_open_terminal() {
+    // Arrange: real managed ACP tier (no owner), scripted Codex not running, real
+    // terminal tier over a writable registry record.
+    let (_store, supervisor) = supervisor_without_sessions().await;
+    let registry = PeerRegistry::writable();
+    let writer = RecordingPeerWriter::written();
+    let log = Log::default();
+    let port = composite(
+        ScriptedProof::Issued(GENERATION),
+        WakeDeliveryTiers {
+            managed_acp: Some(supervisor.wake_delivery_tier(
+                MACHINE.parse().expect("machine"),
+                "Build Mac".to_owned().try_into().expect("machine label"),
+            )),
+            codex_app_server: tier(&log, "codex", WakeTierOutcome::NotMine),
+            claude_peer: claude_tier(&registry, writer.clone()),
+        },
+    );
+    // Act
+    let outcome = port
+        .deliver_wake(wake_request(MessageDelivery::Steer, true))
+        .await;
+    // Assert
+    assert_eq!(
+        outcome,
+        Ok(WakeHandoverOutcome::Accepted {
+            accepted_at: manual_clock().utc_now()
+        })
+    );
+    assert_eq!(asked(&log), vec!["codex"]);
+    assert_eq!(writer.writes().len(), 1);
+}
