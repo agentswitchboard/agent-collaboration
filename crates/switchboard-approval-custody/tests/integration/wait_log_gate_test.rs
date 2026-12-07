@@ -50,6 +50,35 @@ fn no_raise_reaches_the_link_until_the_wait_record_is_forced_even_across_a_recon
 }
 
 #[test]
+fn the_forced_record_names_the_asks_turn_and_the_tool_call_it_is_about() {
+    let rig = TestRig::new(74);
+    rig.make_ready(1);
+    let (_tool_wait, tool_ask) =
+        rig.make_tool_ask(rig.binding.clone(), "About a tool", "agent-tool-call-7");
+    let tool_turn = tool_ask.scope().turn_id().as_str().to_owned();
+    let (_form_wait, form_ask) = rig.make_ask(rig.binding.clone(), "A form names no tool");
+    let form_turn = form_ask.scope().turn_id().as_str().to_owned();
+
+    rig.service.admit_ask(tool_ask);
+    rig.service.admit_ask(form_ask);
+    let links = rig.wait_log.opened_links.lock().expect("lock").clone();
+
+    assert_eq!(
+        links,
+        [
+            switchboard_approval_custody::WaitLogLink {
+                turn_id: tool_turn,
+                item_id: Some("agent-tool-call-7".to_owned()),
+            },
+            switchboard_approval_custody::WaitLogLink {
+                turn_id: form_turn,
+                item_id: None,
+            },
+        ]
+    );
+}
+
+#[test]
 fn a_wait_whose_record_could_not_be_saved_is_never_forwarded_and_is_refused_locally() {
     let rig = TestRig::new(72);
     rig.wait_log.hold();

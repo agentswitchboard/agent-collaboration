@@ -58,13 +58,14 @@ where
             Ok(wait) => {
                 state.insert_wait(
                     ask.waiting_request.clone(),
-                    WaitEntry::new(wait, Some(ask.request_id.clone()), None).awaiting_force(),
+                    WaitEntry::new(wait, Some(ask.request_id.clone()), None)
+                        .awaiting_force(ask.link.clone()),
                 );
                 state.forces_due.push(DueWaitForce {
                     waiting_request: ask.waiting_request,
                     private_ref: ask.request_id,
                     session: ask.session,
-                    turn_id: ask.turn_id,
+                    link: ask.link,
                     router_run: router_run.clone(),
                 });
             }

@@ -1,11 +1,19 @@
 //! The session log's half of an approval wait (R49): custody forces the log's record of an
 //! exact wait before the link is ever offered it, and records its close.
 //!
-//! The log keeps only our private reference, the turn, the session and the local state;
-//! never the offer, the answer, the agent's callback, a secret or who may answer.
+//! The log keeps only our private reference, the turn and item, the session and the local
+//! state; never the offer, the answer, the agent's callback, a secret or who may answer.
 
 use switchboard_approval_ports::WaitingRequestId;
 use workspace_ids::{ApprovalRequestId, RouterRunId};
+
+/// What a wait's open and close records name besides our private reference (R49).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WaitLogLink {
+    pub turn_id: String,
+    /// The agent's tool call the wait is about; `None` for an ask that names none (a form).
+    pub item_id: Option<String>,
+}
 
 /// One wait whose open custody asks the log to force.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -15,8 +23,15 @@ pub struct WaitLogOpen<Association> {
     /// Our private reference to the request.
     pub private_ref: ApprovalRequestId,
     pub session: Association,
-    pub turn_id: String,
+    pub link: WaitLogLink,
     pub router_run: RouterRunId,
+}
+
+/// One forced wait that ended on this Mac; its close names the same turn and item.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WaitLogClose {
+    pub private_ref: ApprovalRequestId,
+    pub link: WaitLogLink,
 }
 
 /// The log's answer to one open-force. An uncertain commit is matched by the exact record
@@ -33,7 +48,7 @@ pub enum WaitForceOutcome {
 /// the open's outcome arrives later through [`ApprovalWaitForceCallbacks::on_wait_forced`].
 pub trait ApprovalWaitLogPort<Association>: Send + Sync {
     fn force_wait_open(&self, open: WaitLogOpen<Association>);
-    fn record_wait_closed(&self, private_ref: ApprovalRequestId);
+    fn record_wait_closed(&self, close: WaitLogClose);
 }
 
 /// Custody's side of the open-force: the log reports each outcome here.

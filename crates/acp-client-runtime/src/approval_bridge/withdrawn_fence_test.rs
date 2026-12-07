@@ -347,6 +347,7 @@ async fn assert_already_withdrawn(
                                         incarnation: context.incarnation,
                                         generation: context.generation,
                                         turn,
+                                        tool_call: None,
                                         sdk_id,
                                         callback_claims: claims,
                                         is_batch,

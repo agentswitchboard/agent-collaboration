@@ -10,7 +10,7 @@ use sqlx::{Row, SqliteConnection};
 use switchboard_session_payloads::ItemId;
 
 use crate::{
-    SessionLogIdMint, SessionLogKey, SessionLogStoreError,
+    SessionLogHistoryId, SessionLogIdMint, SessionLogKey, SessionLogStoreError,
     schema::{DraftEncoding, DraftLayout, DraftPart, ItemState, decode_kind},
 };
 
@@ -18,6 +18,9 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DraftRowInput {
     pub session_key: SessionLogKey,
+    /// The history the text was taken in. A row for a history the session no longer has is
+    /// refused, even when its item and revision would fit the new one.
+    pub history_id: SessionLogHistoryId,
     pub item_id: ItemId,
     pub part: DraftPart,
     pub attempt: u32,
@@ -36,6 +39,8 @@ pub struct DraftRowInput {
 pub enum DraftRefusal {
     #[error("the session has no log")]
     UnknownSession,
+    #[error("the draft was taken in a history the session no longer has")]
+    ReplacedHistory,
     #[error("the item is not open in the session's current history")]
     ItemNotOpen,
     #[error("the draft is from an older attempt than the journal's")]
@@ -115,6 +120,9 @@ pub(crate) async fn save_draft_row(
     let Some(history_id) = current_history(connection, &input.session_key).await? else {
         return Ok(Err(DraftRefusal::UnknownSession));
     };
+    if history_id != input.history_id.as_str() {
+        return Ok(Err(DraftRefusal::ReplacedHistory));
+    }
     let state: Option<String> = sqlx::query_scalar(
         "SELECT item_state FROM session_items WHERE history_id = ? AND item_id = ?",
     )

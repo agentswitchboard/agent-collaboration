@@ -26,13 +26,19 @@ async fn open_turn_item_and_wait(store: &mut SessionLogStore, key: &SessionLogKe
         payload: SessionLogEventPayload::ApprovalWaitOpened {
             private_ref: "wait-ref-1".to_owned(),
             turn_id: Some("turn-1".parse().expect("turn id")),
-            item_id: None,
+            item_id: Some("item-1".parse().expect("item id")),
         },
         context: SessionLogEventContext {
             router_run_id: Some("run-1".to_owned()),
             ..SessionLogEventContext::default()
         },
     };
+    let history_id = store
+        .head(key)
+        .await
+        .expect("head")
+        .expect("session")
+        .history_id;
     store
         .commit_group(
             &[
@@ -42,6 +48,7 @@ async fn open_turn_item_and_wait(store: &mut SessionLogStore, key: &SessionLogKe
                 },
                 SessionLogGroupMember::Draft(DraftRowInput {
                     session_key: key.clone(),
+                    history_id,
                     item_id: "item-1".parse().expect("item id"),
                     part: DraftPart::Text,
                     attempt: 1,
@@ -85,13 +92,16 @@ async fn a_restart_closes_each_open_turn_item_and_wait_once_with_the_last_saved_
             .collect::<Vec<_>>(),
         ["approvalWaitClosed", "itemInterrupted", "turnInterrupted"]
     );
-    assert!(matches!(
+    assert_eq!(
         events.first().map(|event| &event.record.payload),
-        Some(SessionLogEventPayload::ApprovalWaitClosed {
+        Some(&SessionLogEventPayload::ApprovalWaitClosed {
+            private_ref: "wait-ref-1".to_owned(),
+            turn_id: Some("turn-1".parse().expect("turn id")),
+            item_id: Some("item-1".parse().expect("item id")),
             local_state: WaitCloseState::Interrupted,
-            ..
-        })
-    ));
+        }),
+        "the repair's close names the same turn and item as the open"
+    );
     assert!(view.iter().all(|row| row.state == ItemState::Interrupted));
     assert!(view.iter().any(|row| matches!(
         &row.item.body,

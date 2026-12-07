@@ -31,8 +31,9 @@ use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_central_link::DialAddress;
 use switchboard_message_system::{CloseReport, test_support::KnownRecipient};
 use switchboard_session_log::{
-    ApprovalView, ApprovalViewEntry, CentralApprovalList, CentralApprovalState, SessionLogStore,
-    StoredApprovalWait, WaitLocalState, merge_approval_view,
+    ApprovalView, ApprovalViewEntry, CentralApprovalList, CentralApprovalState,
+    SessionLogEventPayload, SessionLogStore, StoredApprovalWait, WaitCloseState, WaitLocalState,
+    merge_approval_view,
 };
 use switchboard_session_registration::ApprovalSessionRecord;
 use workspace_ids::RequestId;
@@ -40,12 +41,14 @@ use workspace_ids::RequestId;
 use super::fixture::{AGENT_SESSION, JoinedApprovalStack};
 
 /// Text only the offer and the answer carry; none of it may reach the session log.
-const OFFER_TEXT: [&str; 4] = [
+const OFFER_TEXT: [&str; 3] = [
     "v26-offer-option-allow",
     "V26 offered allow label",
     "V26 offered tool title",
-    "v26-tool-call",
 ];
+
+/// The agent's own id for the tool call the wait is about: the wait's item in the log (R49).
+const TOOL_CALL: &str = "v26-tool-call";
 
 fn session_log_path(stack: &JoinedApprovalStack) -> PathBuf {
     stack.central.root_path().join("mac-session-log.sqlite")
@@ -61,7 +64,7 @@ async fn announce_tool_call(stack: &mut JoinedApprovalStack) {
                 "sessionId": AGENT_SESSION,
                 "update": {
                     "sessionUpdate": "tool_call",
-                    "toolCallId": OFFER_TEXT[3],
+                    "toolCallId": TOOL_CALL,
                     "title": OFFER_TEXT[2],
                     "kind": "execute",
                     "status": "pending"
@@ -81,7 +84,7 @@ async fn ask_permission(stack: &mut JoinedApprovalStack, id: u64) {
             "method": "session/request_permission",
             "params": {
                 "sessionId": AGENT_SESSION,
-                "toolCall": {"toolCallId": OFFER_TEXT[3], "title": OFFER_TEXT[2], "kind": "execute"},
+                "toolCall": {"toolCallId": TOOL_CALL, "title": OFFER_TEXT[2], "kind": "execute"},
                 "options": [
                     {"optionId": OFFER_TEXT[0], "name": OFFER_TEXT[1], "kind": "allow_once"}
                 ]
@@ -175,6 +178,72 @@ fn assert_offer_text_never_saved(log: &std::path::Path) {
     }
 }
 
+/// One numbered approval-wait event: its kind, private reference, turn, item and, for a
+/// close, the local state it records.
+type WaitEventRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<WaitCloseState>,
+);
+
+/// The session's numbered approval-wait events, read back through a separate connection.
+async fn numbered_wait_events(
+    stack: &JoinedApprovalStack,
+    log: &std::path::Path,
+) -> Vec<WaitEventRow> {
+    let board = collaboration_protocol::ProviderIdentity::session_to_board(
+        &stack.session_ref(AGENT_SESSION),
+    )
+    .unwrap();
+    let mut store = SessionLogStore::open(log).await.unwrap();
+    let head = store
+        .head(&switchboard_session_events::session_log_key(&board))
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .events_after(&head.history_id, 0, 1_000)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.record.payload {
+            SessionLogEventPayload::ApprovalWaitOpened {
+                private_ref,
+                turn_id,
+                item_id,
+            } => Some((
+                "approvalWaitOpened".to_owned(),
+                private_ref,
+                turn_id.map(|id| id.as_str().to_owned()),
+                item_id.map(|id| id.as_str().to_owned()),
+                None,
+            )),
+            SessionLogEventPayload::ApprovalWaitClosed {
+                private_ref,
+                turn_id,
+                item_id,
+                local_state,
+            } => Some((
+                "approvalWaitClosed".to_owned(),
+                private_ref,
+                turn_id.map(|id| id.as_str().to_owned()),
+                item_id.map(|id| id.as_str().to_owned()),
+                Some(local_state),
+            )),
+            SessionLogEventPayload::TurnStarted { .. }
+            | SessionLogEventPayload::TurnEnded { .. }
+            | SessionLogEventPayload::TurnInterrupted { .. }
+            | SessionLogEventPayload::ItemOpened { .. }
+            | SessionLogEventPayload::ItemFinished { .. }
+            | SessionLogEventPayload::ItemCorrected { .. }
+            | SessionLogEventPayload::ItemInterrupted { .. }
+            | SessionLogEventPayload::Refilled { .. } => None,
+        })
+        .collect()
+}
+
 async fn reply_to(stack: &mut JoinedApprovalStack, id: u64) -> Value {
     let reply = stack.agent.read().await;
     assert_eq!(reply["id"], id, "{reply}");
@@ -250,8 +319,9 @@ async fn v26_approval_custody_a_wait_reaches_central_only_once_its_private_recor
     let saved = &open_waits[0];
     assert_eq!(saved.private_ref, private_ref);
     assert_eq!(saved.local_state, WaitLocalState::Open);
-    assert!(saved.turn_id.is_some(), "the wait names its turn");
-    assert_eq!(saved.item_id, None);
+    let turn = stack.turn.0.hyphenated().to_string();
+    assert_eq!(saved.turn_id.as_deref(), Some(turn.as_str()));
+    assert_eq!(saved.item_id.as_deref(), Some(TOOL_CALL));
     assert_eq!(
         saved.router_run_id,
         stack
@@ -297,8 +367,28 @@ async fn v26_approval_custody_a_wait_reaches_central_only_once_its_private_recor
     let central_after_decision =
         central_list(&waiting_after_decision, std::slice::from_ref(&private_ref));
 
-    // 3. The file holds the private reference and local state only.
+    // 3. Both numbered wait events name the private reference, the turn and the item, and the
+    //    file holds nothing of the offer or the answer.
     assert_eq!(closed_waits.len(), 1);
+    assert_eq!(
+        numbered_wait_events(&stack, &log).await,
+        [
+            (
+                "approvalWaitOpened".to_owned(),
+                private_ref.clone(),
+                Some(turn.clone()),
+                Some(TOOL_CALL.to_owned()),
+                None,
+            ),
+            (
+                "approvalWaitClosed".to_owned(),
+                private_ref.clone(),
+                Some(turn.clone()),
+                Some(TOOL_CALL.to_owned()),
+                Some(WaitCloseState::Closed),
+            ),
+        ]
+    );
     assert_offer_text_never_saved(&log);
 
     // 4. Central decided while this Mac still held the wait: never pending. The build that
@@ -355,6 +445,27 @@ async fn v26_approval_custody_a_restart_closes_the_open_wait_and_raises_nothing_
             .all(|wait| wait.local_state != WaitLocalState::Open)
     })
     .await;
+    let turn = stack.turn.0.hyphenated().to_string();
+    assert_eq!(
+        numbered_wait_events(&stack, &log).await,
+        [
+            (
+                "approvalWaitOpened".to_owned(),
+                private_ref.clone(),
+                Some(turn.clone()),
+                Some(TOOL_CALL.to_owned()),
+                None,
+            ),
+            (
+                "approvalWaitClosed".to_owned(),
+                private_ref.clone(),
+                Some(turn),
+                Some(TOOL_CALL.to_owned()),
+                Some(WaitCloseState::Interrupted),
+            ),
+        ],
+        "the repair's close names the same turn and item as the open"
+    );
     // Only now does the first Router's link go. Its late close of the wait is refused by the
     // log: nothing saved is rewritten.
     let dial = DialAddress::test_loopback(

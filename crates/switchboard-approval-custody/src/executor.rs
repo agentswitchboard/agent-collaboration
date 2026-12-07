@@ -23,7 +23,7 @@ use crate::{
         WaitDurability, WaitEntry, build_raise, reply_kind_from_provider_reply,
         submission_to_writer_outcome,
     },
-    wait_log::WaitForceOutcome,
+    wait_log::{WaitForceOutcome, WaitLogLink},
 };
 
 pub(crate) fn admit_ask_locked<Enrollment, Connection, Association, H, S, M>(
@@ -41,6 +41,9 @@ where
     S: ApprovalSessionRecordPort<ManagedAssociation = Association>,
     M: ApprovalIdMint,
 {
+    let item_id = ask
+        .tool_call()
+        .map(|tool_call| tool_call.as_str().to_owned());
     let (scope, waiting_request, offer) = ask.into_parts();
     if state
         .run
@@ -94,7 +97,10 @@ where
     }
 
     let request_id = id_mint.mint_request_id();
-    let turn_id = scope.turn_id().as_str().to_owned();
+    let link = WaitLogLink {
+        turn_id: scope.turn_id().as_str().to_owned(),
+        item_id,
+    };
     let Some(router_run) = state
         .run
         .as_ref()
@@ -106,7 +112,7 @@ where
             central_session_id,
             offer,
             session: association,
-            turn_id,
+            link,
         });
         return Vec::new();
     };
@@ -130,14 +136,14 @@ where
 
     state.insert_wait(
         waiting_request.clone(),
-        WaitEntry::new(wait, Some(request_id.clone()), None).awaiting_force(),
+        WaitEntry::new(wait, Some(request_id.clone()), None).awaiting_force(link.clone()),
     );
     // Published only once the log's record of this exact wait is forced (R49).
     state.forces_due.push(DueWaitForce {
         waiting_request,
         private_ref: request_id,
         session: association,
-        turn_id,
+        link,
         router_run,
     });
     Vec::new()

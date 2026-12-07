@@ -249,6 +249,9 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderCursorQuestion
                     incarnation: context.incarnation,
                     generation: context.generation,
                     turn: admitted_turn,
+                    tool_call: switchboard_approval_ports::ApprovalToolCallId::from_agent(
+                        &wire.tool_call_id,
+                    ),
                     sdk_id,
                     callback_claims: Arc::clone(&self.callback_claims),
                     is_batch,

@@ -15,7 +15,9 @@ use std::{
 };
 
 use router_clock::ClockInstant;
-use switchboard_session_log::{DraftLayout, DraftPart, DraftRefusal, DraftRowInput, SessionLogKey};
+use switchboard_session_log::{
+    DraftLayout, DraftPart, DraftRefusal, DraftRowInput, SessionLogHistoryId, SessionLogKey,
+};
 use switchboard_session_payloads::ItemId;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -73,6 +75,9 @@ struct PartJournal {
     changed_during_flight: Option<ClockInstant>,
     in_flight: bool,
     journal: JournalState,
+    /// The session history the part's text is taken in, pinned before its first row. A row
+    /// for a history the session no longer has is refused, and the part is dropped.
+    history: Option<SessionLogHistoryId>,
 }
 
 impl PartJournal {
@@ -83,6 +88,7 @@ impl PartJournal {
             oldest_unsaved_at: None,
             changed_during_flight: None,
             in_flight: false,
+            history: None,
             journal: JournalState::Known {
                 revision: 0,
                 text: String::new(),
@@ -151,6 +157,7 @@ impl DraftJournalWriter {
     /// Saves every changed part as one row, all in the same forced group, and waits for the
     /// answers.
     pub async fn save_due(&self) -> DraftTickReport {
+        self.pin_histories().await;
         self.read_back_unknown_journals().await;
         let rows = self.submit_changed_parts();
         let mut report = DraftTickReport::default();
@@ -183,7 +190,9 @@ impl DraftJournalWriter {
                     report.saved.push(row.key);
                 }
                 Err(DraftSaveFailure::Refused(
-                    refusal @ (DraftRefusal::ItemNotOpen | DraftRefusal::OldAttempt),
+                    refusal @ (DraftRefusal::ItemNotOpen
+                    | DraftRefusal::OldAttempt
+                    | DraftRefusal::ReplacedHistory),
                 )) => {
                     parts.remove(&row.key);
                     report.refused.push((row.key, refusal));
@@ -210,6 +219,27 @@ impl DraftJournalWriter {
                 () = self.writer.clock().sleep_for(DRAFT_SAVE_TICK) => {}
             }
             let _report = self.save_due().await;
+        }
+    }
+
+    /// Pins each new part to the session's current history, once, before its first row.
+    async fn pin_histories(&self) {
+        let unpinned: Vec<(DraftPartKey, u32)> = self
+            .lock()
+            .iter()
+            .filter(|(_, part)| part.history.is_none())
+            .map(|(key, part)| (key.clone(), part.attempt))
+            .collect();
+        for (key, attempt) in unpinned {
+            let Ok(Some(head)) = self.writer.head(&key.session_key).await else {
+                continue;
+            };
+            if let Some(part) = self.lock().get_mut(&key)
+                && part.attempt == attempt
+                && part.history.is_none()
+            {
+                part.history = Some(head.history_id);
+            }
         }
     }
 
@@ -256,8 +286,8 @@ impl DraftJournalWriter {
         let mut parts = self.lock();
         let mut rows = Vec::new();
         for (key, part) in parts.iter_mut() {
-            let (Some(oldest_unsaved_at), JournalState::Known { revision, text }) =
-                (part.oldest_unsaved_at, &part.journal)
+            let (Some(oldest_unsaved_at), JournalState::Known { revision, text }, Some(history)) =
+                (part.oldest_unsaved_at, &part.journal, &part.history)
             else {
                 continue;
             };
@@ -271,6 +301,7 @@ impl DraftJournalWriter {
             let (layout, row_text) = self.row_for(*revision, text, &part.live_text);
             let input = DraftRowInput {
                 session_key: key.session_key.clone(),
+                history_id: history.clone(),
                 item_id: key.item_id.clone(),
                 part: key.part,
                 attempt: part.attempt,

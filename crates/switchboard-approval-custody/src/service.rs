@@ -142,12 +142,12 @@ where
                 waiting_request: due.waiting_request,
                 private_ref: due.private_ref,
                 session: due.session,
-                turn_id: due.turn_id,
+                link: due.link,
                 router_run: due.router_run,
             });
         }
-        for private_ref in closes {
-            self.wait_log.record_wait_closed(private_ref);
+        for close in closes {
+            self.wait_log.record_wait_closed(close);
         }
     }
 

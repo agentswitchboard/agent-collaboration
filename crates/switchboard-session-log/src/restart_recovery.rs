@@ -74,17 +74,28 @@ async fn repair_history(
     #[cfg(feature = "test-support")]
     crate::session_log_probe::hit(probe, SessionLogFaultPoint::RepairBegun);
     let mut events = Vec::new();
-    let waits: Vec<String> = sqlx::query_scalar(
-        "SELECT private_ref FROM approval_waits WHERE history_id = ? AND local_state = 'open' \
-             ORDER BY wait_row_id",
+    let waits = sqlx::query(
+        "SELECT private_ref, turn_id, item_id FROM approval_waits \
+         WHERE history_id = ? AND local_state = 'open' ORDER BY wait_row_id",
     )
     .bind(history_id)
     .fetch_all(&mut *transaction)
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;
-    for private_ref in &waits {
+    for wait in &waits {
+        // The close names the same turn and item its open named (R49).
+        let turn_id: Option<String> = wait.get(1);
+        let item_id: Option<String> = wait.get(2);
         events.push(SessionLogEventPayload::ApprovalWaitClosed {
-            private_ref: private_ref.clone(),
+            private_ref: wait.get(0),
+            turn_id: turn_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(|_| SessionLogStoreError::InvalidRow("approval wait turn_id"))?,
+            item_id: item_id
+                .map(|id| id.parse())
+                .transpose()
+                .map_err(|_| SessionLogStoreError::InvalidRow("approval wait item_id"))?,
             local_state: WaitCloseState::Interrupted,
         });
     }

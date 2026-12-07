@@ -243,7 +243,7 @@ impl switchboard_approval_custody::ApprovalWaitLogPort<SessionRef> for Immediate
         }
     }
 
-    fn record_wait_closed(&self, _private_ref: ApprovalRequestId) {}
+    fn record_wait_closed(&self, _close: switchboard_approval_custody::WaitLogClose) {}
 }
 
 impl ApprovalSessionRecordPort for FixedSessionRecord {

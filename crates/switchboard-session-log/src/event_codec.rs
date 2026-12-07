@@ -51,9 +51,14 @@ pub enum SessionLogEventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item_id: Option<ItemId>,
     },
-    /// A wait closed locally, or was closed by restart repair.
+    /// A wait closed locally, or was closed by restart repair: the same private reference,
+    /// turn and item its open named, and the local state (R49).
     ApprovalWaitClosed {
         private_ref: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_id: Option<ItemId>,
         local_state: WaitCloseState,
     },
     /// A load's replay refilled the interrupted turns from this one on (R40, A13).
@@ -102,19 +107,22 @@ impl SessionLogEventPayload {
                 from_turn_id: turn_id,
                 ..
             } => Some(turn_id),
-            Self::ApprovalWaitOpened { turn_id, .. } => turn_id.as_ref(),
+            Self::ApprovalWaitOpened { turn_id, .. } | Self::ApprovalWaitClosed { turn_id, .. } => {
+                turn_id.as_ref()
+            }
             Self::ItemOpened { item }
             | Self::ItemFinished { item }
             | Self::ItemCorrected { item }
             | Self::ItemInterrupted { item } => item.turn.as_ref(),
-            Self::ApprovalWaitClosed { .. } => None,
         }
     }
 
     #[must_use]
     pub fn item_id(&self) -> Option<&ItemId> {
         match self {
-            Self::ApprovalWaitOpened { item_id, .. } => item_id.as_ref(),
+            Self::ApprovalWaitOpened { item_id, .. } | Self::ApprovalWaitClosed { item_id, .. } => {
+                item_id.as_ref()
+            }
             other => other.item().map(|item| &item.id),
         }
     }

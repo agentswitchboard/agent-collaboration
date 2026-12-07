@@ -3,8 +3,8 @@
 //! sessions in workspaces it may read (R36, D43). Reader paging and hit expiry (A18) are DEL-14's.
 
 use switchboard_session_log::{
-    SearchReadScope, SearchSpeaker, SessionLogEventPayload, SessionLogGroupMember, SessionLogKey,
-    SessionLogStore,
+    SearchReadScope, SearchSpeaker, SessionLogEventPayload, SessionLogFaultPoint,
+    SessionLogGroupMember, SessionLogKey, SessionLogStore,
 };
 use switchboard_session_payloads::{AssistantBody, BoundedText, SessionBody, ToolState};
 use workspace_ids::{CentralSessionId, WorkspaceId};
@@ -216,6 +216,148 @@ async fn a_running_tool_is_found_once_it_finishes_and_a_replaced_body_is_not() {
             .await
             .len(),
         1
+    );
+}
+
+#[tokio::test]
+async fn a_corrected_item_is_found_at_exactly_its_correcting_revision() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let mut store = open_store(folder.path()).await;
+    let key = add_session(&mut store, "revisions").await;
+    let first = event_with_request(
+        &store,
+        "",
+        SessionLogEventPayload::ItemFinished {
+            item: assistant_message("reply", 1, "first answer puffin"),
+        },
+    );
+    let correction = event_with_request(
+        &store,
+        "",
+        SessionLogEventPayload::ItemCorrected {
+            item: assistant_message("reply", 1, "corrected answer puffin"),
+        },
+    );
+    let correction_id = correction.event_id.clone();
+    for event in [first, correction] {
+        store
+            .commit_group(
+                &[SessionLogGroupMember::Events {
+                    session_key: key.clone(),
+                    events: vec![event],
+                }],
+                AT_MS,
+            )
+            .await
+            .expect("save");
+    }
+    let head = store.head(&key).await.expect("head").expect("session");
+
+    let found = store
+        .search("puffin", &SearchReadScope::ThisMachine, 10)
+        .await
+        .expect("search");
+
+    assert_eq!(
+        found
+            .iter()
+            .map(|hit| hit.event_id.as_str())
+            .collect::<Vec<_>>(),
+        [correction_id.as_str()],
+        "one hit, at the correcting event"
+    );
+    let saved = store
+        .find_event(&correction_id)
+        .await
+        .expect("find")
+        .map(|(_, number)| number);
+    assert_eq!(saved, Some(head.newest_event_number));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_separate_reader_sees_only_committed_words_while_a_save_is_in_progress() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    let folder = tempfile::tempdir().expect("temp folder");
+    let armed = Arc::new(AtomicBool::new(false));
+    let (paused_tx, paused_rx) = mpsc::channel::<()>();
+    let (resume_tx, resume_rx) = mpsc::channel::<()>();
+    let probe_armed = Arc::clone(&armed);
+    let paused_tx = Mutex::new(paused_tx);
+    let resume_rx = Mutex::new(resume_rx);
+    let mut writer = open_store(folder.path())
+        .await
+        .with_probe(Box::new(move |point| {
+            // Holds the writer's transaction open just before its commit, once.
+            if point == SessionLogFaultPoint::BeforeCommit
+                && probe_armed.swap(false, Ordering::SeqCst)
+            {
+                let _sent = paused_tx.lock().expect("lock").send(());
+                let _resumed = resume_rx.lock().expect("lock").recv();
+            }
+        }));
+    let key = add_session(&mut writer, "interleaved").await;
+    save_events(
+        &mut writer,
+        &key,
+        vec![SessionLogEventPayload::ItemFinished {
+            item: assistant_message("first", 1, "committed kestrel"),
+        }],
+    )
+    .await;
+    let mut reader = open_store(folder.path()).await;
+    let second = event_with_request(
+        &writer,
+        "",
+        SessionLogEventPayload::ItemFinished {
+            item: assistant_message("second", 2, "pending kestrel osprey"),
+        },
+    );
+
+    armed.store(true, Ordering::SeqCst);
+    let saving = tokio::spawn(async move {
+        writer
+            .commit_group(
+                &[SessionLogGroupMember::Events {
+                    session_key: key,
+                    events: vec![second],
+                }],
+                AT_MS,
+            )
+            .await
+            .expect("save")
+    });
+    tokio::task::spawn_blocking(move || paused_rx.recv())
+        .await
+        .expect("join")
+        .expect("the save reached its commit");
+    let during_kestrel = hits(&mut reader, "kestrel", &SearchReadScope::ThisMachine).await;
+    let during_osprey = hits(&mut reader, "osprey", &SearchReadScope::ThisMachine).await;
+    resume_tx.send(()).expect("resume the save");
+    saving.await.expect("save task");
+    let after_kestrel = hits(&mut reader, "kestrel", &SearchReadScope::ThisMachine).await;
+    let after_osprey = hits(&mut reader, "osprey", &SearchReadScope::ThisMachine).await;
+
+    assert_eq!(
+        during_kestrel
+            .iter()
+            .map(|(_, item, _)| item.as_str())
+            .collect::<Vec<_>>(),
+        ["first"],
+        "while the save is open the reader sees only what was committed"
+    );
+    assert!(during_osprey.is_empty());
+    assert_eq!(after_kestrel.len(), 2);
+    assert_eq!(
+        after_osprey
+            .iter()
+            .map(|(_, item, _)| item.as_str())
+            .collect::<Vec<_>>(),
+        ["second"]
     );
 }
 

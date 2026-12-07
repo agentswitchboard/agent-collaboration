@@ -37,6 +37,7 @@ const SESSION: &str = "crash-session";
 /// One step of a workload: a sealed group the store saves in one forced transaction.
 enum Step {
     Group(Vec<SessionLogGroupMember>),
+    Draft(DraftStep),
     Repair,
     /// Wrong build: the repair's events are written a second time.
     DuplicateRepair,
@@ -128,6 +129,7 @@ async fn run(
                 saved
             }
             Step::Group(members) => store.commit_group(&members, AT_MS).await.is_ok(),
+            Step::Draft(draft) => save_draft_step(&mut store, draft).await,
             Step::Repair => store.repair_open_work(AT_MS).await.is_ok(),
             Step::DuplicateRepair => match store.repair_open_work(AT_MS).await {
                 Ok(report) => {
@@ -273,17 +275,45 @@ fn draft_at(
     text: &str,
     captured_at_ms: i64,
 ) -> Step {
-    Step::Group(vec![SessionLogGroupMember::Draft(DraftRowInput {
-        session_key: key(),
+    Step::Draft(DraftStep {
         item_id: item.parse().unwrap_or_else(|_| parse_failed()),
-        part: DraftPart::Text,
-        attempt: 1,
         revision,
-        extends_revision: revision.saturating_sub(1),
         layout,
         text: text.to_owned(),
         captured_at_ms,
-    })])
+    })
+}
+
+/// One draft row; it is taken in the session's current history when its step runs, as a
+/// live writer takes text in the history it is streaming into.
+struct DraftStep {
+    item_id: switchboard_session_payloads::ItemId,
+    revision: u64,
+    layout: DraftLayout,
+    text: String,
+    captured_at_ms: i64,
+}
+
+async fn save_draft_step(store: &mut SessionLogStore, draft: DraftStep) -> bool {
+    let Ok(Some(head)) = store.head(&key()).await else {
+        return false;
+    };
+    let row = DraftRowInput {
+        session_key: key(),
+        history_id: head.history_id,
+        item_id: draft.item_id,
+        part: DraftPart::Text,
+        attempt: 1,
+        revision: draft.revision,
+        extends_revision: draft.revision.saturating_sub(1),
+        layout: draft.layout,
+        text: draft.text,
+        captured_at_ms: draft.captured_at_ms,
+    };
+    store
+        .commit_group(&[SessionLogGroupMember::Draft(row)], AT_MS)
+        .await
+        .is_ok()
 }
 
 fn session_and_open_item(store: &SessionLogStore) -> [Step; 2] {
@@ -480,7 +510,7 @@ fn v21_workload(store: &SessionLogStore) -> Vec<Step> {
                 SessionLogEventPayload::ApprovalWaitOpened {
                     private_ref: "wait-1".to_owned(),
                     turn_id: Some(turn()),
-                    item_id: None,
+                    item_id: Some("item-b".parse().unwrap_or_else(|_| parse_failed())),
                 },
             ],
         ),
@@ -490,6 +520,8 @@ fn v21_workload(store: &SessionLogStore) -> Vec<Step> {
             vec![
                 SessionLogEventPayload::ApprovalWaitClosed {
                     private_ref: "wait-1".to_owned(),
+                    turn_id: Some(turn()),
+                    item_id: Some("item-b".parse().unwrap_or_else(|_| parse_failed())),
                     local_state: WaitCloseState::Closed,
                 },
                 SessionLogEventPayload::ItemFinished {

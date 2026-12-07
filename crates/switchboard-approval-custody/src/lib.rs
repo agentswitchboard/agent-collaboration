@@ -23,7 +23,8 @@ pub use ports::{
 pub use service::ApprovalCustodyService;
 pub use state::MAX_OUTSTANDING_WAITS;
 pub use wait_log::{
-    ApprovalWaitForceCallbacks, ApprovalWaitLogPort, WaitForceOutcome, WaitLogOpen,
+    ApprovalWaitForceCallbacks, ApprovalWaitLogPort, WaitForceOutcome, WaitLogClose, WaitLogLink,
+    WaitLogOpen,
 };
 
 pub use switchboard_approval_holder::waiting_request::{

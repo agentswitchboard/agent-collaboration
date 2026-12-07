@@ -2,20 +2,27 @@ use hegel::{TestCase, generators as gs};
 
 use crate::{
     DraftBounds, DraftLayout, DraftPart, DraftRefusal, DraftRowInput, SessionLogEventPayload,
-    SessionLogGroupMember, SessionLogKey, SessionLogMemberOutcome, SessionLogStore,
-    fold_draft_rows,
+    SessionLogGroupMember, SessionLogHistoryId, SessionLogKey, SessionLogMemberOutcome,
+    SessionLogStore, fold_draft_rows,
     session_log_test_support::{AT_MS, assistant_message, event, store_with_session},
 };
 
+/// The draft journal of item-1 in one history of one session.
+struct Journal {
+    key: SessionLogKey,
+    history_id: SessionLogHistoryId,
+}
+
 fn draft(
-    key: &SessionLogKey,
+    journal: &Journal,
     attempt: u32,
     revision: u64,
     layout: DraftLayout,
     text: &str,
 ) -> DraftRowInput {
     DraftRowInput {
-        session_key: key.clone(),
+        session_key: journal.key.clone(),
+        history_id: journal.history_id.clone(),
         item_id: "item-1".parse().expect("item id"),
         part: DraftPart::Text,
         attempt,
@@ -27,14 +34,15 @@ fn draft(
     }
 }
 
-async fn open_item(store: &mut SessionLogStore, key: &SessionLogKey) {
+/// Opens item-1 in the session's current history and returns that history's journal.
+async fn open_item(store: &mut SessionLogStore, key: &SessionLogKey) -> Journal {
     let opened = event(
         store,
         SessionLogEventPayload::ItemOpened {
             item: assistant_message("item-1", 1, ""),
         },
     );
-    store
+    let outcomes = store
         .commit_group(
             &[SessionLogGroupMember::Events {
                 session_key: key.clone(),
@@ -44,6 +52,13 @@ async fn open_item(store: &mut SessionLogStore, key: &SessionLogKey) {
         )
         .await
         .expect("open item");
+    let Some(SessionLogMemberOutcome::EventsSaved { history_id, .. }) = outcomes.first() else {
+        panic!("the item opened: {outcomes:?}");
+    };
+    Journal {
+        key: key.clone(),
+        history_id: history_id.clone(),
+    }
 }
 
 async fn save(store: &mut SessionLogStore, input: DraftRowInput) -> SessionLogMemberOutcome {
@@ -68,7 +83,7 @@ async fn text_so_far(store: &mut SessionLogStore, key: &SessionLogKey) -> String
 #[tokio::test]
 async fn a_replace_between_appends_keeps_only_the_replaced_text_and_what_follows() {
     let (_folder, mut store, key) = store_with_session("replace-append").await;
-    open_item(&mut store, &key).await;
+    let journal = open_item(&mut store, &key).await;
 
     for (revision, layout, text) in [
         (1, DraftLayout::Replace, "abc"),
@@ -76,7 +91,7 @@ async fn a_replace_between_appends_keeps_only_the_replaced_text_and_what_follows
         (3, DraftLayout::Replace, "é"),
         (4, DraftLayout::Append, "!"),
     ] {
-        let outcome = save(&mut store, draft(&key, 1, revision, layout, text)).await;
+        let outcome = save(&mut store, draft(&journal, 1, revision, layout, text)).await;
         assert!(
             matches!(outcome, SessionLogMemberOutcome::DraftSaved(_)),
             "{outcome:?}"
@@ -99,32 +114,44 @@ async fn a_replace_between_appends_keeps_only_the_replaced_text_and_what_follows
 #[tokio::test]
 async fn stale_duplicate_gap_wrong_base_and_old_attempt_rows_are_refused_and_change_nothing() {
     let (_folder, mut store, key) = store_with_session("refusals").await;
-    open_item(&mut store, &key).await;
-    save(&mut store, draft(&key, 2, 1, DraftLayout::Replace, "first")).await;
+    let journal = open_item(&mut store, &key).await;
     save(
         &mut store,
-        draft(&key, 2, 2, DraftLayout::Append, " second"),
+        draft(&journal, 2, 1, DraftLayout::Replace, "first"),
+    )
+    .await;
+    save(
+        &mut store,
+        draft(&journal, 2, 2, DraftLayout::Append, " second"),
     )
     .await;
 
-    let stale = save(&mut store, draft(&key, 2, 1, DraftLayout::Replace, "old")).await;
-    let duplicate = save(&mut store, draft(&key, 2, 2, DraftLayout::Append, " again")).await;
+    let stale = save(
+        &mut store,
+        draft(&journal, 2, 1, DraftLayout::Replace, "old"),
+    )
+    .await;
+    let duplicate = save(
+        &mut store,
+        draft(&journal, 2, 2, DraftLayout::Append, " again"),
+    )
+    .await;
     let gap = save(
         &mut store,
-        draft(&key, 2, 4, DraftLayout::Append, " skipped"),
+        draft(&journal, 2, 4, DraftLayout::Append, " skipped"),
     )
     .await;
     let wrong_base = save(
         &mut store,
         DraftRowInput {
             extends_revision: 1,
-            ..draft(&key, 2, 3, DraftLayout::Append, " based on one")
+            ..draft(&journal, 2, 3, DraftLayout::Append, " based on one")
         },
     )
     .await;
     let old_attempt = save(
         &mut store,
-        draft(&key, 1, 3, DraftLayout::Append, " old run"),
+        draft(&journal, 1, 3, DraftLayout::Append, " old run"),
     )
     .await;
 
@@ -152,9 +179,60 @@ async fn stale_duplicate_gap_wrong_base_and_old_attempt_rows_are_refused_and_cha
 }
 
 #[tokio::test]
+async fn a_delayed_draft_from_a_replaced_history_is_refused_even_when_item_and_revision_fit() {
+    let (_folder, mut store, key) = store_with_session("replaced").await;
+    let old = open_item(&mut store, &key).await;
+    save(
+        &mut store,
+        draft(&old, 1, 1, DraftLayout::Replace, "old history"),
+    )
+    .await;
+    store
+        .replace_history(&key, false, AT_MS)
+        .await
+        .expect("replace history");
+    // The new history opens an item with the same id, so a row starting at revision 1
+    // would fit its empty journal.
+    let new = open_item(&mut store, &key).await;
+
+    let delayed = save(
+        &mut store,
+        draft(
+            &old,
+            1,
+            1,
+            DraftLayout::Replace,
+            "delayed from the old history",
+        ),
+    )
+    .await;
+    let rows_after_refusal = text_so_far(&mut store, &key).await;
+    let current = save(
+        &mut store,
+        draft(&new, 1, 1, DraftLayout::Replace, "new history"),
+    )
+    .await;
+
+    assert_ne!(old.history_id, new.history_id);
+    assert_eq!(
+        delayed,
+        SessionLogMemberOutcome::DraftRefused(DraftRefusal::ReplacedHistory)
+    );
+    assert_eq!(
+        rows_after_refusal, "",
+        "the new history's journal is untouched"
+    );
+    assert!(
+        matches!(current, SessionLogMemberOutcome::DraftSaved(_)),
+        "{current:?}"
+    );
+    assert_eq!(text_so_far(&mut store, &key).await, "new history");
+}
+
+#[tokio::test]
 async fn a_draft_for_a_finished_item_is_refused_inside_the_save() {
     let (_folder, mut store, key) = store_with_session("finished").await;
-    open_item(&mut store, &key).await;
+    let journal = open_item(&mut store, &key).await;
     let finished = event(
         &store,
         SessionLogEventPayload::ItemFinished {
@@ -172,7 +250,11 @@ async fn a_draft_for_a_finished_item_is_refused_inside_the_save() {
         .await
         .expect("finish");
 
-    let late = save(&mut store, draft(&key, 1, 1, DraftLayout::Replace, "late")).await;
+    let late = save(
+        &mut store,
+        draft(&journal, 1, 1, DraftLayout::Replace, "late"),
+    )
+    .await;
 
     assert_eq!(
         late,
@@ -192,12 +274,12 @@ async fn appends_past_the_row_bound_are_retired_into_one_replace_in_the_same_sav
             max_rows: 3,
             max_bytes: 1_000,
         });
-    open_item(&mut store, &key).await;
-    save(&mut store, draft(&key, 1, 1, DraftLayout::Replace, "a")).await;
-    save(&mut store, draft(&key, 1, 2, DraftLayout::Append, "b")).await;
-    save(&mut store, draft(&key, 1, 3, DraftLayout::Append, "c")).await;
+    let journal = open_item(&mut store, &key).await;
+    save(&mut store, draft(&journal, 1, 1, DraftLayout::Replace, "a")).await;
+    save(&mut store, draft(&journal, 1, 2, DraftLayout::Append, "b")).await;
+    save(&mut store, draft(&journal, 1, 3, DraftLayout::Append, "c")).await;
 
-    let compacted = save(&mut store, draft(&key, 1, 4, DraftLayout::Append, "d")).await;
+    let compacted = save(&mut store, draft(&journal, 1, 4, DraftLayout::Append, "d")).await;
 
     assert!(
         matches!(compacted, SessionLogMemberOutcome::DraftSaved(saved) if saved.saved_layout == DraftLayout::Replace && saved.retired_rows == 3),
@@ -220,7 +302,7 @@ fn the_journal_rebuilds_exactly_the_text_an_independent_record_holds(case: TestC
         .expect("runtime");
     runtime.block_on(async {
         let (_folder, mut store, key) = store_with_session("property").await;
-        open_item(&mut store, &key).await;
+        let journal = open_item(&mut store, &key).await;
         let mut expected = String::new();
         for (index, (replace, text)) in steps.iter().enumerate() {
             let revision = u64::try_from(index).expect("index") + 1;
@@ -231,7 +313,7 @@ fn the_journal_rebuilds_exactly_the_text_an_independent_record_holds(case: TestC
                 expected.push_str(text);
                 DraftLayout::Append
             };
-            let outcome = save(&mut store, draft(&key, 1, revision, layout, text)).await;
+            let outcome = save(&mut store, draft(&journal, 1, revision, layout, text)).await;
             assert!(
                 matches!(outcome, SessionLogMemberOutcome::DraftSaved(_)),
                 "{outcome:?}"

@@ -13,8 +13,10 @@ The store's public API on real SQLite files. Shared builders live in
 
 - `v24_search_index`: V24's index half. The chosen kinds are found with their
   speaker and nothing else is; a finished tool, a correction and a replaced
-  history change what is found; concurrent saves across sessions; a remote
-  reader finds only its workspaces.
+  history change what is found; a correction is found at exactly its
+  correcting event; a reader on its own connection sees only committed words
+  while a save is held open at its commit; concurrent saves across sessions;
+  a remote reader finds only its workspaces.
 - `v28_event_formats`: V28's saved-log half. A kept version 1 log
   (`tests/fixtures/v1-plain-json-session-log.json`, its stored columns) reads
   back as written; a newer encoding reads only where the Router knows it; an

@@ -92,6 +92,8 @@ pub enum SessionLogEventRefusal {
     WaitAlreadyOpened,
     #[error("the approval wait is not open")]
     WaitNotOpen,
+    #[error("the approval wait's close names a different turn or item than its open")]
+    WaitLinkMismatch,
     #[error("an approval wait needs the Router run that saw it")]
     WaitWithoutRun,
     #[error("an event with this id was already saved")]
@@ -391,14 +393,27 @@ impl MemberWriter<'_> {
                     Ok(())
                 }
             }
-            Payload::ApprovalWaitClosed { private_ref, .. } => {
-                match self.wait_state(private_ref).await? {
-                    Some(WaitLocalState::Open) => Ok(()),
-                    Some(WaitLocalState::Closed | WaitLocalState::Interrupted) | None => {
-                        Err(SessionLogEventRefusal::WaitNotOpen)
+            Payload::ApprovalWaitClosed {
+                private_ref,
+                turn_id,
+                item_id,
+                ..
+            } => match self.wait_state(private_ref).await? {
+                Some(WaitLocalState::Open) => {
+                    let named = (
+                        turn_id.as_ref().map(|id| id.as_str().to_owned()),
+                        item_id.as_ref().map(|id| id.as_str().to_owned()),
+                    );
+                    if self.wait_link(private_ref).await? == Some(named) {
+                        Ok(())
+                    } else {
+                        Err(SessionLogEventRefusal::WaitLinkMismatch)
                     }
                 }
-            }
+                Some(WaitLocalState::Closed | WaitLocalState::Interrupted) | None => {
+                    Err(SessionLogEventRefusal::WaitNotOpen)
+                }
+            },
             Payload::Refilled { .. } => Ok(()),
         })
     }
@@ -509,6 +524,7 @@ impl MemberWriter<'_> {
             Payload::ApprovalWaitClosed {
                 private_ref,
                 local_state,
+                ..
             } => {
                 let state = match local_state {
                     WaitCloseState::Closed => WaitLocalState::Closed,
@@ -628,6 +644,19 @@ impl MemberWriter<'_> {
                 .await
                 .map_err(SessionLogStoreError::from_sqlx)?;
         state.as_deref().map(decode_kind).transpose()
+    }
+
+    /// The turn and item an open wait's record names.
+    async fn wait_link(
+        &mut self,
+        private_ref: &str,
+    ) -> Result<Option<(Option<String>, Option<String>)>, SessionLogStoreError> {
+        let row = sqlx::query("SELECT turn_id, item_id FROM approval_waits WHERE private_ref = ?")
+            .bind(private_ref)
+            .fetch_optional(&mut *self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        Ok(row.map(|row| (row.get(0), row.get(1))))
     }
 }
 

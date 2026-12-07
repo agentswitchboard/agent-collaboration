@@ -171,6 +171,8 @@ pub(crate) struct AdmittedAskScope {
     pub(crate) incarnation: OwnerIncarnation,
     pub(crate) generation: SessionGeneration,
     pub(crate) turn: TurnId,
+    /// The agent's own id for the tool call the ask is about; `None` when it names none.
+    pub(crate) tool_call: Option<switchboard_approval_ports::ApprovalToolCallId>,
     pub(crate) sdk_id: AcpRequestId,
     pub(crate) callback_claims: Arc<ProviderCallbackClaims>,
     pub(crate) is_batch: bool,
@@ -229,7 +231,13 @@ impl ConnectionApprovalScope {
         let session_run = NonZeroU64::new(admitted.generation.number()).unwrap_or(NonZeroU64::MIN);
         let scope = ApprovalScope::from_admitted_turn(session_binding, session_run, turn_id);
         let nonce = self.attachment.mint_local_nonce();
-        let ask = self.attachment.values.admitted_ask(scope, nonce, offer);
+        let ask = match admitted.tool_call {
+            Some(tool_call) => self
+                .attachment
+                .values
+                .admitted_tool_ask(scope, nonce, offer, tool_call),
+            None => self.attachment.values.admitted_ask(scope, nonce, offer),
+        };
         let waiting_request = ask.waiting_request().clone();
 
         let turn_key = TurnWaitKey {

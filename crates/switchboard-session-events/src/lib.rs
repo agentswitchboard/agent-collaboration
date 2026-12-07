@@ -20,7 +20,7 @@ pub use provider_session_event_hub::owner_inbox;
 pub use provider_session_event_hub::{HubReceiveError, ProviderSessionEventHub, receive_hub_event};
 pub use session_log_facts::lasting_log_facts;
 pub use session_log_writer::{
-    DraftSaveFailure, RecordingBehindReason, RecordingBudget, RecordingHealth,
+    ApprovalWaitRecord, DraftSaveFailure, RecordingBehindReason, RecordingBudget, RecordingHealth,
     RecoveryReadinessGate, SessionLogCommitFailure, SessionLogCommitted, SessionLogDurableCut,
     SessionLogReadError, SessionLogWriter, SessionLogWriterTask,
 };

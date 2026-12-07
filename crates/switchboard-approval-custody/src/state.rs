@@ -14,6 +14,8 @@ use switchboard_approval_ports::{
 use switchboard_run_gate::{CallAttempt, CallKey, LinkAttempt, RunAuthority, RunGateState};
 use workspace_ids::{ApprovalRequestId, CentralSessionId};
 
+use crate::wait_log::{WaitLogClose, WaitLogLink};
+
 /// Maximum outstanding approval waits per Router run (mirrors Central's admission cap).
 pub const MAX_OUTSTANDING_WAITS: usize = 256;
 
@@ -27,6 +29,8 @@ pub(crate) struct WaitEntry<Connection> {
     pub(crate) last_raise_call: Option<CallKey<Connection>>,
     pub(crate) raise_retry_blocked_on: Option<LinkAttempt<Connection>>,
     pub(crate) durability: WaitDurability,
+    /// The turn and item the wait's log records name; set once it is to be forced.
+    pub(crate) log_link: Option<WaitLogLink>,
 }
 
 impl<Connection> WaitEntry<Connection> {
@@ -43,12 +47,14 @@ impl<Connection> WaitEntry<Connection> {
             last_raise_call: None,
             raise_retry_blocked_on: None,
             durability: WaitDurability::NeverForwarded,
+            log_link: None,
         }
     }
 
     /// A wait that will be forwarded to Central: its log record is forced first (R49).
-    pub(crate) fn awaiting_force(mut self) -> Self {
+    pub(crate) fn awaiting_force(mut self, link: WaitLogLink) -> Self {
         self.durability = WaitDurability::PendingForce;
+        self.log_link = Some(link);
         self
     }
 
@@ -75,7 +81,7 @@ pub(crate) struct DueWaitForce<Association> {
     pub(crate) waiting_request: WaitingRequestId,
     pub(crate) private_ref: ApprovalRequestId,
     pub(crate) session: Association,
-    pub(crate) turn_id: String,
+    pub(crate) link: WaitLogLink,
     pub(crate) router_run: workspace_ids::RouterRunId,
 }
 
@@ -106,7 +112,7 @@ pub(crate) struct AwaitingRunAsk<Association> {
     pub(crate) central_session_id: CentralSessionId,
     pub(crate) offer: ProviderAskOffer,
     pub(crate) session: Association,
-    pub(crate) turn_id: String,
+    pub(crate) link: WaitLogLink,
 }
 
 pub(crate) struct CustodyState<Enrollment, Connection, Association> {
@@ -121,7 +127,7 @@ pub(crate) struct CustodyState<Enrollment, Connection, Association> {
     /// Log forces to start once the lock is released (R49).
     pub(crate) forces_due: Vec<DueWaitForce<Association>>,
     /// Forced waits that ended; their close is recorded once the lock is released.
-    pub(crate) closes_due: Vec<ApprovalRequestId>,
+    pub(crate) closes_due: Vec<WaitLogClose>,
 }
 
 impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
@@ -200,8 +206,13 @@ impl<Enrollment: Clone + Eq, Connection: Clone + Eq, Association>
         if should_remove && let Some(removed) = self.waits.remove(waiting_request) {
             if let Some(request_id) = removed.request_id {
                 self.by_request_id.remove(&request_id);
-                if matches!(removed.durability, WaitDurability::Forced { .. }) {
-                    self.closes_due.push(request_id);
+                if matches!(removed.durability, WaitDurability::Forced { .. })
+                    && let Some(link) = removed.log_link
+                {
+                    self.closes_due.push(WaitLogClose {
+                        private_ref: request_id,
+                        link,
+                    });
                 }
             }
             self.wait_order.retain(|id| id != waiting_request);

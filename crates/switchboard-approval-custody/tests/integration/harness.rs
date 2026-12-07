@@ -18,7 +18,7 @@ use switchboard_approval_custody::{
     ApprovalCustodyService, ApprovalIdMint, ApprovalLinkPort, ApprovalSessionRecordPort,
     ApprovalWaitForceCallbacks, ApprovalWaitLogPort, CallAttempt, CallKey, CustodyObserver,
     DialAttempt, LinkAttempt, LinkDispatch, RecordedEndingConflict, RunAuthority, RunGateEvent,
-    WaitForceOutcome, WaitLogOpen, WriterOutcome,
+    WaitForceOutcome, WaitLogClose, WaitLogLink, WaitLogOpen, WriterOutcome,
 };
 use switchboard_approval_ports::{
     ApprovalAsk, ApprovalHarnessPort, ApprovalScope, ApprovalTurnId, HarnessApprovalValues,
@@ -356,7 +356,8 @@ pub type TestService =
 pub struct ForcingWaitLog {
     callbacks: Arc<std::sync::OnceLock<std::sync::Weak<dyn ApprovalWaitForceCallbacks>>>,
     pub opened: Arc<Mutex<Vec<(WaitingRequestId, String)>>>,
-    pub closed: Arc<Mutex<Vec<String>>>,
+    pub opened_links: Arc<Mutex<Vec<WaitLogLink>>>,
+    pub closed: Arc<Mutex<Vec<WaitLogClose>>>,
     held: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -384,6 +385,10 @@ impl<Association: Send + 'static> ApprovalWaitLogPort<Association> for ForcingWa
             .lock()
             .expect("lock")
             .push((open.waiting_request.clone(), private_ref.clone()));
+        self.opened_links
+            .lock()
+            .expect("lock")
+            .push(open.link.clone());
         if !self.held.load(Ordering::Acquire) {
             self.answer(
                 &open.waiting_request,
@@ -394,11 +399,8 @@ impl<Association: Send + 'static> ApprovalWaitLogPort<Association> for ForcingWa
         }
     }
 
-    fn record_wait_closed(&self, private_ref: workspace_ids::ApprovalRequestId) {
-        self.closed
-            .lock()
-            .expect("lock")
-            .push(private_ref.to_string());
+    fn record_wait_closed(&self, close: WaitLogClose) {
+        self.closed.lock().expect("lock").push(close);
     }
 }
 
@@ -507,6 +509,30 @@ impl TestRig {
             scope,
             request_nonce(nonce + 50_000),
             sample_offer(title),
+        );
+        let wait_id = ask.waiting_request().clone();
+        (wait_id, ask)
+    }
+
+    /// An ask about the agent's tool call `tool_call`, as the harness admits a permission.
+    pub fn make_tool_ask(
+        &self,
+        binding: LocalSessionBindingId,
+        title: &str,
+        tool_call: &str,
+    ) -> (WaitingRequestId, ApprovalAsk) {
+        let nonce = self.next_nonce.fetch_add(1, Ordering::Relaxed);
+        let scope = ApprovalScope::from_admitted_turn(
+            binding,
+            NonZeroU64::new(1).expect("run 1"),
+            turn_id(nonce),
+        );
+        let ask = self.harness_values.admitted_tool_ask(
+            scope,
+            request_nonce(nonce + 50_000),
+            sample_offer(title),
+            switchboard_approval_ports::ApprovalToolCallId::from_agent(tool_call)
+                .expect("a named tool call"),
         );
         let wait_id = ask.waiting_request().clone();
         (wait_id, ask)

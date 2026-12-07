@@ -240,6 +240,9 @@ pub(super) fn spawn_external_approval_dispatch<P: AcpRequestPayloads>(
                 incarnation: context.incarnation,
                 generation: context.generation,
                 turn,
+                tool_call: switchboard_approval_ports::ApprovalToolCallId::from_agent(
+                    request.tool_call.tool_call_id.0.as_ref(),
+                ),
                 sdk_id,
                 callback_claims: Arc::clone(&state.callback_claims),
                 is_batch,

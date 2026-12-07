@@ -75,10 +75,17 @@ async fn a_stream_cut_mid_way_recovers_exactly_its_last_interval_save_and_number
         let numbered_before_repair = newest_number(&mut store).await;
         store.repair_open_work(AT_MS).await.expect("repair");
         let repaired = read_snapshot(&mut store).await;
+        let history_id = store
+            .head(&SessionLogKey::new(SESSION))
+            .await
+            .expect("head")
+            .expect("session log")
+            .history_id;
         let late_save = store
             .commit_group(
                 &[SessionLogGroupMember::Draft(DraftRowInput {
                     session_key: SessionLogKey::new(SESSION),
+                    history_id,
                     item_id: "item-a".parse().expect("item id"),
                     part: DraftPart::Text,
                     attempt: 1,

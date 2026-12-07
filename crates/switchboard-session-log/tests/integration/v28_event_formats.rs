@@ -60,6 +60,8 @@ fn kept_log_payloads() -> Vec<SessionLogEventPayload> {
         },
         SessionLogEventPayload::ApprovalWaitClosed {
             private_ref: "wait-ref-1".to_owned(),
+            turn_id: None,
+            item_id: None,
             local_state: WaitCloseState::Closed,
         },
         SessionLogEventPayload::TurnEnded {

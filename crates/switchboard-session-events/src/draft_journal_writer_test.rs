@@ -201,10 +201,18 @@ async fn a_journal_that_moved_without_the_writer_is_read_back_before_the_next_ro
     let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
     // A row this writer never saw already holds revision 1, as a save whose answer was lost
     // would leave it.
+    let history_id = rig
+        .writer
+        .head(&rig.session)
+        .await
+        .expect("head")
+        .expect("session log")
+        .history_id;
     rig.writer
         .save_draft(
             DraftRowInput {
                 session_key: rig.session.clone(),
+                history_id,
                 item_id: "reply".parse().expect("item id"),
                 part: DraftPart::Text,
                 attempt: 1,

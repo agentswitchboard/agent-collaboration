@@ -43,10 +43,17 @@ async fn a_finish_saves_the_event_view_row_and_search_entry_and_deletes_the_draf
         }],
     )
     .await;
+    let history_id = store
+        .head(&key)
+        .await
+        .expect("head")
+        .expect("session")
+        .history_id;
     store
         .commit_group(
             &[SessionLogGroupMember::Draft(DraftRowInput {
                 session_key: key.clone(),
+                history_id,
                 item_id: "item-1".parse().expect("item id"),
                 part: DraftPart::Text,
                 attempt: 1,

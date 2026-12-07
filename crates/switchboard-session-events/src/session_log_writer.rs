@@ -450,17 +450,16 @@ impl SessionLogWriter {
     pub async fn force_wait_open(
         &self,
         session: SessionLogSessionInput,
-        private_ref: String,
-        turn_id: Option<switchboard_session_payloads::TurnId>,
+        wait: ApprovalWaitRecord,
         router_run: String,
     ) -> Result<SessionLogEventId, SessionLogCommitFailure> {
         let event = NewSessionLogEvent {
             event_id: self.mint_event_id(),
             request_id: String::new(),
             payload: SessionLogEventPayload::ApprovalWaitOpened {
-                private_ref,
-                turn_id,
-                item_id: None,
+                private_ref: wait.private_ref,
+                turn_id: wait.turn_id,
+                item_id: wait.item_id,
             },
             context: SessionLogEventContext {
                 router_run_id: Some(router_run),
@@ -473,10 +472,11 @@ impl SessionLogWriter {
         Ok(event_id)
     }
 
-    /// Records that a wait closed on this Mac. Nothing saved is rewritten (R49).
+    /// Records that a wait closed on this Mac, naming the same turn and item as its open; the
+    /// log refuses a close that names others. Nothing saved is rewritten (R49).
     pub async fn record_wait_closed(
         &self,
-        private_ref: String,
+        wait: ApprovalWaitRecord,
     ) -> Result<(), SessionLogCommitFailure> {
         self.check_ready()
             .map_err(|_| SessionLogCommitFailure::NotSaved(RecordingBehindReason::Recovering))?;
@@ -484,14 +484,16 @@ impl SessionLogWriter {
             .store
             .lock()
             .await
-            .wait_session(&private_ref)
+            .wait_session(&wait.private_ref)
             .await
             .map_err(|error| SessionLogCommitFailure::NotSaved(error.trouble().into()))?;
         let Some(session) = session else {
             return Ok(());
         };
         let event = self.new_event(SessionLogEventPayload::ApprovalWaitClosed {
-            private_ref,
+            private_ref: wait.private_ref,
+            turn_id: wait.turn_id,
+            item_id: wait.item_id,
             local_state: switchboard_session_log::WaitCloseState::Closed,
         });
         self.commit_events(session, None, vec![event])
@@ -584,6 +586,15 @@ impl SessionLogWriter {
     pub fn clock(&self) -> &Arc<dyn RuntimeClock> {
         &self.clock
     }
+}
+
+/// What an approval wait's open and close records name (R49): our private reference, its turn
+/// and its item. Never the offer, the answer, a callback, a secret or who may answer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ApprovalWaitRecord {
+    pub private_ref: String,
+    pub turn_id: Option<switchboard_session_payloads::TurnId>,
+    pub item_id: Option<switchboard_session_payloads::ItemId>,
 }
 
 /// A session's committed durable events after a number, through its newest saved number.

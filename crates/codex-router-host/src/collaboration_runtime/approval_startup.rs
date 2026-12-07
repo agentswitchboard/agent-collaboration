@@ -7,14 +7,15 @@ use collaboration_protocol::SessionRef;
 use router_clock::RuntimeClock;
 use switchboard_approval_custody::{
     ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ApprovalWaitForceCallbacks,
-    ApprovalWaitLogPort, ClockApprovalIdMint, WaitForceOutcome, WaitLogOpen,
+    ApprovalWaitLogPort, ClockApprovalIdMint, WaitForceOutcome, WaitLogClose, WaitLogLink,
+    WaitLogOpen,
 };
 use switchboard_approval_ports::{
     ApprovalCustodyPort, SessionBindingCustodyPort, SessionOwnerApprovalValues,
     approval_value_builders,
 };
 use switchboard_message_system::{ApprovalLinkBridge, WorkLinkEnrollment};
-use switchboard_session_events::SessionLogWriter;
+use switchboard_session_events::{ApprovalWaitRecord, SessionLogWriter};
 use switchboard_session_registration::ApprovalSessionRecord;
 
 /// Composed handles handed once at startup to the message system and provider supervisor.
@@ -86,8 +87,7 @@ impl ApprovalWaitLogPort<SessionRef> for SessionLogApprovalWaits {
                 Ok(board) => session_log
                     .force_wait_open(
                         switchboard_session_events::session_log_input(&board),
-                        open.private_ref.to_string(),
-                        open.turn_id.parse().ok(),
+                        wait_record(open.private_ref.to_string(), &open.link),
                         open.router_run.to_string(),
                     )
                     .await
@@ -104,15 +104,25 @@ impl ApprovalWaitLogPort<SessionRef> for SessionLogApprovalWaits {
         });
     }
 
-    fn record_wait_closed(&self, private_ref: workspace_ids::ApprovalRequestId) {
+    fn record_wait_closed(&self, close: WaitLogClose) {
         let session_log = Arc::clone(&self.session_log);
         tokio::spawn(async move {
             if let Err(failure) = session_log
-                .record_wait_closed(private_ref.to_string())
+                .record_wait_closed(wait_record(close.private_ref.to_string(), &close.link))
                 .await
             {
                 tracing::warn!(%failure, "an approval wait's close was not saved to the session log");
             }
         });
+    }
+}
+
+/// The log's record of a wait from custody's link. A turn or item the log cannot name is
+/// left out rather than guessed.
+fn wait_record(private_ref: String, link: &WaitLogLink) -> ApprovalWaitRecord {
+    ApprovalWaitRecord {
+        private_ref,
+        turn_id: link.turn_id.parse().ok(),
+        item_id: link.item_id.as_deref().and_then(|id| id.parse().ok()),
     }
 }
