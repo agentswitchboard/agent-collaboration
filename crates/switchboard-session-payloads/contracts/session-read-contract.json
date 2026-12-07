@@ -1,9 +1,14 @@
 {
   "deferredRoots": [
     "InspectResult",
-    "LoadResult",
-    "WatchRecord",
-    "WatchEnd"
+    "PageRequest",
+    "PageResult",
+    "FollowStart",
+    "FollowRecord",
+    "FollowEnd",
+    "SearchRequest",
+    "SearchResult",
+    "WaitingApprovalsResult"
   ],
   "inherited": {
     "policy": "Inherited from workspace-ids. Each root includes the rules for the types it uses.",
@@ -23,6 +28,7 @@
         "name": "SessionId",
         "roots": [
           "Item",
+          "SessionEventRecord",
           "LoadRequest",
           "LoadQuery"
         ],
@@ -34,6 +40,7 @@
         "name": "MachineId",
         "roots": [
           "Item",
+          "SessionEventRecord",
           "LoadRequest",
           "LoadQuery"
         ],
@@ -45,6 +52,7 @@
         "name": "SessionRef",
         "roots": [
           "Item",
+          "SessionEventRecord",
           "LoadRequest",
           "LoadQuery"
         ],
@@ -63,10 +71,16 @@
     {
       "detail": "JSON Schema accepts an integral JSON number such as 1.0. The Rust timestamp reader requires an integer token.",
       "rule": "first-seen-integer-token"
+    },
+    {
+      "detail": "JSON Schema checks that cut text has fullBytes and whole text has none, but cannot compare the decimal text of fullBytes with the UTF-8 byte length of text. The Rust reader and the generated consumer refuse fullBytes below the kept bytes.",
+      "rule": "bounded-text-full-bytes-ge-utf8-len"
     }
   ],
+  "revision": "session-read-contract-v1-r1",
   "roots": [
     "Item",
+    "SessionEventRecord",
     "LoadRequest",
     "LoadQuery"
   ],

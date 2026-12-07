@@ -174,6 +174,7 @@ switchboard-credentials-store = { path = "crates/switchboard-credentials-store",
 switchboard-machine-core-store = { path = "crates/switchboard-machine-core-store", version = "0.1.158" }
 switchboard-message-custody = { path = "crates/switchboard-message-custody", version = "0.1.158" }
 switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.158" }
+switchboard-session-payloads = { path = "crates/switchboard-session-payloads", version = "0.1.181" }
 switchboard-session-store = { path = "crates/switchboard-session-store", version = "0.1.158" }
 switchboard-session-registration = { path = "crates/switchboard-session-registration", version = "0.1.179" }
 runtime-primitives = { version = "0.4.0", git = "https://github.com/agent-collaboration/agent-fleet-sync.git", rev = "b75d072c116afa46cfa82facd34db6317f380687", default-features = false }

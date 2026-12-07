@@ -462,6 +462,7 @@ const LAYER_POLICY: [(&str, &[&str]); 59] = [
             "switchboard-credentials-store",
             "switchboard-message-system",
             "switchboard-session-registration",
+            "switchboard-session-payloads",
             "switchboard-coordination-ports",
             "workspace-ids",
             "acp-client-runtime",

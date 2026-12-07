@@ -1,0 +1,4 @@
+{"examples":[
+{"input":{"encoding":"plainJson","formatVersion":1,"payload":{"item":{"body":{"body":{"kind":"message","sender":"","text":{"cut":false,"text":"Hello"}},"kind":"user"},"firstSeenAtMs":1700000000000,"id":"fixture-item","order":"0","turn":"fixture-turn"},"kind":"item"}},"name":"request-id-required","path":".","reason":"missing field `requestId`","root":"SessionEventRecord","schemaExpressible":true},
+{"input":{"encoding":"plainJson","formatVersion":1,"payload":{"item":{"body":{"body":{"kind":"message","sender":"","text":{"cut":false,"text":"Hello"}},"kind":"user"},"firstSeenAtMs":1700000000000,"id":"fixture-item","order":"0","turn":"fixture-turn"},"kind":"item"},"requestId":null},"name":"request-id-null","path":"requestId","reason":"invalid type: null, expected a string","root":"SessionEventRecord","schemaExpressible":true}
+],"revision":"session-read-contract-v1-r1"}

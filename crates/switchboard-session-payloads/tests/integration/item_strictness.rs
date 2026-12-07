@@ -16,7 +16,10 @@ const TOOL_ITEM: &str = r#"{"id":"fixture","order":"0","firstSeenAtMs":170000000
 #[test]
 fn user_and_session_reject_tool_calls_and_thinking() {
     for (role, valid_body) in [
-        ("user", r#"{"kind":"message","text":"ok"}"#),
+        (
+            "user",
+            r#"{"kind":"message","text":{"text":"ok","cut":false},"sender":""}"#,
+        ),
         ("session", r#"{"kind":"notice","text":"ok"}"#),
     ] {
         let wire = format!(
@@ -32,7 +35,7 @@ fn user_and_session_reject_tool_calls_and_thinking() {
             "unknown variant `toolCall`",
         );
 
-        let thinking = r#"{"kind":"thinking","text":"ok"}"#;
+        let thinking = r#"{"kind":"thinking","text":{"text":"ok","cut":false}}"#;
         serde_json::from_str::<AssistantBody>(thinking).unwrap();
         assert_refused::<Item>(
             &wire.replace(valid_body, thinking),
@@ -179,7 +182,14 @@ fn assert_strict_shape<T: DeserializeOwned + Debug>(
 #[test]
 fn nested_objects_reject_extra_keys_and_positional_arrays() {
     assert_strict_object::<BoundedText>(r#"{"text":"result","cut":false}"#, r#"["result",false]"#);
-    assert_strict_object::<FileLocation>(r#"{"path":"notes","line":5}"#, r#"["notes",5]"#);
+    assert_strict_object::<FileLocation>(
+        r#"{"path":{"text":"notes","cut":false},"line":5}"#,
+        r#"[{"text":"notes","cut":false},5]"#,
+    );
+    assert_strict_object::<BoundedText>(
+        r#"{"text":"result","cut":true,"fullBytes":"9"}"#,
+        r#"["result",true,"9"]"#,
+    );
     assert_strict_object::<LineRange>(r#"{"firstLine":4,"lineCount":2}"#, "[4,2]");
     assert_strict_object::<FileChange>(
         r#"{"path":"notes","change":{"kind":"changed"}}"#,

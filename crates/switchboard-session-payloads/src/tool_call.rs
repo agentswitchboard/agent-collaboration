@@ -5,6 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize};
 use workspace_ids::SessionRef;
 
+use crate::bounded_text::BoundedText;
 use crate::decimal_count::DecimalCount;
 use crate::object_reader::{deserialize_object, wire_enum, wire_object, wire_string_enum};
 
@@ -14,10 +15,14 @@ wire_object! {
         pub source_name: Option<String>,
         pub kind: ToolKind,
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub title: Option<String>,
+        pub title: Option<BoundedText>,
         pub action: ToolAction,
         pub state: ToolState,
+        /// The touched files kept, in the agent's order, while they fit the item's metadata budget.
         pub locations: Vec<FileLocation>,
+        /// How many further locations the agent reported that did not fit ("and N more").
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub omitted_locations: Option<DecimalCount>,
     }
 }
 
@@ -39,7 +44,7 @@ wire_enum! {
     pub enum ToolAction {
         NotReported,
         Shell {
-            command: String,
+            command: BoundedText,
             #[serde(skip_serializing_if = "Option::is_none")]
             folder: Option<String>,
         },
@@ -63,7 +68,7 @@ wire_enum! {
 
 wire_object! {
     pub struct FileLocation {
-        pub path: String,
+        pub path: BoundedText,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub line: Option<u32>,
     }
@@ -172,6 +177,8 @@ wire_enum! {
             new: String,
         },
         UnifiedPatch { patch: String },
+        /// The diff did not fit the item's diff budget; only its full size is kept.
+        Cut { bytes: DecimalCount },
     }
 }
 
@@ -210,13 +217,5 @@ wire_enum! {
             #[serde(skip_serializing_if = "Option::is_none")]
             message: Option<BoundedText>,
         },
-    }
-}
-
-wire_object! {
-    /// Text as reported, with a marker when the producer shortened it.
-    pub struct BoundedText {
-        pub text: String,
-        pub cut: bool,
     }
 }

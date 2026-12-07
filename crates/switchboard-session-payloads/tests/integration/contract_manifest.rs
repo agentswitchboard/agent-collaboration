@@ -1,13 +1,34 @@
 use serde_json::{Value, json};
 
 pub(super) const TIMESTAMP_LEXICAL_EXCEPTION: &str = "first-seen-integer-token";
+pub(super) const BOUNDED_TEXT_SIZE_EXCEPTION: &str = "bounded-text-full-bytes-ge-utf8-len";
+
+/// The one revision named by the manifest and by every example file it covers.
+/// Advance the number whenever a published type or example changes.
+pub(super) const REVISION: &str = "session-read-contract-v1-r1";
+
+pub(super) const ROOTS: [&str; 4] = ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"];
+
+// The five read calls' answers belong to mac-cutover DEL-11, which moves them into roots.
+pub(super) const DEFERRED_ROOTS: [&str; 9] = [
+    "InspectResult",
+    "PageRequest",
+    "PageResult",
+    "FollowStart",
+    "FollowRecord",
+    "FollowEnd",
+    "SearchRequest",
+    "SearchResult",
+    "WaitingApprovalsResult",
+];
 
 pub(super) fn manifest() -> Value {
     json!({
         "name": "session-read-contract",
         "version": 1,
-        "roots": ["Item", "LoadRequest", "LoadQuery"],
-        "deferredRoots": ["InspectResult", "LoadResult", "WatchRecord", "WatchEnd"],
+        "revision": REVISION,
+        "roots": ROOTS,
+        "deferredRoots": DEFERRED_ROOTS,
         "plainValidatorLimitations": [
             {
                 "rule": "checked-utf8-byte-limits",
@@ -16,6 +37,10 @@ pub(super) fn manifest() -> Value {
             {
                 "rule": TIMESTAMP_LEXICAL_EXCEPTION,
                 "detail": "JSON Schema accepts an integral JSON number such as 1.0. The Rust timestamp reader requires an integer token."
+            },
+            {
+                "rule": BOUNDED_TEXT_SIZE_EXCEPTION,
+                "detail": "JSON Schema checks that cut text has fullBytes and whole text has none, but cannot compare the decimal text of fullBytes with the UTF-8 byte length of text. The Rust reader and the generated consumer refuse fullBytes below the kept bytes."
             }
         ],
         "inherited": {
@@ -30,21 +55,21 @@ pub(super) fn manifest() -> Value {
                 },
                 {
                     "name": "SessionId",
-                    "roots": ["Item", "LoadRequest", "LoadQuery"],
+                    "roots": ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"],
                     "schema": "String with 1 to 4096 characters, a pattern that excludes NUL, and x-maxUtf8Bytes set to 4096.",
                     "rustReader": "Requires 1 to 4096 UTF-8 bytes and refuses NUL.",
                     "additionalRefusals": []
                 },
                 {
                     "name": "MachineId",
-                    "roots": ["Item", "LoadRequest", "LoadQuery"],
+                    "roots": ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"],
                     "schema": "String with a lower-case, hyphenated RFC 4122 UUIDv7 pattern.",
                     "rustReader": "Requires the same UUID representation.",
                     "additionalRefusals": []
                 },
                 {
                     "name": "SessionRef",
-                    "roots": ["Item", "LoadRequest", "LoadQuery"],
+                    "roots": ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"],
                     "schema": "Closed object requiring machineId and sessionId with their inherited schema rules.",
                     "rustReader": "Requires the named pair and applies the inherited identifier readers.",
                     "additionalRefusals": []
@@ -61,16 +86,30 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
     assert_eq!(manifest.get("name"), Some(&json!("session-read-contract")));
     assert_eq!(manifest.get("version"), Some(&json!(1)));
     assert_eq!(
+        manifest.get("revision"),
+        Some(&json!("session-read-contract-v1-r1"))
+    );
+    assert_eq!(
         manifest.get("roots"),
-        Some(&json!(["Item", "LoadRequest", "LoadQuery"]))
+        Some(&json!([
+            "Item",
+            "SessionEventRecord",
+            "LoadRequest",
+            "LoadQuery"
+        ]))
     );
     assert_eq!(
         manifest.get("deferredRoots"),
         Some(&json!([
             "InspectResult",
-            "LoadResult",
-            "WatchRecord",
-            "WatchEnd"
+            "PageRequest",
+            "PageResult",
+            "FollowStart",
+            "FollowRecord",
+            "FollowEnd",
+            "SearchRequest",
+            "SearchResult",
+            "WaitingApprovalsResult"
         ])),
     );
     let inherited = manifest
@@ -89,7 +128,18 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
         .get("plainValidatorLimitations")
         .and_then(Value::as_array)
         .unwrap();
-    assert_eq!(limits.len(), 2);
+    let rules = limits
+        .iter()
+        .map(|limit| limit.get("rule").and_then(Value::as_str).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rules,
+        [
+            "checked-utf8-byte-limits",
+            "first-seen-integer-token",
+            "bounded-text-full-bytes-ge-utf8-len"
+        ]
+    );
 }
 
 #[test]
