@@ -91,7 +91,7 @@ impl CollaborationApplication {
     }
     #[must_use]
     pub fn with_messages(mut self, messages: MessageOperations) -> Self {
-        self.messages = messages;
+        self.messages = messages.with_local_service_id(self.identity.service_id());
         self
     }
 

@@ -128,6 +128,7 @@ fn admission_refusal(refusal: MessageToolRefusal) -> KeepWarmToolRefusal {
             KeepWarmToolRefusal::NoCentralLink {}
         }
         MessageToolRefusal::InvalidAddress
+        | MessageToolRefusal::RouterServiceIdAddress
         | MessageToolRefusal::InvalidBody
         | MessageToolRefusal::InvalidRequestId
         | MessageToolRefusal::InvalidArguments
