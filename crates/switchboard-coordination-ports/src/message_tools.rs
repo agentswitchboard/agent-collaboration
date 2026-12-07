@@ -16,9 +16,10 @@ use workspace_model::{RefusalReason, central_mail::CentralMailRefusal};
 
 mod message_tool_text;
 pub use message_tool_text::{
-    ADDRESS_FORMAT, MESSAGE_CLI_HELP, MESSAGE_INBOX_DESCRIPTION, MESSAGE_SEND_DESCRIPTION,
-    MESSAGE_STATUS_DESCRIPTION, SESSION_NOT_ADMITTED_NEXT_STEP, SESSION_NOT_ADMITTED_STATE,
-    message_inbox_text, message_send_text, message_status_text,
+    ADDRESS_FORMAT, MESSAGE_ADDRESS_DESCRIPTION, MESSAGE_CLI_HELP, MESSAGE_INBOX_DESCRIPTION,
+    MESSAGE_SEND_DESCRIPTION, MESSAGE_STATUS_DESCRIPTION, SESSION_NOT_ADMITTED_NEXT_STEP,
+    SESSION_NOT_ADMITTED_STATE, message_address_text, message_inbox_text, message_send_text,
+    message_status_text,
 };
 
 /// A v0 caller report beside the semantic input, supplied by the MCP client or CLI.
@@ -38,6 +39,21 @@ pub struct MessageSendArguments {
 pub struct MessageStatusArguments {
     pub caller_session_id: Option<SessionId>,
     pub request_id: RequestId,
+}
+
+/// A caller asks the Router for its own direct-message address.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MessageAddressArguments {
+    pub caller_session_id: Option<SessionId>,
+}
+
+/// The address the message system stamps as this caller's sender: the enrolled
+/// machine id and the caller's session id.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MessageAddress {
+    pub address: SessionRef,
 }
 
 /// The application returns one typed write outcome or one typed refusal to either transport.
@@ -185,6 +201,8 @@ pub enum MessageSubmitRefusal {
 )]
 pub enum MessageToolRefusal {
     InvalidAddress,
+    /// The `to.machineId` is this Router's local serviceId, not an enrolled machine id.
+    RouterServiceIdAddress,
     InvalidBody,
     InvalidRequestId,
     InvalidCaller,

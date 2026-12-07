@@ -1,5 +1,7 @@
 //! Per-session Hop 1 MCP bearer authentication contracts.
 
+use std::{future::Future, pin::Pin};
+
 use collaboration_protocol::{SessionId, SessionRef};
 
 /// Identity established by the MCP HTTP authentication layer before a tool runs.
@@ -39,12 +41,56 @@ impl AuthenticatedSessionCreator {
 }
 
 /// Result of authenticating one Hop 1 MCP bearer token.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum McpTokenAuthOutcome {
     /// Token is bound and active for this exact session.
     Authenticated(SessionRef),
-    /// Token is unknown, pending bind, revoked, or malformed.
+    /// Token is unknown, revoked, or malformed.
     Rejected,
+    /// The token was minted for a creation that has not settled. The wait ends Authenticated
+    /// when that creation binds it, or Rejected when it is revoked or the registry shuts down.
+    AwaitingBind(BindWait),
+}
+
+/// The wait for a pending Hop 1 token's creation to settle.
+///
+/// It resolves to [`McpTokenAuthOutcome::Authenticated`] or [`McpTokenAuthOutcome::Rejected`],
+/// never to another wait. It has no timer of its own: it ends when the token's creation binds
+/// or revokes it, or when the caller drops it.
+pub struct BindWait {
+    bound_session: Pin<Box<dyn Future<Output = Option<SessionRef>> + Send>>,
+}
+
+impl BindWait {
+    /// `bound_session` resolves to the session the token was bound to, or `None` when the
+    /// token was revoked instead.
+    #[must_use]
+    pub fn new(bound_session: impl Future<Output = Option<SessionRef>> + Send + 'static) -> Self {
+        Self {
+            bound_session: Box::pin(bound_session),
+        }
+    }
+
+    /// Waits for the token's creation to settle and answers how the token now authenticates.
+    pub async fn settle(self) -> McpTokenAuthOutcome {
+        match self.bound_session.await {
+            Some(session) => McpTokenAuthOutcome::Authenticated(session),
+            None => McpTokenAuthOutcome::Rejected,
+        }
+    }
+}
+
+impl std::fmt::Debug for BindWait {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("BindWait")
+    }
+}
+
+/// Two waits are never equal: an unsettled wait has no outcome to compare yet.
+impl PartialEq for BindWait {
+    fn eq(&self, _other: &Self) -> bool {
+        false
+    }
 }
 
 /// A bearerless call naming a session that did not require a Hop 1 bearer token when the

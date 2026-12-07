@@ -3,32 +3,22 @@ use std::{fs, path::Path};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use switchboard_session_payloads::{
-    AssistantBody, BoundedText, FirstSeenAtMs, Item, LoadQuery, LoadRequest, RawInput, ToolAction,
-    ToolState,
+    AssistantBody, FirstSeenAtMs, Item, LoadQuery, LoadRequest, RawInput, SessionEventRecord,
+    ToolAction, ToolState,
 };
 
 use super::{
     OPERATION_ID,
     contract_item_fixtures::{
-        ItemExamples, assistant_item, file_read_item, money_item, tool_item, user_item,
+        ItemExamples, assistant_item, money_item, tool_item, user_item, whole,
     },
-    contract_manifest::{TIMESTAMP_LEXICAL_EXCEPTION, manifest},
+    contract_manifest::{REVISION, ROOTS, manifest},
+    contract_refusals::{RefusedExample, refused_event_records, refused_items},
     contract_schema::{contract_validator, schema_for},
-    item_actions, item_examples, target,
+    item_actions, item_examples,
+    reserved_seams::{MADE_UP_REQUEST_ID, event_record},
+    target,
 };
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RefusedExample {
-    name: &'static str,
-    root: &'static str,
-    input: Value,
-    path: String,
-    reason: String,
-    schema_expressible: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    schema_exception: Option<&'static str>,
-}
 
 #[derive(Serialize)]
 struct ReadExample {
@@ -37,12 +27,21 @@ struct ReadExample {
     canonical: Value,
 }
 
+/// An example file: its rows and the one contract revision they were written at.
+fn envelope(examples: Value) -> Value {
+    json!({"revision": REVISION, "examples": examples})
+}
+
+// This test is the single exporter: in update mode it writes every contract
+// file; otherwise it regenerates them in memory and refuses any drift.
 #[test]
 fn session_read_contract_artifacts_match_generation() {
     let item_schema = schema_for::<Item>();
+    let event_schema = schema_for::<SessionEventRecord>();
     let load_request_schema = schema_for::<LoadRequest>();
     let load_query_schema = schema_for::<LoadQuery>();
     let item_validator = contract_validator(&item_schema);
+    let event_validator = contract_validator(&event_schema);
     let examples = accepted_items();
     check_item_fixture_inventory(&examples);
 
@@ -51,8 +50,16 @@ fn session_read_contract_artifacts_match_generation() {
     }
 
     let negatives = refused_items(&item_validator);
+    let event_negatives = refused_event_records(&event_validator);
     let reads = output_reads(&item_validator);
-    check_read_and_refusal_inventory(&reads, &negatives);
+    check_read_and_refusal_inventory(&reads, &negatives, &event_negatives);
+    let events = [
+        ("event-without-cause", event_record("")),
+        ("event-with-made-up-cause", event_record(MADE_UP_REQUEST_ID)),
+    ];
+    for (name, event) in &events {
+        check_accepted(name, event, &event_validator);
+    }
     let load_request = LoadRequest {
         target: target(),
         operation_id: OPERATION_ID.parse().unwrap(),
@@ -72,49 +79,103 @@ fn session_read_contract_artifacts_match_generation() {
         &contract_validator(&load_query_schema),
     );
 
+    let event_fixtures = events
+        .iter()
+        .map(|(name, value)| json!({"name": name, "value": value}))
+        .collect::<Vec<_>>();
     for (name, value) in [
         ("Item.schema.json", item_schema),
+        ("SessionEventRecord.schema.json", event_schema),
         ("LoadRequest.schema.json", load_request_schema),
         ("LoadQuery.schema.json", load_query_schema),
-        ("Item.fixtures.json", json!(examples.fixtures)),
-        ("Item.negatives.json", json!(negatives)),
-        ("Item.reads.json", json!(reads)),
+        ("Item.fixtures.json", envelope(json!(examples.fixtures))),
+        ("Item.negatives.json", envelope(json!(negatives))),
+        ("Item.reads.json", envelope(json!(reads))),
+        (
+            "SessionEventRecord.fixtures.json",
+            envelope(json!(event_fixtures)),
+        ),
+        (
+            "SessionEventRecord.negatives.json",
+            envelope(json!(event_negatives)),
+        ),
         (
             "LoadRequest.fixtures.json",
-            json!([{"name":"load-request","value":load_request}]),
+            envelope(json!([{"name":"load-request","value":load_request}])),
         ),
         (
             "LoadQuery.fixtures.json",
-            json!([{"name":"load-query","value":load_query}]),
+            envelope(json!([{"name":"load-query","value":load_query}])),
         ),
         ("session-read-contract.json", manifest()),
     ] {
         check_artifact(name, &value);
     }
     check_contract_file_inventory();
+    check_one_revision_on_disk();
+}
+
+const CONTRACT_FILES: [&str; 12] = [
+    "Item.schema.json",
+    "SessionEventRecord.schema.json",
+    "LoadRequest.schema.json",
+    "LoadQuery.schema.json",
+    "Item.fixtures.json",
+    "Item.negatives.json",
+    "Item.reads.json",
+    "SessionEventRecord.fixtures.json",
+    "SessionEventRecord.negatives.json",
+    "LoadRequest.fixtures.json",
+    "LoadQuery.fixtures.json",
+    "session-read-contract.json",
+];
+
+fn contract_directory() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts")
 }
 
 fn check_contract_file_inventory() {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts");
-    let actual = fs::read_dir(directory)
+    let actual = fs::read_dir(contract_directory())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect::<std::collections::BTreeSet<_>>();
-    let expected = [
-        "Item.schema.json",
-        "LoadRequest.schema.json",
-        "LoadQuery.schema.json",
-        "Item.fixtures.json",
-        "Item.negatives.json",
-        "Item.reads.json",
-        "LoadRequest.fixtures.json",
-        "LoadQuery.fixtures.json",
-        "session-read-contract.json",
-    ]
-    .map(std::ffi::OsString::from)
-    .into_iter()
-    .collect::<std::collections::BTreeSet<_>>();
+    let expected = CONTRACT_FILES
+        .map(std::ffi::OsString::from)
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(actual, expected, "session-read contract file inventory");
+    for root in ROOTS {
+        assert!(
+            CONTRACT_FILES.contains(&format!("{root}.schema.json").as_str()),
+            "{root}: every exported root has a schema"
+        );
+        assert!(
+            CONTRACT_FILES.contains(&format!("{root}.fixtures.json").as_str()),
+            "{root}: every exported root has examples"
+        );
+    }
+}
+
+// Read back from disk so a hand-edited file with a stale revision is caught
+// even when its examples are otherwise unchanged.
+fn check_one_revision_on_disk() {
+    let directory = contract_directory();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(directory.join("session-read-contract.json")).unwrap())
+            .unwrap();
+    let revision = manifest.get("revision").and_then(Value::as_str).unwrap();
+    assert_eq!(revision, REVISION);
+    for name in CONTRACT_FILES
+        .iter()
+        .filter(|name| !name.ends_with(".schema.json") && **name != "session-read-contract.json")
+    {
+        let file: Value = serde_json::from_slice(&fs::read(directory.join(name)).unwrap()).unwrap();
+        assert_eq!(
+            file.get("revision").and_then(Value::as_str),
+            Some(revision),
+            "{name}: example revision must equal the manifest revision"
+        );
+    }
 }
 
 fn check_accepted<T>(name: &str, expected: &T, validator: &jsonschema::Validator)
@@ -150,7 +211,7 @@ fn accepted_items() -> ItemExamples {
 
     let limit = "é".repeat(128);
     let mut at_id_limit = assistant_item(AssistantBody::Message {
-        text: "Hello".into(),
+        text: whole("Hello"),
     });
     at_id_limit.id = limit.parse().unwrap();
     at_id_limit.turn = Some(limit.parse().unwrap());
@@ -208,10 +269,16 @@ fn check_item_fixture_inventory(examples: &ItemExamples) {
         "output-absent",
         "output-empty",
         "output-cut",
+        "message-cut",
+        "thinking-cut",
+        "shell-command-title-and-locations-cut",
+        "file-diff-cut",
+        "oversized-notice",
         "two-assistant-groups-1",
         "two-assistant-groups-2",
         "tool-only-group",
         "user-message",
+        "user-message-sender-filled",
         "session-notice",
         "session-setting-change",
         "other-assistant",
@@ -240,7 +307,11 @@ fn check_item_fixture_inventory(examples: &ItemExamples) {
     assert_eq!(names, expected, "public Item fixture inventory");
 }
 
-fn check_read_and_refusal_inventory(reads: &[ReadExample], refusals: &[RefusedExample]) {
+fn check_read_and_refusal_inventory(
+    reads: &[ReadExample],
+    refusals: &[RefusedExample],
+    event_refusals: &[RefusedExample],
+) {
     assert_eq!(
         reads.iter().map(|case| case.name).collect::<Vec<_>>(),
         ["detail-omitted", "detail-null", "detail-empty"],
@@ -261,176 +332,29 @@ fn check_read_and_refusal_inventory(reads: &[ReadExample], refusals: &[RefusedEx
             "first-seen-fractional",
             "first-seen-integral-float-token",
             "first-seen-required",
+            "bounded-text-cut-without-full-bytes",
+            "bounded-text-whole-with-full-bytes",
+            "bounded-text-full-bytes-below-kept-utf8",
+            "user-sender-required",
+            "user-sender-null",
+        ],
+    );
+    assert_eq!(
+        event_refusals
+            .iter()
+            .map(|case| case.name)
+            .collect::<Vec<_>>(),
+        [
+            "request-id-required",
+            "request-id-null",
+            "format-version-over-u32",
+            "format-version-integral-float-token",
         ],
     );
 }
 
 pub(super) fn replace_field(value: &mut Value, pointer: &str, changed: Value) {
     *value.pointer_mut(pointer).unwrap() = changed;
-}
-
-fn refused_items(validator: &jsonschema::Validator) -> Vec<RefusedExample> {
-    let item = json!(user_item());
-    let file = json!(file_read_item());
-    let money = json!(money_item("0.0100", "USD"));
-    let mut examples = Vec::new();
-    for (name, base, pointer, changed, path, expected_reason) in [
-        (
-            "order-leading-zero",
-            &item,
-            "/order",
-            json!("007"),
-            "order",
-            "decimal text has a leading zero",
-        ),
-        (
-            "order-overflow",
-            &item,
-            "/order",
-            json!("18446744073709551616"),
-            "order",
-            "decimal text exceeds the maximum",
-        ),
-        (
-            "id-over-utf8-byte-limit",
-            &item,
-            "/id",
-            json!("é".repeat(129)),
-            "id",
-            "identifier text exceeds 256 bytes",
-        ),
-        (
-            "id-control-character",
-            &item,
-            "/id",
-            json!("id\u{0001}"),
-            "id",
-            "identifier text contains a control character",
-        ),
-        (
-            "money-invalid-text",
-            &money,
-            "/body/body/reading/amount/amount",
-            json!("not-money"),
-            "body",
-            "money amount must be ASCII digits",
-        ),
-        (
-            "currency-over-utf8-byte-limit",
-            &money,
-            "/body/body/reading/amount/currency",
-            json!("é".repeat(9)),
-            "body",
-            "money currency exceeds 16 bytes",
-        ),
-        (
-            "line-range-zero-first-line",
-            &file,
-            "/body/body/call/action/lines/firstLine",
-            json!(0),
-            "body",
-            "firstLine must be at least 1",
-        ),
-        (
-            "line-range-zero-line-count",
-            &file,
-            "/body/body/call/action/lines/lineCount",
-            json!(0),
-            "body",
-            "lineCount must be at least 1",
-        ),
-        (
-            "first-seen-over-maximum",
-            &item,
-            "/firstSeenAtMs",
-            json!(FirstSeenAtMs::MAX + 1),
-            "firstSeenAtMs",
-            "first-seen time exceeds the maximum",
-        ),
-        (
-            "first-seen-negative",
-            &item,
-            "/firstSeenAtMs",
-            json!(-1),
-            "firstSeenAtMs",
-            "expected u64",
-        ),
-        (
-            "first-seen-fractional",
-            &item,
-            "/firstSeenAtMs",
-            json!(1.5),
-            "firstSeenAtMs",
-            "expected u64",
-        ),
-        (
-            "first-seen-integral-float-token",
-            &item,
-            "/firstSeenAtMs",
-            json!(1.0),
-            "firstSeenAtMs",
-            "expected u64",
-        ),
-    ] {
-        let mut input = base.clone();
-        replace_field(&mut input, pointer, changed);
-        let schema_exception =
-            (name == "first-seen-integral-float-token").then_some(TIMESTAMP_LEXICAL_EXCEPTION);
-        examples.push(refused(
-            name,
-            input,
-            path,
-            expected_reason,
-            schema_exception,
-            validator,
-        ));
-    }
-
-    let mut missing = item;
-    missing.as_object_mut().unwrap().remove("firstSeenAtMs");
-    examples.push(refused(
-        "first-seen-required",
-        missing,
-        ".",
-        "missing field `firstSeenAtMs`",
-        None,
-        validator,
-    ));
-    examples
-}
-
-fn refused(
-    name: &'static str,
-    input: Value,
-    expected_path: &str,
-    expected_reason: &str,
-    schema_exception: Option<&'static str>,
-    validator: &jsonschema::Validator,
-) -> RefusedExample {
-    let wire = serde_json::to_string(&input).unwrap();
-    let mut reader = serde_json::Deserializer::from_str(&wire);
-    let error = serde_path_to_error::deserialize::<_, Item>(&mut reader).unwrap_err();
-    let path = error.path().to_string();
-    let error_text = error.inner().to_string();
-    let reason = error_text
-        .rsplit_once(" at line ")
-        .map_or(error_text.as_str(), |(message, _)| message);
-    assert_eq!(path, expected_path, "{name}: {error}");
-    assert!(reason.contains(expected_reason), "{name}: {error}");
-    assert_eq!(
-        validator.is_valid(&input),
-        schema_exception.is_some(),
-        "{name}: schema parity"
-    );
-    RefusedExample {
-        name,
-        root: "Item",
-        input,
-        path,
-        reason: reason.to_owned(),
-        schema_expressible: schema_exception.is_none(),
-        schema_exception,
-    }
 }
 
 fn output_reads(validator: &jsonschema::Validator) -> Vec<ReadExample> {
@@ -444,10 +368,7 @@ fn output_reads(validator: &jsonschema::Validator) -> Vec<ReadExample> {
     let empty = tool_item(
         ToolAction::NotReported,
         ToolState::Completed {
-            output: Some(BoundedText {
-                text: String::new(),
-                cut: false,
-            }),
+            output: Some(whole("")),
             exit_code: None,
         },
     );
@@ -480,7 +401,7 @@ fn output_reads(validator: &jsonschema::Validator) -> Vec<ReadExample> {
 }
 
 fn check_artifact(name: &str, expected: &Value) {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts");
+    let directory = contract_directory();
     let path = directory.join(name);
     let expected_bytes = artifact_bytes(expected);
     if std::env::var_os("UPDATE_SESSION_READ_CONTRACT").as_deref()
@@ -508,16 +429,31 @@ fn check_artifact(name: &str, expected: &Value) {
     );
 }
 
+fn rows(entries: &[Value]) -> String {
+    entries
+        .iter()
+        .map(|entry| serde_json::to_string(entry).unwrap())
+        .collect::<Vec<_>>()
+        .join(",\n")
+}
+
 fn artifact_bytes(value: &Value) -> Vec<u8> {
     let mut canonical = value.clone();
     // Cargo can unify serde_json's insertion-order feature from another crate.
     canonical.sort_all_objects();
-    let output = if let Some(entries) = canonical.as_array() {
-        let rows = entries
-            .iter()
-            .map(|entry| serde_json::to_string(entry).unwrap())
-            .collect::<Vec<_>>();
-        format!("[\n{}\n]\n", rows.join(",\n"))
+    let examples_envelope = canonical.as_object().and_then(|object| {
+        let examples = object.get("examples")?.as_array()?;
+        let revision = object.get("revision")?.as_str()?;
+        (object.len() == 2).then_some((examples, revision))
+    });
+    let output = if let Some((examples, revision)) = examples_envelope {
+        format!(
+            "{{\"examples\":[\n{}\n],\"revision\":{}}}\n",
+            rows(examples),
+            serde_json::to_string(revision).unwrap()
+        )
+    } else if let Some(entries) = canonical.as_array() {
+        format!("[\n{}\n]\n", rows(entries))
     } else {
         format!("{}\n", serde_json::to_string_pretty(&canonical).unwrap())
     };
@@ -533,4 +469,18 @@ fn contract_writer_sorts_nested_keys_independently_of_insertion_order() {
     let expected_rows = b"[\n{\"a\":[{\"a\":1,\"z\":2},{\"a\":3,\"z\":4}],\"z\":5},\ntrue\n]\n";
     assert_eq!(artifact_bytes(&json!([ascending, true])), expected_rows);
     assert_eq!(artifact_bytes(&json!([descending, true])), expected_rows);
+}
+
+#[test]
+fn contract_writer_puts_one_example_per_line_inside_its_revision_envelope() {
+    let written = artifact_bytes(&json!({"revision": "r", "examples": [{"b": 1, "a": 2}, true]}));
+    assert_eq!(
+        String::from_utf8(written).unwrap(),
+        "{\"examples\":[\n{\"a\":2,\"b\":1},\ntrue\n],\"revision\":\"r\"}\n"
+    );
+    let written = artifact_bytes(&json!({"revision": "r", "examples": [{"b": 1}]}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&written).unwrap(),
+        json!({"revision": "r", "examples": [{"b": 1}]})
+    );
 }

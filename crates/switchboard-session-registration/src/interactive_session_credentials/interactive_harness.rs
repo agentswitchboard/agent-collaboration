@@ -1,0 +1,78 @@
+//! The four harnesses whose directly opened chats can be admitted, and their spellings on
+//! the CLI, the Router endpoint, Central's wire and `credentials.sqlite`.
+use fleet_identity_protocol::HarnessKind;
+use switchboard_credentials_store::StoredCredentialHarness;
+
+/// The harnesses whose directly opened chats can be admitted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum InteractiveHarness {
+    Antigravity,
+    Claude,
+    Codex,
+    Cursor,
+}
+
+/// A harness name that is not one of the four admissible harnesses.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("unknown harness {0:?}: use antigravity, claude, codex or cursor")]
+pub struct UnknownInteractiveHarness(pub String);
+
+impl InteractiveHarness {
+    pub const ALL: [Self; 4] = [Self::Antigravity, Self::Claude, Self::Codex, Self::Cursor];
+
+    pub fn parse(raw: &str) -> Result<Self, UnknownInteractiveHarness> {
+        Self::ALL
+            .into_iter()
+            .find(|harness| harness.as_str() == raw)
+            .ok_or_else(|| UnknownInteractiveHarness(raw.to_owned()))
+    }
+
+    /// The wire and CLI spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Antigravity => "antigravity",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Cursor => "cursor",
+        }
+    }
+
+    /// The Router endpoint the harness's sessions are addressed under.
+    #[must_use]
+    pub const fn endpoint_id(self) -> &'static str {
+        match self {
+            Self::Antigravity => "antigravity-local",
+            Self::Claude => "claude-local",
+            Self::Codex => "codex-local",
+            Self::Cursor => "cursor-local",
+        }
+    }
+
+    pub(super) const fn harness_kind(self) -> HarnessKind {
+        match self {
+            Self::Antigravity => HarnessKind::Antigravity,
+            Self::Claude => HarnessKind::Claude,
+            Self::Codex => HarnessKind::Codex,
+            Self::Cursor => HarnessKind::Cursor,
+        }
+    }
+
+    pub(super) const fn stored(self) -> StoredCredentialHarness {
+        match self {
+            Self::Antigravity => StoredCredentialHarness::Antigravity,
+            Self::Claude => StoredCredentialHarness::Claude,
+            Self::Codex => StoredCredentialHarness::Codex,
+            Self::Cursor => StoredCredentialHarness::Cursor,
+        }
+    }
+
+    pub(super) const fn from_stored(stored: StoredCredentialHarness) -> Self {
+        match stored {
+            StoredCredentialHarness::Antigravity => Self::Antigravity,
+            StoredCredentialHarness::Claude => Self::Claude,
+            StoredCredentialHarness::Codex => Self::Codex,
+            StoredCredentialHarness::Cursor => Self::Cursor,
+        }
+    }
+}

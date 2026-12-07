@@ -72,6 +72,7 @@ members = [
     "crates/collaboration-runtime",
     "crates/switchboard-session-events",
     "crates/switchboard-session-payloads",
+    "crates/switchboard-session-read-version",
     "crates/switchboard-session-calls",
     "crates/switchboard-session-store",
     "crates/switchboard-session-registration",
@@ -113,7 +114,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.184"
+version = "0.1.192"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -174,6 +175,8 @@ switchboard-credentials-store = { path = "crates/switchboard-credentials-store",
 switchboard-machine-core-store = { path = "crates/switchboard-machine-core-store", version = "0.1.158" }
 switchboard-message-custody = { path = "crates/switchboard-message-custody", version = "0.1.158" }
 switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.158" }
+switchboard-session-payloads = { path = "crates/switchboard-session-payloads", version = "0.1.181" }
+switchboard-session-read-version = { path = "crates/switchboard-session-read-version", version = "0.1.181" }
 switchboard-session-store = { path = "crates/switchboard-session-store", version = "0.1.158" }
 switchboard-session-registration = { path = "crates/switchboard-session-registration", version = "0.1.179" }
 runtime-primitives = { version = "0.4.0", git = "https://github.com/agent-collaboration/agent-fleet-sync.git", rev = "b75d072c116afa46cfa82facd34db6317f380687", default-features = false }

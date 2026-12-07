@@ -2,9 +2,9 @@ use std::fmt::Debug;
 
 use serde::{Serialize, de::DeserializeOwned};
 use switchboard_session_payloads::{
-    AssistantBody, FirstSeenAtMs, GroupPlace, Item, ItemBody, LineRange, PlanEntry, SessionBody,
-    ToolAction, ToolCall, ToolKind, ToolState, UsageAmount, UsageMetric, UsageReading, UsageScope,
-    UserBody,
+    AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, LineRange, PlanEntry,
+    SessionBody, ToolAction, ToolCall, ToolKind, ToolState, UsageAmount, UsageMetric, UsageReading,
+    UsageScope, UserBody,
 };
 
 use super::assert_wire;
@@ -93,7 +93,10 @@ impl ItemFixture for PlanEntry {
 
 impl ItemFixture for ToolCall {
     fn items(&self) -> Vec<Item> {
-        AssistantBody::ToolCall { call: self.clone() }.items()
+        AssistantBody::ToolCall {
+            call: Box::new(self.clone()),
+        }
+        .items()
     }
 }
 
@@ -117,6 +120,22 @@ pub(super) fn tool_call(action: ToolAction, state: ToolState) -> ToolCall {
         action,
         state,
         locations: vec![],
+        omitted_locations: None,
+    }
+}
+
+pub(super) fn whole(text: &str) -> BoundedText {
+    BoundedText::whole(text)
+}
+
+pub(super) fn cut(text: &str, full_bytes: u64) -> BoundedText {
+    BoundedText::cut(text, full_bytes.into()).unwrap()
+}
+
+pub(super) fn user_message(text: &str, sender: &str) -> UserBody {
+    UserBody::Message {
+        text: whole(text),
+        sender: sender.into(),
     }
 }
 
@@ -132,9 +151,7 @@ pub(super) fn item(body: ItemBody) -> Item {
 
 pub(super) fn user_item() -> Item {
     item(ItemBody::User {
-        body: UserBody::Message {
-            text: "Hello".into(),
-        },
+        body: user_message("Hello", ""),
     })
 }
 
@@ -150,7 +167,7 @@ pub(super) fn assistant_item(body: AssistantBody) -> Item {
 
 pub(super) fn tool_item(action: ToolAction, state: ToolState) -> Item {
     assistant_item(AssistantBody::ToolCall {
-        call: tool_call(action, state),
+        call: Box::new(tool_call(action, state)),
     })
 }
 

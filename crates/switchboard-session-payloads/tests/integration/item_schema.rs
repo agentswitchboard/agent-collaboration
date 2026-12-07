@@ -49,7 +49,13 @@ fn schema_advertises_only_objects_tagged_kind_and_readers_refuse_unknown_kinds()
     assert_tagged::<ItemBody>(&["user", "assistant", "session"]);
     assert_tagged::<UserBody>(&["message"]);
     assert_tagged::<AssistantBody>(&["message", "thinking", "toolCall", "plan", "other"]);
-    assert_tagged::<SessionBody>(&["notice", "settingChange", "usage", "other"]);
+    assert_tagged::<SessionBody>(&[
+        "notice",
+        "settingChange",
+        "usage",
+        "oversizedNotice",
+        "other",
+    ]);
     assert_tagged::<ToolAction>(&[
         "notReported",
         "shell",
@@ -61,7 +67,7 @@ fn schema_advertises_only_objects_tagged_kind_and_readers_refuse_unknown_kinds()
         "other",
     ]);
     assert_tagged::<FileChangeKind>(&["added", "changed", "removed", "moved"]);
-    assert_tagged::<FileDiff>(&["texts", "unifiedPatch"]);
+    assert_tagged::<FileDiff>(&["texts", "unifiedPatch", "cut"]);
     assert_tagged::<RawInput>(&["notReported", "value", "tooLarge"]);
     assert_tagged::<ToolState>(&["pending", "running", "completed", "failed", "declined"]);
     assert_tagged::<UsageMetric>(&[

@@ -17,6 +17,12 @@ cargo nextest run --locked --profile ci -p agent-collaboration --features quota-
   on the destination's service before any call. The successful compiled run
   through two Macs and Central is the Host's ignored
   `joined_remote_create_stack::interactive_admission_cli_case`.
+  `whoami_dm_address` serves the real message application and checks that
+  `whoami` prints the enrolled `machineId`, the `serviceId` and the `dmAddress`
+  a `message send` then accepts, reports a typed reason (enrollment state,
+  unknown session, outdated Router) with exit 0 when the address is
+  unavailable, and that a `--to` naming this Router's serviceId or a
+  non-address is refused before the outbox.
 - `e2e/main.rs` gathers the eight real local Host/central/CLI/MCP journey roots:
   board records, central, takeover, installation directory, messaging rules,
   local mail, reconciliation and retirement. CI prepares the CLI and

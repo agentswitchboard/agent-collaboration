@@ -193,15 +193,7 @@ async fn admit_sends_the_resolved_chat_over_the_operator_socket_and_prints_json(
         .prefix("admit-")
         .tempdir_in("/tmp")
         .unwrap();
-    let summary = AdmittedSessionSummary {
-        session_id: "chat-9".to_owned(),
-        central_session_id: "019f0000-0000-7000-8000-000000000999".to_owned(),
-        workspace_id: WORKSPACE.to_owned(),
-        harness: "claude".to_owned(),
-        endpoint_id: "claude-local".to_owned(),
-        token_file_path: root.path().join("mcp-tokens/chat-9"),
-        already_admitted: false,
-    };
+    let summary = admitted_summary(root.path());
     let answered = summary.clone();
     let server = serve_one_exchange(root.path(), move |request| {
         HostTerminalResponse::new(
@@ -240,6 +232,117 @@ async fn admit_sends_the_resolved_chat_over_the_operator_socket_and_prints_json(
     );
     let printed: AdmittedSessionSummary = serde_json::from_slice(&stdout).unwrap();
     assert_eq!(printed, summary);
+    let printed: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(printed["machineId"], MACHINE);
+    assert_eq!(
+        printed["dmAddress"],
+        serde_json::json!({"machineId": MACHINE, "sessionId": "chat-9"})
+    );
+}
+
+const MACHINE: &str = "019f0000-0000-7000-8000-000000000555";
+
+fn admitted_summary(root: &std::path::Path) -> AdmittedSessionSummary {
+    AdmittedSessionSummary {
+        session_id: "chat-9".to_owned(),
+        central_session_id: "019f0000-0000-7000-8000-000000000999".to_owned(),
+        workspace_id: WORKSPACE.to_owned(),
+        harness: "claude".to_owned(),
+        endpoint_id: "claude-local".to_owned(),
+        token_file_path: root.join("mcp-tokens/chat-9"),
+        already_admitted: false,
+        machine_id: Some(MACHINE.to_owned()),
+        dm_address: Some(
+            serde_json::from_value(
+                serde_json::json!({"machineId": MACHINE, "sessionId": "chat-9"}),
+            )
+            .unwrap(),
+        ),
+    }
+}
+
+/// Runs a text-mode admission against a Host that answers `summary`, and answers stdout.
+async fn admit_as_text(summary: AdmittedSessionSummary) -> String {
+    let root = tempfile::Builder::new()
+        .prefix("admit-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let server = serve_one_exchange(root.path(), move |request| {
+        HostTerminalResponse::new(
+            request,
+            TerminalClassification::Succeeded,
+            snapshot(),
+            "admitted session chat-9".to_owned(),
+        )
+        .with_admitted_session(summary)
+    });
+    let mut stdout = Vec::new();
+    run_session_admit(
+        SessionAdmitArguments {
+            router_root: Some(root.path().to_owned()),
+            ..admit(Some("chat-9"), Some("claude"))
+        },
+        &crate::CliContext::new(Vec::new()),
+        &mut stdout,
+    )
+    .await
+    .unwrap();
+    server.await.unwrap();
+    String::from_utf8(stdout).unwrap()
+}
+
+#[tokio::test]
+async fn admit_text_prints_the_machine_and_the_pasteable_dm_address() {
+    // Arrange
+    let summary = admitted_summary(std::path::Path::new("/router"));
+
+    // Act
+    let printed = admit_as_text(summary).await;
+
+    // Assert
+    let lines = printed.lines().collect::<Vec<_>>();
+    assert_eq!(lines[0], "Admitted session chat-9.");
+    assert_eq!(
+        lines[3..6],
+        [
+            "  central session:    019f0000-0000-7000-8000-000000000999".to_owned(),
+            format!("  machine:            {MACHINE}"),
+            format!(r#"  dm address:         {{"machineId":"{MACHINE}","sessionId":"chat-9"}}"#),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_older_hosts_summary_without_the_address_still_reports_success() {
+    // Arrange: the exact answer a Host that predates machineId and dmAddress sends.
+    let older: AdmittedSessionSummary = serde_json::from_value(serde_json::json!({
+        "sessionId": "chat-9",
+        "centralSessionId": "019f0000-0000-7000-8000-000000000999",
+        "workspaceId": WORKSPACE,
+        "harness": "claude",
+        "endpointId": "claude-local",
+        "tokenFilePath": "/router/mcp-tokens/chat-9",
+        "alreadyAdmitted": true
+    }))
+    .unwrap();
+
+    // Act
+    let printed = admit_as_text(older.clone()).await;
+
+    // Assert
+    assert_eq!(older.machine_id, None);
+    assert_eq!(older.dm_address, None);
+    assert!(
+        printed.starts_with("Session chat-9 was already admitted.\n"),
+        "{printed}"
+    );
+    assert!(!printed.contains("  machine:"), "{printed}");
+    assert!(
+        printed.contains(
+            "\n  dm address:         unavailable (the running Host predates this field; run `agent-collaboration whoami` in the chat)\n"
+        ),
+        "{printed}"
+    );
 }
 
 #[tokio::test]

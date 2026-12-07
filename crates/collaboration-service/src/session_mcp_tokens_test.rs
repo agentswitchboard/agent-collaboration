@@ -25,7 +25,7 @@ fn test_session(id: &str) -> SessionRef {
 }
 
 #[test]
-fn pending_token_rejected_before_bind_authenticates_after_bind_and_revokes_cleanly() {
+fn pending_token_awaits_before_bind_authenticates_after_bind_and_revokes_cleanly() {
     let dir = tempfile::tempdir().expect("tempdir");
     let token_dir = dir.path().join("mcp-tokens");
     let registry =
@@ -62,10 +62,12 @@ fn pending_token_rejected_before_bind_authenticates_after_bind_and_revokes_clean
         assert_eq!(file_mode, 0o600);
     }
 
-    assert_eq!(
-        registry.authenticate(&raw_token),
-        McpTokenAuthOutcome::Rejected,
-        "pending token must fail closed before binding"
+    assert!(
+        matches!(
+            registry.authenticate(&raw_token),
+            McpTokenAuthOutcome::AwaitingBind(_)
+        ),
+        "pending token must wait for its bind, never authenticate before it"
     );
 
     let session = test_session("session-alpha");
