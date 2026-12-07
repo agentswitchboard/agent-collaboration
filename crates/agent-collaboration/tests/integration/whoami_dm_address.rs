@@ -182,6 +182,18 @@ async fn whoami_prints_the_enrolled_address_that_a_send_then_accepts() {
             ),
         ]
     );
+    // The fixture Router lists no harness endpoints; the dm address is still deliverable.
+    assert_eq!(record["endpointRegistered"], false);
+    assert!(
+        !text.contains("others cannot deliver to this session"),
+        "{text}"
+    );
+    assert!(
+        text.trim_end().ends_with(
+            "note: endpoint codex-local is not registered with this Router; conversation prompts addressed to this endpoint cannot reach this session, but direct messages to the dm address can"
+        ),
+        "{text}"
+    );
     assert!(send.status.success(), "{send:?}");
     assert!(matches!(
         serde_json::from_slice::<MessageToolResult<MessageSendOutcome>>(&send.stdout).unwrap(),
@@ -302,6 +314,13 @@ async fn whoami_names_the_enrollment_state_and_still_succeeds_when_the_mac_is_no
     );
     assert!(
         text.contains("\ndm address: unavailable: This Mac is not enrolled.\n"),
+        "{text}"
+    );
+    // Without a dm address and without a registered endpoint, nothing can reach the session.
+    assert!(
+        text.trim_end().ends_with(
+            "note: endpoint codex-local is not registered with this Router; others cannot deliver to this session"
+        ),
         "{text}"
     );
     api.stop().await.unwrap();

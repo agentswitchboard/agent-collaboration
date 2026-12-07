@@ -294,13 +294,18 @@ fn print_current_session(
                 let Ok(session) = serde_json::to_string(session) else {
                     return 3;
                 };
-                let registration = if resolved.endpoint_registered {
-                    String::new()
-                } else {
-                    format!(
+                // Direct messages reach the dm address whatever the local endpoint inventory
+                // says; only endpoint-addressed conversation prompts need the endpoint.
+                let registration = match (resolved.endpoint_registered, dm_address) {
+                    (true, _) => String::new(),
+                    (false, Some(_)) => format!(
+                        "\nnote: endpoint {} is not registered with this Router; conversation prompts addressed to this endpoint cannot reach this session, but direct messages to the dm address can",
+                        harness.endpoint_id
+                    ),
+                    (false, None) => format!(
                         "\nnote: endpoint {} is not registered with this Router; others cannot deliver to this session",
                         harness.endpoint_id
-                    )
+                    ),
                 };
                 writeln!(out, "{header}\n{session}\nsource: {source}{registration}")
             }
