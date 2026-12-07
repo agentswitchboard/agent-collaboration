@@ -124,6 +124,61 @@ fn backend_unavailable() -> Result<NativeDeliveryResult, DeliveryContractError> 
     ))
 }
 
+/// A proved non-write on the steer path, shaped as the real route emits it for a host-text
+/// steer (collaboration-service `message_delivery_paths`).
+fn steer_path_rejection(operation: &str, cause: &str, submission: &str) -> NativeDeliveryResult {
+    let rejection: collaboration_protocol::DeliveryRejection =
+        serde_json::from_value(serde_json::json!({
+            "reason": "unknown",
+            "nextAction": "retryLater",
+            "clientCode": null,
+            "detail": null,
+            "nativeFailure": {
+                "operation": operation,
+                "stage": "steer",
+                "cause": cause,
+                "generation": {
+                    "serviceEpoch": "00000000-0000-4000-8000-000000000001",
+                    "generation": 1
+                },
+                "resume": "notRequested",
+                "submission": submission
+            }
+        }))
+        .expect("native rejection");
+    NativeDeliveryResult::rejected(
+        rejection,
+        UnsentCause::for_rejection(collaboration_protocol::DeliveryRejectionReason::Unknown),
+    )
+}
+
+/// Codex answered `turn/steer` with a JSON-RPC rejection.
+fn steer_rejected() -> Result<NativeDeliveryResult, DeliveryContractError> {
+    Ok(steer_path_rejection(
+        "turn/steer",
+        "nativeRejected",
+        "rejected",
+    ))
+}
+
+/// `thread/turns/list` showed the active turn had already ended, so no steer was sent.
+fn active_turn_gone() -> Result<NativeDeliveryResult, DeliveryContractError> {
+    Ok(steer_path_rejection(
+        "thread/turns/list",
+        "missingActiveTurn",
+        "notDispatched",
+    ))
+}
+
+/// The steer request could not be sent at all; this is not a refusal.
+fn steer_request_unavailable() -> Result<NativeDeliveryResult, DeliveryContractError> {
+    Ok(steer_path_rejection(
+        "turn/steer",
+        "nativeRequestUnavailable",
+        "notDispatched",
+    ))
+}
+
 fn notice_adapter(
     route: Arc<ScriptedCodexRoute>,
     clock: Arc<router_clock::ManualClock>,
@@ -346,4 +401,89 @@ async fn a_wake_for_a_thread_codex_is_not_running_is_left_to_the_next_harness() 
         WakeTierOutcome::NotMine
     );
     assert!(route.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_steer_codex_refuses_or_finds_no_turn_for_is_a_final_cannot_steer() {
+    for (delivery, answer, expected) in [
+        (
+            MessageDelivery::Steer,
+            steer_rejected as fn() -> _,
+            Ok(WakeHandoverOutcome::Refused(MessageRefusal::CannotSteer)),
+        ),
+        (
+            MessageDelivery::Steer,
+            active_turn_gone,
+            Ok(WakeHandoverOutcome::Refused(MessageRefusal::CannotSteer)),
+        ),
+        // An Auto wake was not asked to steer, so a refused steer waits for a later mark.
+        (
+            MessageDelivery::Auto,
+            steer_rejected,
+            Ok(WakeHandoverOutcome::Deferred),
+        ),
+        (
+            MessageDelivery::Steer,
+            steer_request_unavailable,
+            Ok(WakeHandoverOutcome::Deferred),
+        ),
+    ] {
+        let route = ScriptedCodexRoute::running(answer);
+        assert_eq!(
+            wake_adapter(route)
+                .offer_wake(&wake_request(delivery, false))
+                .await,
+            WakeTierOutcome::Handled(expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_notice_whose_steer_codex_refuses_is_definitely_not_written() {
+    for answer in [steer_rejected, active_turn_gone] {
+        assert_eq!(
+            notice_outcome(ScriptedCodexRoute::running(answer)).await,
+            NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::CannotSteer)
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_composite_settles_a_refused_codex_steer_without_reaching_the_terminal() {
+    use crate::{
+        claude_peer_notice_delivery::ClaudePeerWakeAdapter,
+        composite_wake_delivery::{CompositeWakeDeliveryPort, WakeDeliveryTiers},
+        push_delivery_test_support::{
+            GENERATION, PeerRegistry, RecordingPeerWriter, ScriptedProof,
+        },
+    };
+    use switchboard_message_custody::wake_handover::WakeDeliveryPort;
+    // Arrange: Codex runs the thread and refuses the steer; the same id is also an open
+    // terminal that would accept the wake.
+    let registry = PeerRegistry::writable();
+    for answer in [steer_rejected, active_turn_gone] {
+        let writer = RecordingPeerWriter::written();
+        let port = CompositeWakeDeliveryPort::new(
+            MACHINE.parse().expect("machine"),
+            Arc::new(ScriptedProof::Issued(GENERATION)),
+            WakeDeliveryTiers {
+                managed_acp: None,
+                codex_app_server: Arc::new(wake_adapter(ScriptedCodexRoute::running(answer))),
+                claude_peer: Arc::new(ClaudePeerWakeAdapter::new(
+                    registry.terminals(writer.clone(), manual_clock()),
+                    "Build Mac".to_owned().try_into().expect("machine label"),
+                )),
+            },
+        );
+        // Act
+        let outcome = port
+            .deliver_wake(wake_request(MessageDelivery::Steer, true))
+            .await;
+        // Assert
+        assert_eq!(
+            outcome,
+            Ok(WakeHandoverOutcome::Refused(MessageRefusal::CannotSteer))
+        );
+        assert!(writer.writes().is_empty());
+    }
 }

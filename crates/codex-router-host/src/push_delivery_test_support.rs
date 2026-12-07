@@ -64,9 +64,13 @@ pub(crate) async fn supervisor_without_sessions()
 }
 
 pub(crate) fn mail_target(machine: &str) -> MailSessionRef {
+    mail_target_for(machine, SESSION)
+}
+
+pub(crate) fn mail_target_for(machine: &str, session: &str) -> MailSessionRef {
     MailSessionRef {
         machine_id: machine.parse().expect("fixture machine"),
-        session_id: SESSION.parse().expect("fixture session"),
+        session_id: session.parse().expect("fixture session"),
     }
 }
 
@@ -97,6 +101,13 @@ pub(crate) fn wake_request(delivery: MessageDelivery, guarded: bool) -> WakeDeli
         delivery,
         generation_guard: guarded.then(|| GENERATION.parse().expect("fixture generation")),
     }
+}
+
+/// An unguarded wake for `session` on this machine.
+pub(crate) fn wake_request_for(session: &str, delivery: MessageDelivery) -> WakeDeliveryRequest {
+    let mut request = wake_request(delivery, false);
+    request.target = mail_target_for(MACHINE, session);
+    request
 }
 
 /// The Central session proof a local session holds, as the wake guard reads it.
@@ -164,10 +175,9 @@ impl RecordingPeerWriter {
 impl ClaudePeerMessageWriter for RecordingPeerWriter {
     fn write_user_message<'call>(
         &'call self,
-        peer: &'call PeerSessionRecord,
+        _peer: &'call PeerSessionRecord,
         message: &'call str,
     ) -> PeerWriteFuture<'call> {
-        assert_eq!(String::from(peer.session_id.clone()), SESSION);
         self.writes
             .lock()
             .expect("writes lock")
@@ -192,8 +202,13 @@ impl PeerRegistry {
 
     /// One live terminal, this test process, that accepts peer messages for `SESSION`.
     pub(crate) fn writable() -> Self {
+        Self::writable_for(SESSION)
+    }
+
+    /// One live terminal, this test process, that accepts peer messages for `session`.
+    pub(crate) fn writable_for(session: &str) -> Self {
         let registry = Self::empty();
-        seed_peer(registry.root.path(), std::process::id(), true);
+        seed_peer(registry.root.path(), std::process::id(), session, true);
         registry
     }
 
@@ -201,7 +216,7 @@ impl PeerRegistry {
     pub(crate) fn ambiguous() -> Self {
         let mut registry = Self::writable();
         let claim = LiveClaim::spawn();
-        seed_peer(registry.root.path(), claim.0.id(), true);
+        seed_peer(registry.root.path(), claim.0.id(), SESSION, true);
         registry.live_claims.push(claim);
         registry
     }
@@ -209,7 +224,7 @@ impl PeerRegistry {
     /// A live terminal for `SESSION` that does not speak the peer protocol.
     pub(crate) fn live_unsupported() -> Self {
         let registry = Self::empty();
-        seed_peer(registry.root.path(), std::process::id(), false);
+        seed_peer(registry.root.path(), std::process::id(), SESSION, false);
         registry
     }
 
@@ -227,8 +242,8 @@ impl PeerRegistry {
     }
 }
 
-fn seed_peer(directory: &Path, pid: u32, writable: bool) {
-    let mut record = json!({"pid": pid, "sessionId": SESSION, "startedAt": 4_102_444_800_000_i64});
+fn seed_peer(directory: &Path, pid: u32, session: &str, writable: bool) {
+    let mut record = json!({"pid": pid, "sessionId": session, "startedAt": 4_102_444_800_000_i64});
     if writable {
         record["peerProtocol"] = json!(1);
         record["messagingSocketPath"] = json!(directory.join("not-open.sock"));

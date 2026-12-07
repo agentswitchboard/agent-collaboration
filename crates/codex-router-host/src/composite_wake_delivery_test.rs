@@ -11,9 +11,10 @@ use switchboard_message_custody::wake_handover::MessageDelivery;
 
 use crate::{
     claude_peer_notice_delivery::ClaudePeerWakeAdapter,
+    managed_owner_test_support::{LiveManagedOwner, MANAGED_SESSION},
     push_delivery_test_support::{
         GENERATION, MACHINE, OTHER_MACHINE, PeerRegistry, RecordingPeerWriter, ScriptedProof,
-        manual_clock, supervisor_without_sessions, wake_request,
+        manual_clock, supervisor_without_sessions, wake_request, wake_request_for,
     },
 };
 
@@ -190,28 +191,60 @@ fn claude_tier(
     ))
 }
 
-/// The overlap: a managed ACP Claude session also appears in `~/.claude/sessions`.
+/// The overlap: a managed ACP session id also has a writable `~/.claude/sessions` record.
+/// The real managed tier answers for its live owner, busy or cancelling, in every mode, so
+/// neither Codex nor the terminal is asked and the provider receives no second prompt.
 #[tokio::test]
-async fn a_busy_managed_acp_owner_keeps_its_wake_even_when_its_terminal_record_is_writable() {
-    let registry = PeerRegistry::writable();
-    for delivery in [MessageDelivery::Auto, MessageDelivery::Steer] {
-        // Arrange: ACP answers for its session while busy or cancelling.
-        let writer = RecordingPeerWriter::written();
-        let log = Log::default();
-        let port = composite(
-            ScriptedProof::Issued(GENERATION),
-            WakeDeliveryTiers {
-                managed_acp: Some(tier(&log, "acp", BUSY)),
-                codex_app_server: tier(&log, "codex", ACCEPTED),
-                claude_peer: claude_tier(&registry, writer.clone()),
-            },
-        );
-        // Act
-        let outcome = port.deliver_wake(wake_request(delivery, true)).await;
-        // Assert: deferred for a later mark; the terminal socket is never written.
-        assert_eq!(outcome, Ok(WakeHandoverOutcome::Deferred));
-        assert_eq!(asked(&log), vec!["acp"]);
-        assert!(writer.writes().is_empty());
+async fn a_live_managed_owner_keeps_its_wake_from_its_writable_terminal_record() {
+    let registry = PeerRegistry::writable_for(MANAGED_SESSION);
+    let cannot_steer = Ok(WakeHandoverOutcome::Refused(MessageRefusal::CannotSteer));
+    let deferred = Ok(WakeHandoverOutcome::Deferred);
+    for (owner, expectations) in [
+        (
+            LiveManagedOwner::busy().await,
+            [
+                (MessageDelivery::Auto, deferred),
+                (MessageDelivery::Queue, deferred),
+                (MessageDelivery::Steer, cannot_steer),
+            ],
+        ),
+        (
+            LiveManagedOwner::cancelling().await,
+            [
+                (MessageDelivery::Auto, deferred),
+                (MessageDelivery::Queue, deferred),
+                (MessageDelivery::Steer, deferred),
+            ],
+        ),
+    ] {
+        let turn = owner.turn();
+        for (delivery, expected) in expectations {
+            // Arrange: the real managed tier, a recording Codex tier, the real terminal.
+            let writer = RecordingPeerWriter::written();
+            let log = Log::default();
+            let port = composite(
+                ScriptedProof::None,
+                WakeDeliveryTiers {
+                    managed_acp: Some(owner.supervisor.wake_delivery_tier(
+                        MACHINE.parse().expect("machine"),
+                        "Build Mac".to_owned().try_into().expect("machine label"),
+                    )),
+                    codex_app_server: tier(&log, "codex", ACCEPTED),
+                    claude_peer: claude_tier(&registry, writer.clone()),
+                },
+            );
+            // Act
+            let outcome = port
+                .deliver_wake(wake_request_for(MANAGED_SESSION, delivery))
+                .await;
+            // Assert
+            assert_eq!(outcome, expected, "{delivery:?}");
+            assert!(asked(&log).is_empty());
+            assert!(writer.writes().is_empty());
+            assert_eq!(owner.wire_prompts(), 1);
+            assert_eq!(owner.turn(), turn);
+        }
+        owner.shutdown().await;
     }
 }
 

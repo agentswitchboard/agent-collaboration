@@ -13,9 +13,10 @@ use switchboard_message_custody::handover_notice::ClaimedNotice;
 use crate::{
     ManagedAcpNoticeAdapter,
     claude_peer_notice_delivery::ClaudePeerNoticeAdapter,
+    managed_owner_test_support::{LiveManagedOwner, MANAGED_SESSION},
     push_delivery_test_support::{
-        MACHINE, PeerRegistry, RecordingPeerWriter, claimed_notice, mail_target, manual_clock,
-        supervisor_without_sessions,
+        MACHINE, PeerRegistry, RecordingPeerWriter, SESSION, claimed_notice, mail_target_for,
+        manual_clock, supervisor_without_sessions,
     },
 };
 
@@ -95,8 +96,15 @@ impl Tiers {
 async fn hand_over(
     port: &CompositeManagedNoticePort,
 ) -> Result<NoticeWriteOutcome, NoticeDeferred> {
+    hand_over_to(port, SESSION).await
+}
+
+async fn hand_over_to(
+    port: &CompositeManagedNoticePort,
+    session: &str,
+) -> Result<NoticeWriteOutcome, NoticeDeferred> {
     let clock = manual_clock();
-    let target = mail_target(MACHINE);
+    let target = mail_target_for(MACHINE, session);
     let (notice, _authority) = claimed_notice(&clock, target.clone());
     let run = port.ready(&target).await?;
     Ok(run.offer(notice).await)
@@ -187,27 +195,47 @@ async fn without_managed_providers_codex_is_asked_first_and_then_the_terminal() 
     assert_eq!(tiers.offered(), vec!["claude"]);
 }
 
-/// The overlap: a managed ACP Claude session also appears in `~/.claude/sessions`.
+/// The overlap: a managed ACP session id also has a writable `~/.claude/sessions` record.
+/// The real managed adapter answers for its live owner, busy or cancelling, so neither
+/// Codex nor the terminal is asked and the provider receives no second prompt.
 #[tokio::test]
-async fn a_managed_acp_owner_keeps_its_notice_even_when_its_terminal_record_is_writable() {
-    let registry = PeerRegistry::writable();
-    for acp in [Ok(()), Err(NoticeDeferred::WaitingForSession)] {
-        // Arrange: the same session id is writable through the real terminal adapter.
+async fn a_live_managed_owner_keeps_its_notice_from_its_writable_terminal_record() {
+    let registry = PeerRegistry::writable_for(MANAGED_SESSION);
+    for (owner, expected) in [
+        (
+            LiveManagedOwner::busy().await,
+            Ok(NoticeWriteOutcome::DefinitelyNotWritten(
+                NoticePreTakeRefusal::CannotSteer,
+            )),
+        ),
+        (
+            LiveManagedOwner::cancelling().await,
+            Err(NoticeDeferred::WaitingForSession),
+        ),
+    ] {
+        // Arrange: the real managed adapter, a recording Codex tier, the real terminal.
+        let turn = owner.turn();
         let writer = RecordingPeerWriter::written();
         let tiers = Tiers::new();
         let port = CompositeManagedNoticePort::new(
-            Some(tiers.tier("acp", acp)),
+            Some(Arc::new(ManagedAcpNoticeAdapter::new(
+                owner.supervisor.clone(),
+                MACHINE.parse().expect("machine"),
+            ))),
             tiers.tier("codex", Ok(())),
             Arc::new(ClaudePeerNoticeAdapter::new(
                 registry.terminals(writer.clone(), manual_clock()),
             )),
         );
         // Act
-        let result = hand_over(&port).await;
-        // Assert: the terminal socket is never written while ACP owns the session.
-        assert_eq!(tiers.asked(), vec!["acp"]);
+        let result = hand_over_to(&port, MANAGED_SESSION).await;
+        // Assert
+        assert_eq!(result, expected);
+        assert!(tiers.asked().is_empty());
         assert!(writer.writes().is_empty());
-        assert_eq!(result.is_err(), acp.is_err());
+        assert_eq!(owner.wire_prompts(), 1);
+        assert_eq!(owner.turn(), turn);
+        owner.shutdown().await;
     }
 }
 

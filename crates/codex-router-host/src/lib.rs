@@ -26,6 +26,8 @@ mod composite_wake_delivery;
 mod host_manifest_publication_tests;
 mod host_push_delivery;
 #[cfg(test)]
+mod managed_owner_test_support;
+#[cfg(test)]
 mod push_delivery_test_support;
 pub use claude_code_peer_delivery_route::ClaudeCodePeerDeliveryRoute;
 mod codex_update_preparation;

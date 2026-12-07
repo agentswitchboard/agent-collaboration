@@ -92,6 +92,9 @@ fn codex_write_verdict(
         Some(UnsentCause::Refused(
             NativeRefusalCode::NoActiveTurn | NativeRefusalCode::SteerFailed,
         )) => return CodexWriteVerdict::SteerRefused,
+        Some(_) if codex_refused_the_steer(&result.receipt().outcome) => {
+            return CodexWriteVerdict::SteerRefused;
+        }
         Some(
             UnsentCause::RecipientUnknown
             | UnsentCause::Refused(_)
@@ -112,6 +115,27 @@ fn codex_write_verdict(
         | DeliveryOutcome::NotSubmitted { .. }
         | DeliveryOutcome::Rejected(_) => CodexWriteVerdict::Unknown,
     }
+}
+
+/// A proved non-write on the steer path: Codex answered `turn/steer` with a rejection, or
+/// `thread/turns/list` showed the active turn had already ended. Read from the typed
+/// native failure the route emits, never from its human-readable text. A steer request
+/// that could not be sent at all (the backend unavailable) is not a refusal.
+fn codex_refused_the_steer(outcome: &DeliveryOutcome) -> bool {
+    use collaboration_protocol::{NativeDeliveryFailureCause as Cause, NativeDeliveryOperation};
+    let DeliveryOutcome::Rejected(rejection) = outcome else {
+        return false;
+    };
+    rejection.native_failure.as_ref().is_some_and(|failure| {
+        matches!(
+            (failure.operation, failure.cause),
+            (NativeDeliveryOperation::TurnSteer, Cause::NativeRejected)
+                | (
+                    NativeDeliveryOperation::ThreadTurnsList,
+                    Cause::MissingActiveTurn
+                )
+        )
+    })
 }
 
 /// The Codex thread a mail address names on this machine, or `None` for another machine
