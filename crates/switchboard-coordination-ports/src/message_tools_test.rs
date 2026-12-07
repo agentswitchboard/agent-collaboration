@@ -269,6 +269,81 @@ fn inbox_exact_arguments_validate_id_exclusivity_and_both_link_identities() {
 }
 
 #[test]
+fn address_text_prints_the_exact_pair_ready_to_paste_into_to() {
+    // Arrange
+    let arguments: MessageAddressArguments =
+        serde_json::from_value(json!({"callerSessionId":"fixture-caller"})).unwrap();
+    let address = MessageToolResult::Returned(MessageAddress {
+        address: SessionRef {
+            machine_id: "019f0000-0000-7000-8000-000000000032".parse().unwrap(),
+            session_id: "fixture-caller".to_owned().try_into().unwrap(),
+        },
+    });
+
+    // Act
+    let text = message_address_text(&address);
+    let encoded = serde_json::to_value(&address).unwrap();
+
+    // Assert
+    assert_eq!(
+        arguments.caller_session_id.unwrap().as_str(),
+        "fixture-caller"
+    );
+    assert!(
+        serde_json::from_value::<MessageAddressArguments>(
+            json!({"callerSessionId":"fixture-caller","machineId":"extra"})
+        )
+        .is_err()
+    );
+    assert_eq!(
+        text,
+        r#"{"machineId":"019f0000-0000-7000-8000-000000000032","sessionId":"fixture-caller"}"#
+    );
+    assert_eq!(
+        encoded,
+        json!({"kind":"returned","value":{"address":{"machineId":"019f0000-0000-7000-8000-000000000032","sessionId":"fixture-caller"}}})
+    );
+    let pasted: SessionRef = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        MessageToolResult::Returned(MessageAddress { address: pasted }),
+        address
+    );
+}
+
+#[test]
+fn a_wrong_address_names_the_exact_to_shape_and_the_service_id_mistake() {
+    // Arrange
+    let invalid =
+        MessageToolResult::<MessageSendOutcome>::Refused(MessageToolRefusal::InvalidAddress);
+    let service_id = MessageToolResult::<MessageSendOutcome>::Refused(
+        MessageToolRefusal::RouterServiceIdAddress,
+    );
+
+    // Act
+    let invalid_text = message_send_text(&invalid);
+    let service_id_text = message_send_text(&service_id);
+    let service_id_wire = serde_json::to_value(&service_id).unwrap();
+
+    // Assert
+    assert_eq!(
+        invalid_text,
+        "Use --to '{\"machineId\":\"<enrolled machine id>\",\"sessionId\":\"<session id>\"}'. The recipient's `agent-collaboration whoami --json` prints it as dmAddress. A Router serviceId, an endpoint/session pair or a local SessionRef is not a message address."
+    );
+    assert_eq!(
+        service_id_text,
+        "This machineId is this Router's local serviceId, not a message address. Use the enrolled machine id: `agent-collaboration whoami --json` prints dmAddress."
+    );
+    assert_eq!(
+        service_id_wire,
+        json!({"kind":"refused","value":{"kind":"routerServiceIdAddress"}})
+    );
+    assert_eq!(
+        serde_json::from_value::<MessageToolResult<MessageSendOutcome>>(service_id_wire).unwrap(),
+        service_id
+    );
+}
+
+#[test]
 fn an_unadmitted_sender_is_told_to_admit_the_session_not_that_central_is_unavailable() {
     // Arrange
     let refused = MessageToolResult::<MessageSendOutcome>::Refused(MessageToolRefusal::Submission(

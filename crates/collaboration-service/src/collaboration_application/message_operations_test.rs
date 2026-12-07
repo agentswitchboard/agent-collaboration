@@ -74,6 +74,142 @@ impl MessageUnitPort for HeldUnit {
     }
 }
 
+/// Counts every write that reaches the message unit's outbox.
+#[derive(Default)]
+struct CountingUnit {
+    submitted: Mutex<Vec<DirectMessageWrite>>,
+}
+
+impl MessageUnitPort for CountingUnit {
+    fn read_inbox<'call>(
+        &'call self,
+        _: &'call AdmittedLocalSession,
+        _: MessageInboxRead,
+    ) -> MessageOperationFuture<'call, MessageInboxPage> {
+        Box::pin(std::future::ready(Err(
+            MessageToolRefusal::InboxUnavailable,
+        )))
+    }
+
+    fn submit<'call>(
+        &'call self,
+        _: &'call AdmittedLocalSession,
+        write: DirectMessageWrite,
+    ) -> MessageOperationFuture<'call, MessageSendOutcome> {
+        let reply = MessageSendOutcome::Uncertain {
+            request_id: write.request_id.clone(),
+        };
+        self.submitted.lock().unwrap().push(write);
+        Box::pin(std::future::ready(Ok(reply)))
+    }
+
+    fn request_status<'call>(
+        &'call self,
+        _: &'call AdmittedLocalSession,
+        _: RequestId,
+    ) -> MessageOperationFuture<'call, MessageWriteStatus> {
+        Box::pin(std::future::ready(Ok(
+            MessageWriteStatus::StatusUnavailable,
+        )))
+    }
+}
+
+const LOCAL_SERVICE_ID: &str = "019a0000-0000-7000-8000-0000000000aa";
+const ENROLLED_MACHINE_ID: &str = "019a0000-0000-7000-8000-000000000001";
+
+fn application_messages(unit: Arc<CountingUnit>) -> crate::CollaborationApplication {
+    let clock = Arc::new(router_clock::ManualClock::new(
+        "2026-11-23T02:00:00Z".parse().unwrap(),
+    ));
+    let admission = Arc::new(V0MessageAdmission::new(
+        ENROLLED_MACHINE_ID.parse().unwrap(),
+        Arc::new(ExactDirectory),
+    ));
+    crate::ApplicationFixture::new(LOCAL_SERVICE_ID, "019a0000-0000-7000-8000-0000000000ab")
+        .unwrap()
+        .build()
+        .with_messages(MessageOperations::new(admission, unit, clock))
+}
+
+#[tokio::test]
+async fn a_send_to_this_routers_service_id_is_refused_before_the_outbox() {
+    // Arrange
+    let unit = Arc::new(CountingUnit::default());
+    let application = application_messages(unit.clone());
+    let messages = application.messages();
+    let caller = messages
+        .admit_caller(Some("fixture-caller".parse().unwrap()))
+        .await
+        .unwrap();
+    let to_service_id = SessionRef {
+        machine_id: LOCAL_SERVICE_ID.parse().unwrap(),
+        session_id: "other-session".parse().unwrap(),
+    };
+
+    // Act
+    let refused = messages
+        .send(
+            &caller,
+            to_service_id,
+            "fixture message".to_owned().try_into().unwrap(),
+            None,
+        )
+        .await;
+
+    // Assert
+    assert_eq!(refused, Err(MessageToolRefusal::RouterServiceIdAddress));
+    assert!(unit.submitted.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_send_to_an_enrolled_machine_address_still_reaches_the_outbox() {
+    // Arrange
+    let unit = Arc::new(CountingUnit::default());
+    let application = application_messages(unit.clone());
+    let messages = application.messages();
+    let caller = messages
+        .admit_caller(Some("fixture-caller".parse().unwrap()))
+        .await
+        .unwrap();
+    let recipient = messages.address(&caller).address;
+
+    // Act
+    let sent = messages
+        .send(
+            &caller,
+            recipient.clone(),
+            "fixture message".to_owned().try_into().unwrap(),
+            None,
+        )
+        .await;
+
+    // Assert
+    assert!(matches!(sent, Ok(MessageSendOutcome::Uncertain { .. })));
+    let submitted = unit.submitted.lock().unwrap();
+    assert_eq!(submitted.len(), 1);
+    assert_eq!(submitted[0].to, recipient);
+}
+
+#[tokio::test]
+async fn the_callers_address_is_the_enrolled_machine_and_its_own_session() {
+    // Arrange
+    let application = application_messages(Arc::new(CountingUnit::default()));
+    let messages = application.messages();
+    let caller = messages
+        .admit_caller(Some("fixture-caller".parse().unwrap()))
+        .await
+        .unwrap();
+
+    // Act
+    let address = messages.address(&caller).address;
+
+    // Assert
+    assert_eq!(address.machine_id.as_str(), ENROLLED_MACHINE_ID);
+    assert_ne!(address.machine_id.as_str(), LOCAL_SERVICE_ID);
+    assert_eq!(address.session_id.as_str(), "fixture-caller");
+    assert_eq!(&address, caller.address());
+}
+
 #[tokio::test]
 async fn named_v0_admission_gates_send_and_status_and_keeps_the_request_identity() {
     let machine_id: MachineId = "019a0000-0000-7000-8000-000000000001".parse().unwrap();

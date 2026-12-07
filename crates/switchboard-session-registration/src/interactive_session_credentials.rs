@@ -19,98 +19,26 @@ use codex_router_secret_store::{
 };
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{
-    HarnessKind, RegisterFleetSession, RegisterFleetSessionReply, RegisterMode,
-    RegisterSessionRefusal, SessionCreator, SessionKind,
+    RegisterFleetSession, RegisterFleetSessionReply, RegisterMode, RegisterSessionRefusal,
+    SessionCreator, SessionKind,
 };
 use router_clock::RuntimeClock;
 use switchboard_credentials_store::{
-    CredentialsStore, SessionCredentialStoreError, SessionCredentialWrite, StoredCredentialHarness,
-    StoredSessionCredential,
+    CredentialsStore, SessionCredentialStoreError, SessionCredentialWrite, StoredSessionCredential,
 };
 use switchboard_message_system::{
     CentralWorkOutcome, CentralWorkPort, RegisteredWorkLink, WorkLinkEnrollment,
 };
 use switchboard_session_store::ProviderOperationStore;
 use tokio::sync::Mutex;
-use workspace_ids::{CentralSessionId, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
 
 use crate::CALL_BUDGET;
 
+mod interactive_harness;
 mod interactive_proof;
 
-/// The harnesses whose directly opened chats can be admitted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum InteractiveHarness {
-    Antigravity,
-    Claude,
-    Codex,
-    Cursor,
-}
-
-/// A harness name that is not one of the four admissible harnesses.
-#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-#[error("unknown harness {0:?}: use antigravity, claude, codex or cursor")]
-pub struct UnknownInteractiveHarness(pub String);
-
-impl InteractiveHarness {
-    pub const ALL: [Self; 4] = [Self::Antigravity, Self::Claude, Self::Codex, Self::Cursor];
-
-    pub fn parse(raw: &str) -> Result<Self, UnknownInteractiveHarness> {
-        Self::ALL
-            .into_iter()
-            .find(|harness| harness.as_str() == raw)
-            .ok_or_else(|| UnknownInteractiveHarness(raw.to_owned()))
-    }
-
-    /// The wire and CLI spelling.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Antigravity => "antigravity",
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Cursor => "cursor",
-        }
-    }
-
-    /// The Router endpoint the harness's sessions are addressed under.
-    #[must_use]
-    pub const fn endpoint_id(self) -> &'static str {
-        match self {
-            Self::Antigravity => "antigravity-local",
-            Self::Claude => "claude-local",
-            Self::Codex => "codex-local",
-            Self::Cursor => "cursor-local",
-        }
-    }
-
-    const fn harness_kind(self) -> HarnessKind {
-        match self {
-            Self::Antigravity => HarnessKind::Antigravity,
-            Self::Claude => HarnessKind::Claude,
-            Self::Codex => HarnessKind::Codex,
-            Self::Cursor => HarnessKind::Cursor,
-        }
-    }
-
-    const fn stored(self) -> StoredCredentialHarness {
-        match self {
-            Self::Antigravity => StoredCredentialHarness::Antigravity,
-            Self::Claude => StoredCredentialHarness::Claude,
-            Self::Codex => StoredCredentialHarness::Codex,
-            Self::Cursor => StoredCredentialHarness::Cursor,
-        }
-    }
-
-    const fn from_stored(stored: StoredCredentialHarness) -> Self {
-        match stored {
-            StoredCredentialHarness::Antigravity => Self::Antigravity,
-            StoredCredentialHarness::Claude => Self::Claude,
-            StoredCredentialHarness::Codex => Self::Codex,
-            StoredCredentialHarness::Cursor => Self::Cursor,
-        }
-    }
-}
+pub use interactive_harness::{InteractiveHarness, UnknownInteractiveHarness};
 
 /// One admission request after its fields were validated at the operator boundary.
 #[derive(Clone, Debug)]
@@ -131,6 +59,9 @@ pub enum InteractiveAdmissionDisposition {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdmittedInteractiveSession {
     pub session: SessionRef,
+    /// The enrolled machine the credential was registered under: the session's message
+    /// address is this machine id with the session id.
+    pub machine_id: MachineId,
     pub central_session_id: CentralSessionId,
     pub workspace_id: WorkspaceId,
     pub harness: InteractiveHarness,
@@ -286,6 +217,7 @@ impl InteractiveSessionCredentials {
         .await?;
         Ok(AdmittedInteractiveSession {
             session: request.session,
+            machine_id: link.enrollment().machine_id.clone(),
             central_session_id,
             workspace_id: request.workspace_id,
             harness: request.harness,
@@ -322,6 +254,7 @@ impl InteractiveSessionCredentials {
             {
                 stored.active.push(AdmittedInteractiveSession {
                     session,
+                    machine_id: row.machine_id,
                     central_session_id: row.central_session_id,
                     workspace_id: row.workspace_id,
                     harness: InteractiveHarness::from_stored(row.agent_program),
@@ -360,6 +293,7 @@ impl InteractiveSessionCredentials {
         }
         Ok(AdmittedInteractiveSession {
             session: request.session.clone(),
+            machine_id: existing.machine_id.clone(),
             central_session_id: existing.central_session_id.clone(),
             workspace_id: existing.workspace_id.clone(),
             harness: InteractiveHarness::from_stored(existing.agent_program),

@@ -180,6 +180,11 @@ fn session_admission_is_read_only_and_its_wire_is_exact() -> Result<(), Box<dyn 
         endpoint_id: "claude-local".to_owned(),
         token_file_path: PathBuf::from("/router/mcp-tokens/chat-1"),
         already_admitted: true,
+        machine_id: Some("019f0000-0000-7000-8000-000000000555".to_owned()),
+        dm_address: Some(serde_json::from_value(serde_json::json!({
+            "machineId": "019f0000-0000-7000-8000-000000000555",
+            "sessionId": "chat-1"
+        }))?),
     };
     let answered = OperatorFrame::terminal(
         HostTerminalResponse::new(

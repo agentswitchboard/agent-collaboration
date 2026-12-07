@@ -2,13 +2,16 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::{
-    CentralMailRefusal, MessageCallerRefusal, MessageDeliveryObservation, MessageFrontRefusal,
-    MessageInboxPage, MessageSendOutcome, MessageStatus, MessageSubmitRefusal, MessageToolRefusal,
-    MessageToolResult, MessageWriteRefusal, MessageWriteStatus, RefusalReason,
+    CentralMailRefusal, MessageAddress, MessageCallerRefusal, MessageDeliveryObservation,
+    MessageFrontRefusal, MessageInboxPage, MessageSendOutcome, MessageStatus, MessageSubmitRefusal,
+    MessageToolRefusal, MessageToolResult, MessageWriteRefusal, MessageWriteStatus, RefusalReason,
 };
 use workspace_model::central_mail::{MessageBody, TimingRequirement};
 
-pub const ADDRESS_FORMAT: &str = "Use machineId and sessionId.";
+pub const ADDRESS_FORMAT: &str = "Use --to '{\"machineId\":\"<enrolled machine id>\",\"sessionId\":\"<session id>\"}'. The recipient's `agent-collaboration whoami --json` prints it as dmAddress. A Router serviceId, an endpoint/session pair or a local SessionRef is not a message address.";
+/// What a send addressed to this Router's own serviceId is told.
+pub const ROUTER_SERVICE_ID_ADDRESS: &str = "This machineId is this Router's local serviceId, not a message address. Use the enrolled machine id: `agent-collaboration whoami --json` prints dmAddress.";
+pub const MESSAGE_ADDRESS_DESCRIPTION: &str = "Shows the direct-message address of the calling session: this Mac's enrolled machineId and your session id, exactly as message_send stamps you as sender. Report your own harness session ID as callerSessionId.";
 /// What a session without a Central registration on this Mac is told, before its next step.
 pub const SESSION_NOT_ADMITTED_STATE: &str =
     "Session not admitted: this session is not registered with Central on this Mac";
@@ -18,6 +21,15 @@ pub const MESSAGE_CLI_HELP: &str = "  message send --to PAIR_JSON --body TEXT [-
 pub const MESSAGE_SEND_DESCRIPTION: &str = "Sends one direct message to an exact machineId and sessionId. Report your own harness session ID as callerSessionId. An outbox receipt confirms this Mac kept the write for a scheduled send.";
 pub const MESSAGE_STATUS_DESCRIPTION: &str = "Checks your original write by requestId. Report your own harness session ID as callerSessionId. A write accepted by central also shows the current delivery observation.";
 pub const MESSAGE_INBOX_DESCRIPTION: &str = "Lists your current direct and wake messages newest first (20 by default), or retrieves one retained message by messageId or Router link. Use limit only for the recent page. Expired messages are hidden when they did not reach your session; messages already seen, or whose notice may have reached your session, stay readable. Reading does not mark a message seen. Report your own harness session ID as callerSessionId.";
+
+/// The caller's address as compact JSON, ready to paste into `--to`, or the refusal.
+pub fn message_address_text(result: &MessageToolResult<MessageAddress>) -> String {
+    match result {
+        MessageToolResult::Returned(MessageAddress { address }) => serde_json::to_string(address)
+            .unwrap_or_else(|_| MessageToolRefusal::UnexpectedReply.to_string()),
+        MessageToolResult::Refused(refusal) => refusal.to_string(),
+    }
+}
 
 pub fn message_inbox_text(result: &MessageToolResult<MessageInboxPage>) -> String {
     let page = match result {
@@ -136,6 +148,7 @@ impl std::fmt::Display for MessageToolRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
             Self::InvalidAddress => ADDRESS_FORMAT,
+            Self::RouterServiceIdAddress => ROUTER_SERVICE_ID_ADDRESS,
             Self::InvalidBody => "Provide a valid nonempty message body.",
             Self::InvalidRequestId => "Use a canonical UUIDv7 request id.",
             Self::InvalidCaller => {
