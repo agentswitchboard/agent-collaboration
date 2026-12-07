@@ -8,7 +8,7 @@ use super::*;
 use crate::s4b_run_model::{RETRY_TAKEUP_GRACE, RETRY_WINDOW_SECONDS};
 use crate::s4b_schedule_model::RunTimeoutSeconds;
 use crate::s4b_test_fixtures::{at, five_minutely, run_of};
-use central_engine_test_support::checked_step;
+use central_engine_test_support::{checked_step, reach::ReachTracker};
 use chrono::Duration;
 use hegel::generators as gs;
 
@@ -44,17 +44,137 @@ fn current_attempt(run: &ScheduleRunRecord) -> StartAttempt {
     }
 }
 
+fn run_prefix(
+    case: &hegel::TestCase,
+    due: &ScheduleRunRecord,
+    timeout_seconds: u32,
+) -> (ScheduleRunRecord, EngineTime, Vec<StartAttempt>) {
+    let mut reach = ReachTracker::new(&[
+        "dispatch at mark",
+        "wrong attempt",
+        "accepted turn",
+        "timeout",
+        "offline retry",
+        "offline exhaustion",
+    ]);
+    let mark = at("2026-12-02T10:00:00Z");
+    let attempt = StartAttempt::AT_MARK;
+    let dispatch = |mac| ScheduleRunEvent::DispatchAttempt { mac };
+    let (starting, effects) =
+        checked_step::<ScheduleRunMachine>(due, dispatch(MacConnection::Connected), mark, 0)
+            .unwrap();
+    assert_eq!(starting.state, ScheduleRunState::Starting { attempt });
+    assert_eq!(
+        effects,
+        [ScheduleRunEffect::SendStartToMac(RunStart {
+            run_id: due.run_id.clone(),
+            schedule_id: due.schedule_id.clone(),
+            target: due.target.clone(),
+            instruction_text: due.instruction_text.clone(),
+            due_at: mark,
+            attempt,
+            timeout: due.effective_timeout,
+            recovery: false,
+        })]
+    );
+    reach.mark("dispatch at mark");
+
+    let accepted_at = mark + Duration::seconds(1);
+    let heard_at = mark + Duration::seconds(3);
+    let accept = |attempt| ScheduleRunEvent::TurnAccepted {
+        attempt,
+        accepted_at,
+    };
+    assert_eq!(
+        checked_step::<ScheduleRunMachine>(&starting, accept(StartAttempt::LAST), heard_at, 0),
+        Err(TransitionError::Stale),
+    );
+    reach.mark("wrong attempt");
+    let (running, effects) =
+        checked_step::<ScheduleRunMachine>(&starting, accept(attempt), heard_at, 0).unwrap();
+    let timeout_at = accepted_at + Duration::seconds(i64::from(timeout_seconds));
+    assert_eq!(
+        running.state,
+        ScheduleRunState::Running {
+            started_at: accepted_at,
+            timeout_at
+        }
+    );
+    assert_eq!(effects, [ScheduleRunEffect::ScheduleTimeoutAt(timeout_at)]);
+    reach.mark("accepted turn");
+    let (timed_out, effects) = checked_step::<ScheduleRunMachine>(
+        &running,
+        ScheduleRunEvent::TimeoutDue { at: timeout_at },
+        timeout_at,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        timed_out.state,
+        ScheduleRunState::TimedOut {
+            started_at: accepted_at,
+            timed_out_at: timeout_at
+        }
+    );
+    assert_eq!(effects, [ScheduleRunEffect::ClearSchedule]);
+    reach.mark("timeout");
+
+    let (mut offline, mut effects) =
+        checked_step::<ScheduleRunMachine>(due, dispatch(MacConnection::Offline), mark, 0).unwrap();
+    let first_retry = offline.clone();
+    for retry in 1..=3_u8 {
+        let retry_at = mark + Duration::minutes(5 * i64::from(retry));
+        let retries_used = StartAttempt::try_from(retry).unwrap();
+        assert_eq!(
+            offline.state,
+            ScheduleRunState::Retrying {
+                retries_used,
+                next_retry_at: retry_at,
+                last_reason: StartFailureReason::MacOffline,
+            }
+        );
+        assert_eq!(offline.retry_count, retries_used);
+        assert_eq!(effects, [ScheduleRunEffect::ScheduleRetryAt(retry_at)]);
+        reach.mark("offline retry");
+        (offline, effects) = checked_step::<ScheduleRunMachine>(
+            &offline,
+            ScheduleRunEvent::RetryDue {
+                mark: retry_at,
+                mac: MacConnection::Offline,
+            },
+            retry_at,
+            0,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        offline.state,
+        ScheduleRunState::Missed {
+            missed_at: mark + Duration::minutes(15),
+            reason: MissedReason::MacOffline,
+        }
+    );
+    assert_eq!(offline.retry_count, StartAttempt::LAST);
+    assert_eq!(effects, [ScheduleRunEffect::ClearSchedule]);
+    reach.mark("offline exhaustion");
+    reach.assert_all_reached();
+
+    // Keep retry and start-order exploration as well as the tail of an accepted run.
+    match case.draw(gs::integers::<u8>().max_value(3)) {
+        0 => (due.clone(), mark, vec![]),
+        1 => (starting, mark, vec![attempt]),
+        2 => (running, heard_at, vec![attempt]),
+        _ => (first_retry, mark, vec![]),
+    }
+}
+
 #[hegel::test]
 fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
     let mut schedule = five_minutely();
-    schedule.run_timeout = RunTimeoutSeconds::try_from(
-        case.draw(gs::integers::<u32>().min_value(60).max_value(7_200)),
-    )
-    .unwrap();
-    let mut run = run_of(&schedule, ScheduleRunState::Due {});
-    let frozen = run.clone();
-    let mut now = at("2026-12-02T10:00:00Z");
-    let mut sent: Vec<StartAttempt> = Vec::new();
+    let timeout_seconds = case.draw(gs::integers::<u32>().min_value(60).max_value(7_200));
+    schedule.run_timeout = RunTimeoutSeconds::try_from(timeout_seconds).unwrap();
+    let frozen = run_of(&schedule, ScheduleRunState::Due {});
+    let (mut run, mut now, mut sent) = run_prefix(&case, &frozen, timeout_seconds);
     for step in 0..u64::from(case.draw(gs::integers::<u8>().min_value(1).max_value(80))) {
         now += Duration::seconds(case.draw(gs::integers::<i64>().min_value(0).max_value(600)));
         let alarm = ScheduleRunMachine::next_due(&run);

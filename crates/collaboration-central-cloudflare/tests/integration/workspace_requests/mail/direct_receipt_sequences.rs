@@ -9,15 +9,15 @@ use workspace_model::central_mail::*;
 
 const REJECT_OUTCOME: &str = "CREATE TRIGGER reject_direct_outcome BEFORE INSERT ON mail_messages WHEN NEW.message_kind='deliveryOutcome' BEGIN SELECT RAISE(ABORT, 'rejected direct effect'); END";
 
-#[hegel::test(test_cases = 50, suppress_health_check = [hegel::HealthCheck::TooSlow])]
-fn the_stored_message_and_its_outcome_follow_the_receipt_sequence(case: hegel::TestCase) {
-    let order = case.draw(hegel::generators::integers::<u8>().max_value(15));
-    let reject_mark = case.draw(hegel::generators::booleans());
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(exercise_direct_receipt_sequence(order, reject_mark));
+#[tokio::test]
+async fn the_stored_message_and_its_outcome_follow_the_receipt_sequence() {
+    for order in 0..16 {
+        exercise_direct_receipt_sequence(order, false).await;
+        // A receipt before the due mark leaves no outcome write for the trigger to reject.
+        if order & 2 == 0 {
+            exercise_direct_receipt_sequence(order, true).await;
+        }
+    }
 }
 
 async fn exercise_direct_receipt_sequence(order: u8, reject_mark: bool) {

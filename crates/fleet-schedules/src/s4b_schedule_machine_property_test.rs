@@ -3,9 +3,12 @@
 //! evaluated time only moves forward and stays before the next due time, and every run id is
 //! a UUIDv7.
 use super::*;
+use crate::s4b_run_model::{MissedReason, ScheduleRunState};
 use crate::s4b_schedule_model::ScheduleEnd;
-use crate::s4b_test_fixtures::{admitted, as_session, at, every, instruction, owner, until};
-use central_engine_test_support::checked_step;
+use crate::s4b_test_fixtures::{
+    admitted, as_session, at, every, five_minutely, instruction, owner, until,
+};
+use central_engine_test_support::{checked_step, reach::ReachTracker};
 use chrono::Duration;
 use hegel::generators as gs;
 use workspace_model::automation_timing::TimingRule;
@@ -146,14 +149,120 @@ impl World {
     }
 }
 
+fn schedule_prefix() -> World {
+    let mut reach = ReachTracker::new(&[
+        "run recorded",
+        "disabled",
+        "disabled mark refused",
+        "reenabled",
+        "previous run still active",
+    ]);
+    let first = at(START);
+    let disabled_mark = first + Duration::minutes(5);
+    let reenabled_at = first + Duration::minutes(6);
+    let next_mark = first + Duration::minutes(10);
+    let following_mark = first + Duration::minutes(15);
+    let due = |occurrence, previous_run| ScheduleEvent::Due {
+        occurrence,
+        previous_run,
+    };
+
+    let initial = five_minutely();
+    let (fired, effects) =
+        checked_step::<ScheduleMachine>(&initial, due(first, PreviousRun::Ended), first, 0)
+            .unwrap();
+    let [
+        ScheduleEffect::RecordRun(first_run),
+        ScheduleEffect::ScheduleAt(alarm),
+    ] = effects.as_slice()
+    else {
+        panic!("first mark must record one due run and arm the next mark: {effects:?}");
+    };
+    assert_eq!(*alarm, disabled_mark);
+    assert_eq!(first_run.due_at, first);
+    assert_eq!(first_run.state, ScheduleRunState::Due {});
+    assert_eq!(first_run.instruction_text, initial.instruction);
+    assert_eq!(first_run.effective_timeout, initial.run_timeout);
+    reach.mark("run recorded");
+
+    let (disabled, effects) =
+        checked_step::<ScheduleMachine>(&fired, ScheduleEvent::Disable { by: owner() }, first, 8)
+            .unwrap();
+    assert_eq!(disabled.state, ScheduleLifecycleState::Disabled);
+    assert_eq!(disabled.next_due_at, None);
+    assert_eq!(effects, [ScheduleEffect::ClearSchedule]);
+    reach.mark("disabled");
+    assert_eq!(
+        checked_step::<ScheduleMachine>(
+            &disabled,
+            due(disabled_mark, PreviousRun::Ended),
+            disabled_mark,
+            16,
+        ),
+        Err(TransitionError::Stale),
+    );
+    reach.mark("disabled mark refused");
+
+    let (reenabled, effects) = checked_step::<ScheduleMachine>(
+        &disabled,
+        ScheduleEvent::Enable { by: owner() },
+        reenabled_at,
+        24,
+    )
+    .unwrap();
+    assert_eq!(reenabled.state, ScheduleLifecycleState::Active);
+    assert_eq!(reenabled.next_due_at, Some(next_mark));
+    assert_eq!(reenabled.evaluated_through_at, Some(reenabled_at));
+    assert_eq!(effects, [ScheduleEffect::ScheduleAt(next_mark)]);
+    reach.mark("reenabled");
+    let (schedule, effects) = checked_step::<ScheduleMachine>(
+        &reenabled,
+        due(next_mark, PreviousRun::NotEnded),
+        next_mark,
+        32,
+    )
+    .unwrap();
+    let [
+        ScheduleEffect::RecordMissedRun(missed),
+        ScheduleEffect::ScheduleAt(alarm),
+    ] = effects.as_slice()
+    else {
+        panic!("an active previous run must leave one missed run and the next alarm: {effects:?}");
+    };
+    assert_eq!(missed.due_at, next_mark);
+    assert_eq!(
+        missed.state,
+        ScheduleRunState::Missed {
+            missed_at: next_mark,
+            reason: MissedReason::PreviousRunStillRunning,
+        }
+    );
+    assert_eq!(*alarm, following_mark);
+    assert_eq!(schedule.next_due_at, Some(following_mark));
+    assert_ne!(first_run.run_id, missed.run_id);
+    reach.mark("previous run still active");
+    reach.assert_all_reached();
+
+    World {
+        schedule,
+        now: next_mark,
+        step: 4,
+        fired: vec![first, next_mark],
+    }
+}
+
 #[hegel::test]
 fn schedule_sequences_keep_every_s4b_invariant(case: hegel::TestCase) {
-    let mut world = World {
-        schedule: drawn_schedule(&case),
-        now: at(START),
-        step: 0,
-        fired: Vec::new(),
-    };
+    let mut world = schedule_prefix();
+    if case.draw(gs::booleans()) {
+        // Also explore the original start over intervals, cron, and one-shot timings.
+        world = World {
+            schedule: drawn_schedule(&case),
+            now: at(START),
+            step: 0,
+            fired: Vec::new(),
+        };
+    }
     for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(60)) {
         world.now +=
             Duration::seconds(case.draw(gs::integers::<i64>().min_value(0).max_value(900)));

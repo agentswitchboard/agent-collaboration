@@ -2,10 +2,176 @@
 //! for outcomes and reconciliation alike, discard after pause, and kept uncertainty.
 use super::tests::{accepted, approve, delivery, gone, not_connected};
 use super::*;
-use crate::s4a_test_fixtures::{as_session, at, owner};
+use crate::s4a_test_fixtures::{as_session, at, handoff, owner};
+use central_engine_test_support::{checked_step, reach::ReachTracker};
 use hegel::generators as gs;
 
 const NOW: &str = "2026-12-02T10:07:00Z";
+
+fn delivery_prefix(case: &hegel::TestCase) -> (WakeDelivery, EngineTime) {
+    let mut reach = ReachTracker::new(&[
+        "first dispatch",
+        "wrong outcome attempt",
+        "uncertain outcome",
+        "wrong reconciliation attempt",
+        "retry scheduled",
+        "retry due",
+        "second dispatch",
+        "retired",
+    ]);
+    let now = at(NOW);
+    let retry_at = at("2026-12-02T10:10:00Z");
+    let pending = delivery(DeliveryState::Pending { next_attempt: 1 });
+    let stale_attempt = Err(TransitionError::Domain(WakeRefusal::StaleAttempt));
+    let (dispatching, effects) = checked_step::<WakeDeliveryMachine>(
+        &pending,
+        DeliveryEvent::Dispatched { attempt: 1 },
+        now,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        dispatching.state,
+        DeliveryState::Dispatching {
+            attempt: 1,
+            discard_on_failure: false
+        }
+    );
+    assert_eq!(
+        effects,
+        [DeliveryEffect::SubmitHandoff {
+            attempt: 1,
+            request: handoff()
+        }]
+    );
+    reach.mark("first dispatch");
+
+    assert_eq!(
+        checked_step::<WakeDeliveryMachine>(
+            &dispatching,
+            DeliveryEvent::Outcome {
+                attempt: 2,
+                outcome: not_connected()
+            },
+            now,
+            0,
+        ),
+        stale_attempt,
+    );
+    reach.mark("wrong outcome attempt");
+    let (uncertain, effects) = checked_step::<WakeDeliveryMachine>(
+        &dispatching,
+        DeliveryEvent::Outcome {
+            attempt: 1,
+            outcome: HandoffOutcome::Uncertain,
+        },
+        now,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        uncertain.state,
+        DeliveryState::Uncertain {
+            attempt: 1,
+            discard_on_failure: false
+        }
+    );
+    assert!(effects.is_empty());
+    reach.mark("uncertain outcome");
+
+    assert_eq!(
+        checked_step::<WakeDeliveryMachine>(
+            &uncertain,
+            DeliveryEvent::Reconciled {
+                attempt: 2,
+                outcome: not_connected()
+            },
+            now,
+            0,
+        ),
+        stale_attempt,
+    );
+    reach.mark("wrong reconciliation attempt");
+    let (retryable, effects) = checked_step::<WakeDeliveryMachine>(
+        &uncertain,
+        DeliveryEvent::Reconciled {
+            attempt: 1,
+            outcome: not_connected(),
+        },
+        now,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        retryable.state,
+        DeliveryState::Retryable {
+            attempt: 1,
+            next_retry_at: retry_at
+        }
+    );
+    assert!(effects.is_empty());
+    reach.mark("retry scheduled");
+
+    let (retry, effects) =
+        checked_step::<WakeDeliveryMachine>(&retryable, DeliveryEvent::RetryDue, retry_at, 0)
+            .unwrap();
+    assert_eq!(retry.state, DeliveryState::Pending { next_attempt: 2 });
+    assert!(effects.is_empty());
+    reach.mark("retry due");
+    let (redispatched, effects) = checked_step::<WakeDeliveryMachine>(
+        &retry,
+        DeliveryEvent::Dispatched { attempt: 2 },
+        retry_at,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        redispatched.state,
+        DeliveryState::Dispatching {
+            attempt: 2,
+            discard_on_failure: false
+        }
+    );
+    assert_eq!(
+        effects,
+        [DeliveryEffect::SubmitHandoff {
+            attempt: 2,
+            request: handoff()
+        }]
+    );
+    reach.mark("second dispatch");
+    let (retired, effects) = checked_step::<WakeDeliveryMachine>(
+        &redispatched,
+        DeliveryEvent::Outcome {
+            attempt: 2,
+            outcome: not_connected(),
+        },
+        retry_at,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        retired.state,
+        DeliveryState::Retired {
+            attempt: 2,
+            reason: TemporaryFailure::MachineNotConnected
+        }
+    );
+    assert!(effects.is_empty());
+    reach.mark("retired");
+
+    reach.assert_all_reached();
+    // Explore from intermediate states too so that the prefix leaves room for other paths.
+    match case.draw(gs::integers::<u8>().max_value(6)) {
+        0 => (pending, now),
+        1 => (dispatching, now),
+        2 => (uncertain, now),
+        3 => (retryable, now),
+        4 => (retry, retry_at),
+        5 => (redispatched, retry_at),
+        _ => (retired, retry_at),
+    }
+}
 
 fn drawn_outcome(index: u8) -> HandoffOutcome {
     match index {
@@ -70,9 +236,8 @@ fn attempt_of(state: &DeliveryState) -> Option<u32> {
 
 #[hegel::test]
 fn delivery_sequences_retry_once_fence_stale_attempts_and_keep_uncertainty(case: hegel::TestCase) {
-    let mut current = delivery(DeliveryState::Pending { next_attempt: 1 });
+    let (mut current, mut now) = delivery_prefix(&case);
     let mut ever_marked = false;
-    let mut now = at(NOW);
     for step in 0..case.draw(gs::integers::<u64>().min_value(1).max_value(60)) {
         now +=
             chrono::Duration::seconds(case.draw(gs::integers::<i64>().min_value(0).max_value(600)));
@@ -109,12 +274,9 @@ fn delivery_sequences_retry_once_fence_stale_attempts_and_keep_uncertainty(case:
         let fenced =
             matches_attempt(&event).is_some_and(|named| Some(named) != attempt_of(&current.state));
         let before = current.state.clone();
-        let Ok((next, effects)) = central_engine_test_support::checked_step::<WakeDeliveryMachine>(
-            &current,
-            event,
-            now,
-            step * 8,
-        ) else {
+        let Ok((next, effects)) =
+            checked_step::<WakeDeliveryMachine>(&current, event, now, step * 8)
+        else {
             continue;
         };
         assert!(
