@@ -5,9 +5,8 @@
 //! timeout counts from then, a stale report changes nothing, an ended run never moves, the
 //! frozen instruction and timeout never change, and a timeout never stops the session.
 use super::*;
-use crate::s4b_run_model::{RETRY_TAKEUP_GRACE, RETRY_WINDOW_SECONDS};
 use crate::s4b_schedule_model::RunTimeoutSeconds;
-use crate::s4b_test_fixtures::{at, five_minutely, run_of};
+use crate::s4b_test_fixtures::{five_minutely, run_of};
 use central_engine_test_support::{checked_step, reach::ReachTracker};
 use chrono::Duration;
 use hegel::generators as gs;
@@ -29,35 +28,10 @@ fn reason(index: u8) -> StartFailureReason {
     }
 }
 
-/// The try the run is waiting on, or a made-up one when it waits on none.
-fn current_attempt(run: &ScheduleRunRecord) -> StartAttempt {
-    match run.state {
-        ScheduleRunState::Starting { attempt } => attempt,
-        ScheduleRunState::Due {}
-        | ScheduleRunState::Retrying { .. }
-        | ScheduleRunState::Running { .. }
-        | ScheduleRunState::Finished { .. }
-        | ScheduleRunState::TimedOut { .. }
-        | ScheduleRunState::Failed { .. }
-        | ScheduleRunState::Missed { .. }
-        | ScheduleRunState::StartUnconfirmed { .. } => StartAttempt::AT_MARK,
-    }
-}
-
-fn run_prefix(
-    case: &hegel::TestCase,
-    due: &ScheduleRunRecord,
-    timeout_seconds: u32,
-) -> (ScheduleRunRecord, EngineTime, Vec<StartAttempt>) {
-    let mut reach = ReachTracker::new(&[
-        "dispatch at mark",
-        "wrong attempt",
-        "accepted turn",
-        "timeout",
-        "offline retry",
-        "offline exhaustion",
-    ]);
-    let mark = at("2026-12-02T10:00:00Z");
+#[test]
+fn a_connected_run_times_out_and_an_offline_run_exhausts_three_retries() {
+    let due = &run_of(&five_minutely(), ScheduleRunState::Due {});
+    let mark = due.due_at;
     let attempt = StartAttempt::AT_MARK;
     let dispatch = |mac| ScheduleRunEvent::DispatchAttempt { mac };
     let (starting, effects) =
@@ -77,7 +51,6 @@ fn run_prefix(
             recovery: false,
         })]
     );
-    reach.mark("dispatch at mark");
 
     let accepted_at = mark + Duration::seconds(1);
     let heard_at = mark + Duration::seconds(3);
@@ -89,10 +62,9 @@ fn run_prefix(
         checked_step::<ScheduleRunMachine>(&starting, accept(StartAttempt::LAST), heard_at, 0),
         Err(TransitionError::Stale),
     );
-    reach.mark("wrong attempt");
     let (running, effects) =
         checked_step::<ScheduleRunMachine>(&starting, accept(attempt), heard_at, 0).unwrap();
-    let timeout_at = accepted_at + Duration::seconds(i64::from(timeout_seconds));
+    let timeout_at = accepted_at + due.effective_timeout.duration();
     assert_eq!(
         running.state,
         ScheduleRunState::Running {
@@ -101,7 +73,6 @@ fn run_prefix(
         }
     );
     assert_eq!(effects, [ScheduleRunEffect::ScheduleTimeoutAt(timeout_at)]);
-    reach.mark("accepted turn");
     let (timed_out, effects) = checked_step::<ScheduleRunMachine>(
         &running,
         ScheduleRunEvent::TimeoutDue { at: timeout_at },
@@ -117,11 +88,9 @@ fn run_prefix(
         }
     );
     assert_eq!(effects, [ScheduleRunEffect::ClearSchedule]);
-    reach.mark("timeout");
 
     let (mut offline, mut effects) =
         checked_step::<ScheduleRunMachine>(due, dispatch(MacConnection::Offline), mark, 0).unwrap();
-    let first_retry = offline.clone();
     for retry in 1..=3_u8 {
         let retry_at = mark + Duration::minutes(5 * i64::from(retry));
         let retries_used = StartAttempt::try_from(retry).unwrap();
@@ -135,7 +104,6 @@ fn run_prefix(
         );
         assert_eq!(offline.retry_count, retries_used);
         assert_eq!(effects, [ScheduleRunEffect::ScheduleRetryAt(retry_at)]);
-        reach.mark("offline retry");
         (offline, effects) = checked_step::<ScheduleRunMachine>(
             &offline,
             ScheduleRunEvent::RetryDue {
@@ -156,217 +124,414 @@ fn run_prefix(
     );
     assert_eq!(offline.retry_count, StartAttempt::LAST);
     assert_eq!(effects, [ScheduleRunEffect::ClearSchedule]);
-    reach.mark("offline exhaustion");
-    reach.assert_all_reached();
-
-    // Keep retry and start-order exploration as well as the tail of an accepted run.
-    match case.draw(gs::integers::<u8>().max_value(3)) {
-        0 => (due.clone(), mark, vec![]),
-        1 => (starting, mark, vec![attempt]),
-        2 => (running, heard_at, vec![attempt]),
-        _ => (first_retry, mark, vec![]),
-    }
 }
 
-#[hegel::test]
-fn run_sequences_keep_every_s4b_run_invariant(case: hegel::TestCase) {
+#[test]
+fn run_sequences_keep_every_s4b_run_invariant() {
+    let mut reach = ReachTracker::new(&[
+        "dispatch",
+        "accepted turn",
+        "finished",
+        "failed",
+        "timeout",
+        "retry scheduled",
+        "offline retry",
+        "start rejected",
+        "missed",
+        "late take-up",
+        "recovery sent",
+        "recovery rescheduled",
+        "recovery expired",
+        "wrong attempt refused",
+        "stale refused",
+        "ended run refused",
+    ]);
+    hegel::Hegel::new(|case| run_history(&case, &mut reach)).run();
+    reach.assert_all_reached();
+}
+
+fn run_history(case: &hegel::TestCase, reach: &mut ReachTracker) {
     let mut schedule = five_minutely();
-    let timeout_seconds = case.draw(gs::integers::<u32>().min_value(60).max_value(7_200));
-    schedule.run_timeout = RunTimeoutSeconds::try_from(timeout_seconds).unwrap();
-    let frozen = run_of(&schedule, ScheduleRunState::Due {});
-    let (mut run, mut now, mut sent) = run_prefix(&case, &frozen, timeout_seconds);
-    for step in 0..u64::from(case.draw(gs::integers::<u8>().min_value(1).max_value(80))) {
+    let timeout = i64::from(case.draw(gs::integers::<u32>().min_value(60).max_value(7_200)));
+    schedule.run_timeout = RunTimeoutSeconds::try_from(u32::try_from(timeout).unwrap()).unwrap();
+    let mut run = run_of(&schedule, ScheduleRunState::Due {});
+    let mut now = run.due_at;
+    let mut alarm = Some(run.due_at);
+    let deadline = run.due_at + Duration::seconds(950);
+    assert_eq!(retry_takeup_deadline(run.due_at), Some(deadline));
+    let mut sent = Vec::new();
+    for step in 0..case.draw(gs::integers::<u64>().min_value(1).max_value(80)) {
         now += Duration::seconds(case.draw(gs::integers::<i64>().min_value(0).max_value(600)));
-        let alarm = ScheduleRunMachine::next_due(&run);
-        // Mostly the event the run waits for, at its alarm; otherwise any event, often stale.
-        let faithful = case.draw(gs::integers::<u8>().max_value(3)) != 0;
-        let (off_by, nudge) = if faithful {
-            // The Engine takes a due try up after its mark, by up to two minutes (batch
-            // spacing, run loading, a slow alarm), so takeups land on both sides of the deadline.
-            if let Some(alarm) = alarm {
-                let takeup_delay = Duration::milliseconds(
-                    case.draw(gs::integers::<i64>().min_value(0).max_value(120_000)),
-                );
-                now = now.max(alarm + takeup_delay);
-            }
-            (Duration::zero(), 0)
-        } else {
-            (
-                Duration::minutes(case.draw(gs::integers::<i64>().min_value(-5).max_value(5))),
-                case.draw(gs::integers::<u8>().max_value(1)),
-            )
-        };
-        let attempt = StartAttempt::try_from(current_attempt(&run).get().saturating_add(nudge))
-            .unwrap_or(StartAttempt::LAST);
-        let kind = if faithful {
-            let choice = case.draw(gs::integers::<u8>().max_value(2));
-            match run.state {
-                ScheduleRunState::Due {} => 0,
-                ScheduleRunState::Starting { .. } => 1 + choice.min(1),
-                ScheduleRunState::Retrying { .. } => 3,
-                ScheduleRunState::Running { .. } => 4 + choice,
-                ScheduleRunState::Finished { .. }
-                | ScheduleRunState::TimedOut { .. }
-                | ScheduleRunState::Failed { .. }
-                | ScheduleRunState::Missed { .. }
-                | ScheduleRunState::StartUnconfirmed { .. } => choice,
-            }
-        } else {
-            case.draw(gs::integers::<u8>().max_value(6))
-        };
-        let event = match kind {
-            0 => ScheduleRunEvent::DispatchAttempt {
-                mac: mac(case.draw(gs::booleans())),
-            },
-            // The Mac's acceptance time: usually before Central hears of it, sometimes before
-            // the run was due (refused), sometimes ahead on a fast Mac clock (clamped).
-            1 => ScheduleRunEvent::TurnAccepted {
-                attempt,
-                accepted_at: now
-                    + Duration::seconds(
-                        case.draw(gs::integers::<i64>().min_value(-900).max_value(120)),
-                    ),
-            },
-            2 => ScheduleRunEvent::StartRejected {
-                attempt,
-                reason: reason(case.draw(gs::integers::<u8>().max_value(3))),
-            },
-            3 => ScheduleRunEvent::RetryDue {
-                mark: alarm.unwrap_or(now) + off_by,
-                mac: mac(case.draw(gs::booleans())),
-            },
-            4 => ScheduleRunEvent::TurnFinished,
-            5 => ScheduleRunEvent::TurnFailed {
-                reason: RunFailureSummary::try_from("the turn failed".to_owned()).unwrap(),
-            },
-            _ => ScheduleRunEvent::TimeoutDue {
-                at: alarm.unwrap_or(now) + off_by,
-            },
-        };
-        let before = run.clone();
-        let stale_report = match (&event, &before.state) {
-            (
-                ScheduleRunEvent::TurnAccepted {
-                    attempt: reported, ..
-                }
-                | ScheduleRunEvent::StartRejected {
-                    attempt: reported, ..
-                },
-                ScheduleRunState::Starting { attempt: waiting },
-            ) => reported != waiting,
-            _ => false,
-        };
-        let reported_acceptance = if let ScheduleRunEvent::TurnAccepted { accepted_at, .. } = event
-        {
-            Some(accepted_at)
-        } else {
-            None
-        };
-        let timeout_alarm = matches!(event, ScheduleRunEvent::TimeoutDue { .. });
-        let (next, effects) =
-            match checked_step::<ScheduleRunMachine>(&before, event, now, step * 4) {
-                Ok(moved) => moved,
-                Err(refusal) => {
-                    if before.is_terminal() {
-                        assert!(
-                            matches!(refusal, TransitionError::NotAllowed { .. }),
-                            "an ended run takes no event: {refusal:?}"
-                        );
-                    }
-                    continue;
-                }
-            };
-        assert!(!before.is_terminal(), "an ended run never moves");
-        assert!(!stale_report, "a report for another try changes nothing");
-        assert_eq!(next.run_id, frozen.run_id);
-        assert_eq!(next.schedule_id, frozen.schedule_id);
-        assert_eq!(next.target, frozen.target);
-        assert_eq!(next.due_at, frozen.due_at);
-        assert_eq!(
-            next.instruction_text, frozen.instruction_text,
-            "frozen text"
-        );
-        assert_eq!(
-            next.effective_timeout, frozen.effective_timeout,
-            "frozen timeout"
-        );
-        assert!(
-            next.retry_count >= before.retry_count,
-            "retries only add up"
-        );
-        let retry_window_end = frozen.due_at + Duration::seconds(RETRY_WINDOW_SECONDS);
-        let takeup_deadline = retry_window_end + RETRY_TAKEUP_GRACE;
-        assert_eq!(retry_takeup_deadline(frozen.due_at), Some(takeup_deadline));
-        if let ScheduleRunState::Retrying {
-            retries_used,
-            next_retry_at,
-            ..
-        } = next.state
-        {
-            assert!(
-                next_retry_at <= retry_window_end,
-                "no retry after the run's mark plus fifteen minutes: {next_retry_at}"
-            );
-            assert_eq!(
-                next_retry_at,
-                frozen.due_at + Duration::minutes(5 * i64::from(retries_used.get())),
-                "a retry is the one its mark stands for"
-            );
-        }
-        if let ScheduleRunState::Running {
-            started_at,
-            timeout_at,
-        } = next.state
-        {
-            assert_eq!(
-                timeout_at,
-                started_at + frozen.effective_timeout.duration(),
-                "the timeout counts from acceptance, whatever the wait to start"
-            );
-            if let Some(accepted_at) = reported_acceptance {
+        let event = draw_run_event(case, &run, alarm, &mut now);
+        let result = checked_step::<ScheduleRunMachine>(&run, event.clone(), now, step * 4);
+        let expected = expected_run_step(&run, &event, now, alarm, timeout, deadline);
+        match expected {
+            Ok((state, retries, effect, label)) => {
+                let mut next = run.clone();
+                next.state = state;
+                next.retry_count = retries;
+                next.updated_at = now;
+                let (observed, effects) = result.unwrap();
+                assert_eq!(observed, next, "{event:?}");
                 assert_eq!(
-                    started_at,
-                    accepted_at.clamp(frozen.due_at, now),
-                    "the run starts when the Mac accepted, clamped into its mark and Central's now"
+                    effects.as_slice(),
+                    std::slice::from_ref(&effect),
+                    "{event:?}"
                 );
+                let [emitted] = effects.as_slice() else {
+                    panic!("one effect per accepted event: {event:?}");
+                };
+                alarm = match emitted {
+                    ScheduleRunEffect::ScheduleRetryAt(at)
+                    | ScheduleRunEffect::ScheduleTimeoutAt(at)
+                    | ScheduleRunEffect::ScheduleRecoveryAt(at) => Some(*at),
+                    ScheduleRunEffect::ClearSchedule => None,
+                    // Sending a start records its send time. Recovery is due one minute later,
+                    // capped at the first millisecond outside the take-up window.
+                    ScheduleRunEffect::SendStartToMac(start) => {
+                        if !start.recovery {
+                            sent.push(start.attempt);
+                        }
+                        Some(recovery_alarm(now, deadline))
+                    }
+                };
+                reach.mark(label);
+                if matches!(event, ScheduleRunEvent::StartRejected { .. }) {
+                    reach.mark("start rejected");
+                }
+                run = observed;
+            }
+            Err((refusal, label)) => {
+                assert_eq!(result, Err(refusal), "{event:?}");
+                reach.mark(label);
             }
         }
-        if matches!(next.state, ScheduleRunState::TimedOut { .. }) {
-            assert!(
-                timeout_alarm
-                    || matches!(run.state, ScheduleRunState::Running { timeout_at, .. } if now >= timeout_at)
-            );
-            assert_eq!(
-                effects,
-                vec![ScheduleRunEffect::ClearSchedule],
-                "a timed-out session is never stopped"
-            );
-        }
-        for effect in &effects {
-            if let ScheduleRunEffect::SendStartToMac(start) = effect {
-                assert_eq!(start.instruction_text, frozen.instruction_text);
-                assert!(
-                    now <= takeup_deadline,
-                    "no start is ever sent after the take-up deadline (mark + 15m50s): {now}"
-                );
-                sent.push(start.attempt);
-            }
-        }
-        if let ScheduleRunState::Missed { missed_at, reason } = next.state {
-            assert!(
-                next_five_minute_mark(missed_at).unwrap() > retry_window_end,
-                "missed only when no retry mark is left within fifteen minutes"
-            );
-            assert_ne!(reason, MissedReason::PreviousRunStillRunning);
-        }
-        run = next;
     }
     assert!(
         sent.len() <= 4,
-        "the mark and three retries at most: {sent:?}"
+        "initial start and three retries at most: {sent:?}"
     );
     assert!(
         sent.windows(2).all(|pair| pair[0] < pair[1]),
-        "each try is sent once, in order: {sent:?}"
+        "each new try is sent in order: {sent:?}"
     );
+}
+
+fn draw_run_event(
+    case: &hegel::TestCase,
+    run: &ScheduleRunRecord,
+    alarm: Option<EngineTime>,
+    now: &mut EngineTime,
+) -> ScheduleRunEvent {
+    let faithful = case.draw(gs::integers::<u8>().max_value(3)) != 0;
+    let kind = if faithful {
+        match run.state {
+            ScheduleRunState::Due {} => 0,
+            ScheduleRunState::Starting { .. } => {
+                [1, 2, 7][case.draw(gs::integers::<usize>().max_value(2))]
+            }
+            ScheduleRunState::Retrying { .. } => 3,
+            ScheduleRunState::Running { .. } => 4 + case.draw(gs::integers::<u8>().max_value(2)),
+            ScheduleRunState::Finished { .. }
+            | ScheduleRunState::TimedOut { .. }
+            | ScheduleRunState::Failed { .. }
+            | ScheduleRunState::StartUnconfirmed { .. }
+            | ScheduleRunState::Missed { .. } => case.draw(gs::integers::<u8>().max_value(7)),
+        }
+    } else {
+        case.draw(gs::integers::<u8>().max_value(7))
+    };
+    let aligned = alarm.unwrap_or(*now);
+    let mark = if faithful {
+        if matches!(kind, 0 | 3 | 6 | 7) {
+            let delay = Duration::milliseconds(
+                case.draw(gs::integers::<i64>().min_value(0).max_value(120_000)),
+            );
+            *now = (*now).max(aligned + delay);
+        }
+        aligned
+    } else {
+        aligned + Duration::minutes(case.draw(gs::integers::<i64>().min_value(-5).max_value(5)))
+    };
+    let attempt = if faithful && let ScheduleRunState::Starting { attempt } = run.state {
+        attempt
+    } else {
+        StartAttempt::try_from(case.draw(gs::integers::<u8>().max_value(3))).unwrap()
+    };
+    match kind {
+        0 => ScheduleRunEvent::DispatchAttempt {
+            mac: mac(case.draw(gs::booleans())),
+        },
+        1 => ScheduleRunEvent::TurnAccepted {
+            attempt,
+            accepted_at: *now
+                + Duration::seconds(
+                    case.draw(gs::integers::<i64>().min_value(-900).max_value(120)),
+                ),
+        },
+        2 => ScheduleRunEvent::StartRejected {
+            attempt,
+            reason: reason(case.draw(gs::integers::<u8>().max_value(3))),
+        },
+        3 => ScheduleRunEvent::RetryDue {
+            mark,
+            mac: mac(case.draw(gs::booleans())),
+        },
+        4 => ScheduleRunEvent::TurnFinished,
+        5 => ScheduleRunEvent::TurnFailed {
+            reason: RunFailureSummary::try_from("the turn failed".to_owned()).unwrap(),
+        },
+        6 => ScheduleRunEvent::TimeoutDue { at: mark },
+        _ => ScheduleRunEvent::RecoverStart {
+            mac: mac(case.draw(gs::booleans())),
+        },
+    }
+}
+
+type ExpectedRunStep = Result<
+    (
+        ScheduleRunState,
+        StartAttempt,
+        ScheduleRunEffect,
+        &'static str,
+    ),
+    (TransitionError<ScheduleRefusal>, &'static str),
+>;
+
+fn expected_run_step(
+    run: &ScheduleRunRecord,
+    event: &ScheduleRunEvent,
+    now: EngineTime,
+    alarm: Option<EngineTime>,
+    timeout: i64,
+    deadline: EngineTime,
+) -> ExpectedRunStep {
+    use ScheduleRunEvent::*;
+    use ScheduleRunState as State;
+    if matches!(
+        run.state,
+        State::Finished { .. }
+            | State::TimedOut { .. }
+            | State::Failed { .. }
+            | State::StartUnconfirmed { .. }
+            | State::Missed { .. }
+    ) {
+        return Err((
+            TransitionError::NotAllowed {
+                state: run.state_tag(),
+                event: event.event_tag(),
+            },
+            "ended run refused",
+        ));
+    }
+    let clear = |state, label| {
+        Ok((
+            state,
+            run.retry_count,
+            ScheduleRunEffect::ClearSchedule,
+            label,
+        ))
+    };
+    let missed = |reason| State::Missed {
+        missed_at: now,
+        reason,
+    };
+    let try_start = |attempt, mac, late_reason| {
+        if now > deadline {
+            Ok((
+                missed(late_reason),
+                attempt,
+                ScheduleRunEffect::ClearSchedule,
+                "late take-up",
+            ))
+        } else if mac == MacConnection::Offline {
+            Ok(expected_retry(
+                run,
+                attempt,
+                StartFailureReason::MacOffline,
+                now,
+            ))
+        } else {
+            Ok((
+                State::Starting { attempt },
+                attempt,
+                expected_start(run, attempt, false),
+                "dispatch",
+            ))
+        }
+    };
+    match (&run.state, event) {
+        (State::Due {}, DispatchAttempt { mac }) if now >= run.due_at => {
+            let reason = if *mac == MacConnection::Offline {
+                MissedReason::MacOffline
+            } else {
+                MissedReason::RetryWindowExpired
+            };
+            try_start(StartAttempt::AT_MARK, *mac, reason)
+        }
+        (
+            State::Retrying {
+                retries_used,
+                last_reason,
+                ..
+            },
+            RetryDue { mark, mac },
+        ) if alarm == Some(*mark) && now >= *mark => {
+            try_start(*retries_used, *mac, expected_missed_reason(*last_reason))
+        }
+        (State::Starting { .. }, RecoverStart { .. }) if now > deadline => clear(
+            State::StartUnconfirmed { expired_at: now },
+            "recovery expired",
+        ),
+        (State::Starting { attempt }, RecoverStart { mac })
+            if alarm.is_some_and(|at| now >= at) =>
+        {
+            let (effect, label) = if *mac == MacConnection::Connected {
+                (expected_start(run, *attempt, true), "recovery sent")
+            } else {
+                (
+                    ScheduleRunEffect::ScheduleRecoveryAt(recovery_alarm(now, deadline)),
+                    "recovery rescheduled",
+                )
+            };
+            Ok((run.state.clone(), *attempt, effect, label))
+        }
+        (
+            State::Starting { attempt },
+            TurnAccepted {
+                attempt: reported,
+                accepted_at,
+            },
+        ) if attempt == reported => {
+            let started_at = (*accepted_at).clamp(run.due_at, now);
+            let timeout_at = started_at + Duration::seconds(timeout);
+            Ok((
+                State::Running {
+                    started_at,
+                    timeout_at,
+                },
+                *attempt,
+                ScheduleRunEffect::ScheduleTimeoutAt(timeout_at),
+                "accepted turn",
+            ))
+        }
+        (
+            State::Starting { attempt },
+            StartRejected {
+                attempt: reported,
+                reason,
+            },
+        ) if attempt == reported => Ok(expected_retry(run, *attempt, *reason, now)),
+        (State::Starting { .. }, TurnAccepted { .. } | StartRejected { .. }) => {
+            Err((TransitionError::Stale, "wrong attempt refused"))
+        }
+        (State::Running { started_at, .. }, TimeoutDue { at })
+            if alarm == Some(*at) && now >= *at =>
+        {
+            clear(
+                State::TimedOut {
+                    started_at: *started_at,
+                    timed_out_at: now,
+                },
+                "timeout",
+            )
+        }
+        (State::Running { started_at, .. }, TurnFinished | TurnFailed { .. })
+            if alarm.is_some_and(|at| now >= at) =>
+        {
+            clear(
+                State::TimedOut {
+                    started_at: *started_at,
+                    timed_out_at: now,
+                },
+                "timeout",
+            )
+        }
+        (State::Running { started_at, .. }, TurnFinished) => clear(
+            State::Finished {
+                started_at: *started_at,
+                finished_at: now,
+            },
+            "finished",
+        ),
+        (State::Running { started_at, .. }, TurnFailed { reason }) => clear(
+            State::Failed {
+                started_at: *started_at,
+                finished_at: now,
+                reason: reason.clone(),
+            },
+            "failed",
+        ),
+        _ => Err((TransitionError::Stale, "stale refused")),
+    }
+}
+
+fn expected_retry(
+    run: &ScheduleRunRecord,
+    attempt: StartAttempt,
+    reason: StartFailureReason,
+    now: EngineTime,
+) -> (
+    ScheduleRunState,
+    StartAttempt,
+    ScheduleRunEffect,
+    &'static str,
+) {
+    let elapsed = (now - run.due_at).num_seconds();
+    let next_slot = elapsed.div_euclid(300) + 1;
+    if next_slot > i64::from(attempt.get()) && next_slot <= 3 {
+        let retry = StartAttempt::try_from(u8::try_from(next_slot).unwrap()).unwrap();
+        let at = run.due_at + Duration::seconds(next_slot * 300);
+        let state = ScheduleRunState::Retrying {
+            retries_used: retry,
+            next_retry_at: at,
+            last_reason: reason,
+        };
+        let label = if reason == StartFailureReason::MacOffline {
+            "offline retry"
+        } else {
+            "retry scheduled"
+        };
+        (state, retry, ScheduleRunEffect::ScheduleRetryAt(at), label)
+    } else {
+        (
+            ScheduleRunState::Missed {
+                missed_at: now,
+                reason: expected_missed_reason(reason),
+            },
+            attempt,
+            ScheduleRunEffect::ClearSchedule,
+            "missed",
+        )
+    }
+}
+
+fn expected_missed_reason(reason: StartFailureReason) -> MissedReason {
+    match reason {
+        StartFailureReason::MacOffline => MissedReason::MacOffline,
+        StartFailureReason::SessionBusy => MissedReason::SessionBusy,
+        StartFailureReason::SessionBlocked => MissedReason::SessionBlocked,
+        StartFailureReason::SessionGone => MissedReason::SessionGone,
+    }
+}
+
+fn expected_start(
+    run: &ScheduleRunRecord,
+    attempt: StartAttempt,
+    recovery: bool,
+) -> ScheduleRunEffect {
+    ScheduleRunEffect::SendStartToMac(RunStart {
+        run_id: run.run_id.clone(),
+        schedule_id: run.schedule_id.clone(),
+        target: run.target.clone(),
+        instruction_text: run.instruction_text.clone(),
+        due_at: run.due_at,
+        attempt,
+        timeout: run.effective_timeout,
+        recovery,
+    })
+}
+
+fn recovery_alarm(now: EngineTime, deadline: EngineTime) -> EngineTime {
+    (now + Duration::seconds(60)).min(deadline + Duration::milliseconds(1))
 }
