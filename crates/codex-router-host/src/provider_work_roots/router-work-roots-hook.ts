@@ -52,9 +52,13 @@ type ShellToken =
   | { readonly kind: "separator" }
   | { readonly kind: "redirection"; readonly operator: string };
 type Redirection = { readonly operator: string; readonly target: ShellWord };
-/// One simple command: its words, NAME=value assignments before its command
-/// word left out, and its redirections.
-type SimpleCommand = { readonly words: readonly ShellWord[]; readonly redirections: readonly Redirection[] };
+/// One simple command: the NAME=value assignments before its command word,
+/// its words, and its redirections.
+type SimpleCommand = {
+  readonly assignments: readonly ShellWord[];
+  readonly words: readonly ShellWord[];
+  readonly redirections: readonly Redirection[];
+};
 /// A heredoc whose body starts on the next line.
 type Heredoc = { readonly delimiter: string; readonly expands: boolean; readonly stripTabs: boolean };
 
@@ -244,11 +248,14 @@ function commandPaths(command: SimpleCommand): string[] {
     const file = redirectionFile(redirection);
     if (file !== undefined) addPath(file);
   }
+  // An assignment's value is expanded too, so it must be readable.
+  for (const assignment of command.assignments) expandWord(assignment.slice(literal(assignment).indexOf("=") + 1));
   const [name, ...args] = command.words;
   if (name === undefined) return paths;
+  const program = expandWord(name);
   // A command named by a path is still a path it runs.
-  if (literal(name).includes("/")) addPath(name);
-  for (const { role, word } of programWords(basename(literal(name)), args)) {
+  if (program.includes("/")) addPath(name);
+  for (const { role, word } of programWords(basename(program), args)) {
     if (role === "path") addPath(word);
     else if (role === "data") expandWord(word);
     else if (role === "sed-script") paths.push(...sedScriptFiles(expandWord(word)));
@@ -524,8 +531,8 @@ function doubleQuoted(command: string, start: number, add: (character: string, q
 
 /// Skips the bodies of the heredocs opened on the line just ended, from
 /// `start`; returns where the next line starts. A body is data and runs to
-/// its delimiter line; one under an unquoted delimiter still runs command
-/// substitutions, which can't be read.
+/// its delimiter line; one under an unquoted delimiter is expanded like
+/// double-quoted text, so it must be readable.
 function skipHeredocBodies(command: string, start: number, heredocs: readonly Heredoc[]): number {
   let lineStart = start;
   for (const heredoc of heredocs) {
@@ -536,21 +543,39 @@ function skipHeredocBodies(command: string, start: number, heredocs: readonly He
       const line = command.slice(lineStart, lineEnd);
       lineStart = lineEnd + 1;
       if ((heredoc.stripTabs ? line.replace(/^\t+/, "") : line) === heredoc.delimiter) break;
-      if (heredoc.expands && (line.includes("`") || line.includes("$("))) unreadable("a command substitution");
+      if (heredoc.expands) expandWord(heredocLine(line));
       if (newline < 0) unreadable("an unterminated heredoc");
     }
   }
   return lineStart;
 }
 
+/// One line of an unquoted heredoc's body as the shell expands it: like
+/// double-quoted text, where a backslash escapes only `$`, a backtick or a
+/// backslash.
+function heredocLine(line: string): ShellWord {
+  const word: WordCharacter[] = [];
+  for (let index = 0; index < line.length; index += 1) {
+    const next = line[index + 1];
+    if (line[index] === "\\" && next !== undefined && "$`\\".includes(next)) {
+      word.push({ character: next, quoting: "escaped" });
+      index += 1;
+    } else word.push({ character: line[index], quoting: "double" });
+  }
+  return word;
+}
+
 /// Groups tokens into simple commands, pairing each redirection with its
 /// target word. Throws for a redirection with no target.
 function simpleCommands(tokens: readonly ShellToken[]): SimpleCommand[] {
   const commands: SimpleCommand[] = [];
+  let assignments: ShellWord[] = [];
   let words: ShellWord[] = [];
   let redirections: Redirection[] = [];
   const endCommand = (): void => {
-    if (words.length > 0 || redirections.length > 0) commands.push({ words, redirections });
+    if (assignments.length > 0 || words.length > 0 || redirections.length > 0)
+      commands.push({ assignments, words, redirections });
+    assignments = [];
     words = [];
     redirections = [];
   };
@@ -563,6 +588,7 @@ function simpleCommands(tokens: readonly ShellToken[]): SimpleCommand[] {
       redirections.push({ operator: token.operator, target: target.word });
       index += 1;
     } else if (words.length > 0 || !/^[A-Za-z_][A-Za-z0-9_]*=/.test(literal(token.word))) words.push(token.word);
+    else assignments.push(token.word);
   }
   endCommand();
   return commands;
@@ -712,9 +738,14 @@ function awkProgramFiles(program: string): string[] {
     }
     unreadable("an unterminated awk regular expression");
   };
+  // Where a `getline` input redirection can follow: right after `getline`,
+  // or after `getline var`. Anywhere else `<` is a comparison.
+  let getlineInput: "none" | "getline" | "variable" = "none";
   while (at < program.length) {
     const character = program[at];
     const next = program[at + 1] ?? "";
+    const afterGetline = getlineInput;
+    if (character !== " " && character !== "\t") getlineInput = "none";
     if (character === " " || character === "\t") at += 1;
     else if (character === "\\" && next === "\n") at += 2;
     else if (character === "#") while (at < program.length && program[at] !== "\n") at += 1;
@@ -735,6 +766,8 @@ function awkProgramFiles(program: string): string[] {
       skipBlanks();
       if (name === "system" && program[at] === "(") unreadable("awk's system(), which runs a shell command");
       if (name === "print" || name === "printf") printDepth = depth;
+      if (name === "getline") getlineInput = "getline";
+      else if (afterGetline === "getline") getlineInput = "variable";
       regexAllowed = AWK_REGEX_KEYWORDS.has(name);
     } else if (/[0-9.]/.test(character)) {
       while (/[0-9.eE]/.test(program[at] ?? "")) at += 1;
@@ -753,7 +786,8 @@ function awkProgramFiles(program: string): string[] {
       if (escaped || text === "" || !/^[;\n}#]?$/.test(program[at] ?? ""))
         unreadable("awk output sent to a name it can't read");
       files.push(text);
-    } else if (character === "<" && next !== "=") {
+    } else if (character === "<" && next !== "=" && afterGetline !== "none") {
+      // `getline < file` and `getline var < file` read the file.
       at += 1;
       skipBlanks();
       regexAllowed = program[at] !== '"';

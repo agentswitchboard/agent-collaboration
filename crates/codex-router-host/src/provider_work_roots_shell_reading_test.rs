@@ -222,6 +222,67 @@ fn outside_the_roots_a_descriptor_duplication_is_not_a_write() {
     assert!(searched.contains(OUTSIDE_THE_ROOTS), "{searched}");
 }
 
+/// Rule 4 (the Verifier's finding on 4c885a280): in awk, `<` names a file
+/// only as `getline`'s input; anywhere else it is a comparison, and a string
+/// compared with it is data.
+#[test]
+fn awk_reads_a_file_only_through_getline() {
+    // Arrange
+    let rig = rig();
+    let marker = rig.outside.join("marker").display().to_string();
+    let compared = format!("awk 'BEGIN {{ if (\"a\" < \"{marker}\") print \"ok\" }}'");
+    let read = format!("awk 'BEGIN {{ getline x < \"{marker}\" }}'");
+
+    // Act
+    let comparison = answered_in(&rig, &rig.inside, &compared);
+    let reason = ask_reason(&rig, &rig.inside, &read);
+
+    // Assert
+    assert_eq!(comparison, Answered::Nothing, "{compared}");
+    assert!(
+        reason.contains(&marker) && reason.contains(OUTSIDE_THE_ROOTS),
+        "{read}: {reason}"
+    );
+}
+
+/// Rule 1 (the Verifier's finding on 4c885a280): a command word, a leading
+/// assignment's value and an unquoted heredoc's body are expanded too, so an
+/// unset variable or a `$` form other than `$NAME`/`${NAME}` there can't be
+/// read and asks; a set variable, single quotes and a quoted heredoc
+/// delimiter read cleanly.
+#[test]
+fn every_expanded_position_fails_closed_on_what_it_cannot_expand() {
+    // Arrange
+    let rig = rig();
+    let unreadable = [
+        "$UNSET_COMMAND_X --version",
+        "UNSET_ASSIGNMENT_X=$UNSET_VAR_X ls",
+        "cat <<EOF\n${#UNSET_VAR_X}\nEOF",
+        "cat <<EOF\n$UNSET_VAR_X\nEOF",
+    ];
+    let readable = [
+        "HOME_COPY=$HOME ls",
+        "SCRIPT='$UNSET_VAR_X' ls",
+        "cat <<EOF\n$HOME and \\$UNSET_VAR_X\nEOF",
+        "cat <<'EOF'\n${#x} $(pwd) $UNSET_VAR_X\nEOF",
+    ];
+
+    for command in unreadable {
+        // Act
+        let reason = ask_reason(&rig, &rig.inside, command);
+
+        // Assert
+        assert!(reason.contains(UNREADABLE), "{command}: {reason}");
+    }
+    for command in readable {
+        // Act
+        let answered = answered_in(&rig, &rig.inside, command);
+
+        // Assert
+        assert_eq!(answered, Answered::Nothing, "no answer: {command}");
+    }
+}
+
 /// Commands that name only paths inside the rig's root.
 const INSIDE_ONLY_COMMANDS: [&str; 5] = [
     "cargo test",
