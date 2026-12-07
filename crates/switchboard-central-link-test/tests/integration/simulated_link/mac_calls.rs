@@ -13,9 +13,7 @@ use central_link_protocol::{
     },
 };
 use central_storage::{SqlValue, Statement};
-use collaboration_central_tokio::test_support::{
-    CallFailure, FixtureApprovalAnswer, FixtureApprovalDecision,
-};
+use collaboration_central_tokio::test_support::{CallFailure, FixtureApprovalDecision};
 use router_clock::RuntimeClock;
 use serde_json::json;
 use switchboard_central_link::central_call_lane::{CallSettlement, CentralCallSubmission};
@@ -322,20 +320,27 @@ fn owed_ending_reoffered_after_cut_and_settled_once() {
         let request_id_str = "01890f2e-7b4c-7cc0-98c4-0000000000d1";
         let request_id: ApprovalRequestId = request_id_str.parse().unwrap();
 
-        // 1. Seed a real waiting approval request owned by this registered Router run.
+        // 1. Seed a real waiting provider approval a bound session raised on this registered
+        //    Router run (`initiative/D120`).
+        let provider = crate::registered_session_fixture::registered_fixture_session(
+            &link.central,
+            &SessionRef {
+                machine_id: MACHINE_LINK_FIXTURE_MACHINE.parse().unwrap(),
+                session_id: "fixture-approval-provider".parse().unwrap(),
+            },
+        )
+        .await
+        .central_session_id;
         let raise = serde_json::from_value(json!({
-            "kind": "unprovenCall",
+            "kind": "providerApproval",
             "requestId": request_id_str,
-            "holder": {"routerRun": first_run.as_str()},
-            "invocation": DIGEST,
+            "holder": {"routerRun": first_run.as_str(), "sessionId": provider},
             "offer": {
-                "operation": {
-                    "kind": "startSession",
-                    "agentProgram": "claude",
-                    "workingFolder": "/fixture",
-                    "mode": "default",
-                    "workFolders": []
-                }
+                "title": "Approve the fixture request",
+                "description": null,
+                "subject": null,
+                "options": [{"id": 1, "label": "Allow", "effect": "allow",
+                    "lasts": {"kind": "thisRequest"}}]
             }
         }))
         .unwrap();
@@ -367,7 +372,6 @@ fn owed_ending_reoffered_after_cut_and_settled_once() {
             .fixture_decide_approval(
                 &link.central.organization_id,
                 FixtureApprovalDecision {
-                    answer: FixtureApprovalAnswer::HeldStart,
                     request_id: request_id.clone(),
                     operation_id: "01890f2e-7b4c-7cc0-98c4-0000000000d2".parse().unwrap(),
                     person_id: "01890f2e-7b4c-7cc0-98c4-0000000000d3".parse().unwrap(),

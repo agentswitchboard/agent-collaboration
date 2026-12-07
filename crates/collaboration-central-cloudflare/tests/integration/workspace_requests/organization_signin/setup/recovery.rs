@@ -18,18 +18,32 @@ async fn lost_create_answer_recovers_identical_result_after_reopen() -> Result<(
             .control::<bool>("lose-reply", &operation_id)
             .await?
     );
+    // A committed create whose answer was lost is never refused: the link
+    // closes unanswered (1011) and the same operation reads the outcome.
     let lost = f
-        .person_call(
+        .person_call_closed(
             &owner,
             "createOrganizationWorkspace",
             json!({"operationId":operation,"name":"Lost answer","description":"Retained description"}),
         )
         .await?;
-    assert_eq!(lost, central_fault());
+    assert_eq!(
+        lost, 1011,
+        "the lost create answer must not become a refusal"
+    );
     assert_eq!(
         f.read("SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM signin_change_records)").await.rows,
         vec![vec![number(1), number(1), number(2)]],
         "the lost answer followed a real complete commit"
+    );
+    assert_eq!(
+        f.read("SELECT workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id FROM workspace_members").await.rows,
+        vec![vec![text(&operation), text(signed::OWNER), text("workspace_manager"), text("active"), number(1), text("creator"), text(signed::OWNER)]],
+        "the committed create enrolled its creator once"
+    );
+    assert_eq!(
+        f.read("SELECT workspace_id,target_person_id,action,origin,new_role FROM workspace_member_events").await.rows,
+        vec![vec![text(&operation), text(signed::OWNER), text("created"), text("creator"), text("workspace_manager")]]
     );
     let before = durable_effects(&f).await;
     crash(&f).await;
@@ -107,8 +121,8 @@ async fn last_ledger_statement_failure_rolls_back_create_record_and_actor_then_r
         "the same operation applies after rollback"
     );
     assert_eq!(
-        f.read("SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM signin_change_records),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM actor_identities)").await.rows,
-        vec![vec![number(2), number(3), number(1), number(2)]]
+        f.read("SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM signin_change_records),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM actor_identities),(SELECT COUNT(*) FROM workspace_members),(SELECT COUNT(*) FROM workspace_member_events)").await.rows,
+        vec![vec![number(2), number(3), number(1), number(2), number(2), number(2)]]
     );
     assert_eq!(
         create(&f, &other, &operation, "Atomic", "atomic description").await?,

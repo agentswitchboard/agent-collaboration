@@ -7,6 +7,7 @@ use fleet_runtime_ports::{
     stored_values::{column, format_utc_millis, string},
     workspace_decode_error::corrupt,
 };
+use std::collections::BTreeSet;
 use workspace_ids::{
     ActorIdentityId, ApprovalRequestId, BotSessionId, MachineId, PersonId, WorkspaceBotId,
     WorkspaceId,
@@ -124,6 +125,7 @@ pub(crate) async fn list_workspace_bots<Host: CentralStore>(
     state: Option<WorkspaceBotState>,
     after_bot_id: Option<&WorkspaceBotId>,
     limit_plus_one: u16,
+    sees: impl Fn(&WorkspaceId) -> bool,
 ) -> Result<Vec<WorkspaceBotView>, StoreFailure> {
     let rows = store
         .read(Statement {
@@ -136,10 +138,11 @@ pub(crate) async fn list_workspace_bots<Host: CentralStore>(
         .await?;
     // Decode and strictly validate EVERY candidate row in Rust before applying the optional
     // `state` filter so corrupt `bot_state` / `harness_kind` / `actor_kind` rows are never skipped.
+    // Bots the caller may not see are dropped before the page is cut.
     let mut matched = Vec::new();
     for row in &rows.rows {
         let view = decode_workspace_bot_view(&rows, row)?;
-        if state.is_none_or(|expected| view.state() == expected) {
+        if state.is_none_or(|expected| view.state() == expected) && sees(view.workspace_id()) {
             matched.push(view);
         }
     }
@@ -257,10 +260,19 @@ pub(crate) async fn list_bot_approval_requests<Host: CentralStore>(
     workspace_id: Option<&WorkspaceId>,
     after_approval_request_id: Option<&ApprovalRequestId>,
     limit_plus_one: u16,
+    visible: Option<&BTreeSet<WorkspaceId>>,
 ) -> Result<Vec<BotApprovalProvenanceView>, StoreFailure> {
     let limit = i64::from(limit_plus_one)
         .try_into()
         .map_err(|_| corrupt("workspace_bot_approval_requests.limit"))?;
+    // The bot's own workspace decides visibility, inside the query so hidden
+    // approvals never shape the page.
+    let visible = visible
+        .map(|set| {
+            serde_json::to_string(&set.iter().map(WorkspaceId::as_str).collect::<Vec<_>>())
+                .map_err(|_| corrupt("actor_workspace_bots.workspace_id"))
+        })
+        .transpose()?;
     let rows = store
         .read(Statement {
             sql: LIST_BOT_APPROVAL_REQUESTS_SQL,
@@ -269,6 +281,7 @@ pub(crate) async fn list_bot_approval_requests<Host: CentralStore>(
                 optional_text(workspace_id.map(WorkspaceId::as_str)),
                 optional_text(after_approval_request_id.map(ApprovalRequestId::as_str)),
                 SqlValue::Integer(limit),
+                optional_text(visible.as_deref()),
             ],
         })
         .await?;

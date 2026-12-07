@@ -87,13 +87,13 @@ async fn fresh_production_catalog_contains_machine_allowances_and_an_empty_due_t
         .unwrap();
     let ledger = catalog["ledger"]["rows"].as_array().unwrap();
     let migrations = fleet_storage_schema::workspace_migrations::central_migrator();
-    assert_eq!(ledger.len(), 27);
+    assert_eq!(ledger.len(), 28);
     let full_history = serde_json::from_value(catalog["production_history"].clone()).unwrap();
     collaboration_central_conformance::workspace_schema_fixture::check_applied_migrations(
         &full_history,
         migrations
             .iter()
-            .filter(|migration| migration.version <= 27)
+            .filter(|migration| migration.version <= 28)
             .map(|migration| {
                 (
                     migration.version,

@@ -115,8 +115,10 @@ pub(super) enum StoredCorruption {
     DeliveryState,
     RequestKindMismatch,
     EndingBinding,
-    ProviderMarkerWithCallCause,
-    CallMarkerWithProviderCause,
+    /// A provider stop marker naming a cause the provider family never had.
+    UnknownStopCause,
+    /// A stop marker under the retired held-call family (`initiative/D120`).
+    RetiredStopFamily,
 }
 
 #[derive(Deserialize)]

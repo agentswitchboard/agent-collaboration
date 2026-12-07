@@ -3,7 +3,7 @@
 use approval_request_protocol::{DeliverEndingReply, DeliverEndingRequest};
 use state_machine_core::{StateMachine as _, StateTag as _};
 use switchboard_approval_holder::waiting_request::{
-    LinkAttemptDisposition, RequestFamily, WaitEffect, WaitEvent, WaitState, WaitingRequest,
+    LinkAttemptDisposition, WaitEffect, WaitEvent, WaitState, WaitingRequest,
     gate_access::{GateWaitEvent, may_enqueue, step_under_gate},
 };
 use switchboard_approval_ports::{
@@ -80,11 +80,7 @@ where
     };
 
     if state.outstanding_count() >= MAX_OUTSTANDING_WAITS {
-        let entry = WaitEntry::new(
-            WaitState::at_capacity(RequestFamily::ProviderAsk, waiting_request.clone()),
-            None,
-            None,
-        );
+        let entry = WaitEntry::new(WaitState::at_capacity(waiting_request.clone()), None, None);
         state.insert_wait(waiting_request.clone(), entry);
         submit_claimed_locked(state, &waiting_request, ctx);
         state.prune_if_forgettable(&waiting_request);

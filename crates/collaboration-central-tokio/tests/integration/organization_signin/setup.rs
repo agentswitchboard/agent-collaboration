@@ -45,7 +45,18 @@ async fn create_lookup_replay_and_name_uniqueness_are_atomic() -> Result {
     let rows = fixture.rows(A,
         "SELECT (SELECT COUNT(*) FROM directory_workspaces),(SELECT COUNT(*) FROM runtime_request_log),(SELECT COUNT(*) FROM signin_change_records WHERE kind='workspaceCreated')", vec![]).await?;
     assert_eq!(rows, vec![vec![number(1)?, number(1)?, number(1)?]]);
-    let member = signed::Person::member(A, signed::NOW_SECONDS)?;
+    // A member who never joined sees nothing; one who discovers workspaces
+    // sees the plain directory entry (DA-R1).
+    let mut member = signed::Person::member(A, signed::NOW_SECONDS)?;
+    let hidden = fixture
+        .person_answer(
+            &member,
+            "lookupOrganizationWorkspace",
+            json!({"workspaceId":OPERATION}),
+        )
+        .await?;
+    assert_eq!(hidden, json!({"result":"absent"}));
+    member.permissions.push("workspace:discover".to_owned());
     let lookup = fixture
         .person_answer(
             &member,

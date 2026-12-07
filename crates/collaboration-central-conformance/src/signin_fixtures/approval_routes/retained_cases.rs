@@ -4,7 +4,9 @@ use central_storage::SqlValue;
 use serde_json::json;
 
 use crate::ConformanceResult;
-use crate::signin_fixtures::approval_rows::{AnswerClass, InitialApproval, id, seed, text, time};
+use crate::signin_fixtures::approval_rows::{
+    APPROVAL_FIXTURE_WORKSPACE, AnswerClass, InitialApproval, id, seed, text, time,
+};
 use crate::signin_fixtures::{NOW_SECONDS, ORGANIZATION, OWNER, Person};
 
 use super::request::{ApprovalCall, decide, read};
@@ -162,31 +164,47 @@ async fn visibility_shape(
 ) -> ConformanceResult<()> {
     let hidden = seed(host, 10, AnswerClass::Once, InitialApproval::Hidden).await?;
     let missing = id(11);
+    // The third argument is the caller's approver workspaces (`initiative/D123`).
+    let scope = text(json!([APPROVAL_FIXTURE_WORKSPACE]));
     let hidden_plan = host
-        .read_with_args(VISIBILITY_PLAN, vec![text(ORGANIZATION), text(&hidden)])
+        .read_with_args(
+            VISIBILITY_PLAN,
+            vec![text(ORGANIZATION), text(&hidden), scope.clone()],
+        )
         .await?;
     let missing_plan = host
-        .read_with_args(VISIBILITY_PLAN, vec![text(ORGANIZATION), text(&missing)])
+        .read_with_args(
+            VISIBILITY_PLAN,
+            vec![text(ORGANIZATION), text(&missing), scope],
+        )
         .await?;
     require(
         hidden_plan == missing_plan,
         &json!({"expected":"plan identical for an absent destination"}),
     )?;
-    let [destination, request] = hidden_plan.as_slice() else {
-        return Err(format!("expected two point searches, got {hidden_plan:?}").into());
+    let detail = |row: &[SqlValue]| match row {
+        [_, _, _, SqlValue::Text(detail)] => Ok(detail.clone()),
+        _ => Err(format!("expected plan detail, got {row:?}")),
     };
-    let [_, _, _, SqlValue::Text(destination)] = destination.as_slice() else {
-        return Err("expected destination plan detail".into());
-    };
-    let [_, _, _, SqlValue::Text(request)] = request.as_slice() else {
-        return Err("expected request plan detail".into());
+    let plan = hidden_plan
+        .iter()
+        .map(|row| detail(row))
+        .collect::<Result<Vec<_>, _>>()?;
+    let [destination, request, provenance, scope_rows @ ..] = plan.as_slice() else {
+        return Err(format!("expected three point searches, got {plan:?}").into());
     };
     require(
         destination.starts_with("SEARCH destination ")
             && destination.contains("approval_destinations_people_lookup")
             && destination.contains("(organization_id=? AND request_id=?)")
-            && request.starts_with("SEARCH requests "),
-        &json!({"expected":"destination point search before reading the request","plan":[destination,request]}),
+            && request.starts_with("SEARCH requests ")
+            && request.contains("(approval_row_id=?)")
+            && provenance.starts_with("SEARCH provenance ")
+            && provenance.contains("(approval_row_id=?)")
+            && scope_rows.iter().all(|row| {
+                row.contains("SUBQUERY") || row.contains("json_each") || row.contains("BLOOM")
+            }),
+        &json!({"expected":"destination point search, then the request and its provenance by key, then only the workspace scope","plan":plan}),
     )?;
 
     let hidden_reply = read(&hidden).send(host, owner).await?;

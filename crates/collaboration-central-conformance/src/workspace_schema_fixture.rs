@@ -272,6 +272,7 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "automation_wake_deliveries",
     "automation_wakes",
     "directory_workspaces",
+    "durable_action_approvals",
     "engine_due_entries",
     "engine_work_attempts",
     "keep_warm_overrides",
@@ -291,6 +292,9 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "workspace_bot_approval_requests",
     "workspace_bot_internal_sessions",
     "workspace_collaborations",
+    "workspace_governance_events",
+    "workspace_member_events",
+    "workspace_members",
     "workspace_shared_threads",
 ];
 
@@ -338,7 +342,8 @@ WHERE tables.type = 'table'
   AND tables.name IN (
       'actor_machine_sessions', 'actor_persons', 'actor_session_address_claims',
       'actor_session_reattachment_authorizations', 'approval_request_destinations',
-      'engine_due_entries', 'login_machine_allowances'
+      'durable_action_approvals', 'engine_due_entries', 'login_machine_allowances',
+      'workspace_members'
   )
   AND indexes."unique" = 1 AND indexes.origin <> 'pk'
 ORDER BY tables.name, indexes.name"#;
@@ -390,6 +395,12 @@ pub fn central_business_uniqueness() -> Vec<Vec<central_storage::SqlValue>> {
             true,
         ),
         (
+            "durable_action_approvals",
+            "durable_action_approvals_one_pending_workspace_join",
+            "workspace_id,requester_person_id",
+            true,
+        ),
+        (
             "engine_due_entries",
             "engine_due_entries_kind_role_subject",
             "work_kind,entry_role,subject_key",
@@ -399,6 +410,12 @@ pub fn central_business_uniqueness() -> Vec<Vec<central_storage::SqlValue>> {
             "login_machine_allowances",
             "login_machine_allowances_machine_workspace",
             "machine_id,workspace_id",
+            false,
+        ),
+        (
+            "workspace_members",
+            "workspace_members_pair",
+            "workspace_id,person_id",
             false,
         ),
     ]

@@ -33,6 +33,7 @@ use crate::{
     },
     approval_provider_scenarios::{ProviderAsk, create_bound, provider_raise},
     fixture_link_reader::read_fixture_frame,
+    session_link_scenarios::SESSION_WORKSPACE,
     signin_fixtures::{
         self as signed, Person,
         approval_socket::{DECIDE, PersonApprovalSocket, SocketApprovalReply},
@@ -274,6 +275,19 @@ async fn seed_person_authorization(
             text(target.organization_id.as_str()),
             text(signed::OWNER),
         ],
+    })
+    .await?;
+    // The Owner's `JoinWorkspaceAsOwner` membership, written directly so the first
+    // person decision is still the first write that resolves the person actor (D123).
+    host.write(Statement {
+        sql: "INSERT INTO workspace_members (membership_id, workspace_id, person_id, role, state,
+                  membership_generation, added_via, added_by_person_id, removed_at,
+                  removed_by_person_id, created_at, updated_at)
+              SELECT '019f0000-0000-7000-8000-0000000058a3', workspace_id, ?1,
+                  'workspace_manager', 'active', 1, 'owner_self_join', ?1, NULL, NULL,
+                  created_at, updated_at
+              FROM directory_workspaces WHERE workspace_id = ?2",
+        args: vec![text(signed::OWNER), text(SESSION_WORKSPACE)],
     })
     .await
 }

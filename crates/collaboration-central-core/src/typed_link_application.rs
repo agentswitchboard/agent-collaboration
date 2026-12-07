@@ -42,24 +42,14 @@ impl From<TypedCallResult<CentralCallReply>> for CentralCallWork {
     }
 }
 
+/// A fixture person's decision on a provider approval; it always chooses offered option 1.
 #[cfg(feature = "test-support")]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FixtureApprovalDecision {
-    #[serde(default)]
-    pub answer: FixtureApprovalAnswer,
     pub request_id: workspace_ids::ApprovalRequestId,
     pub operation_id: workspace_ids::RequestId,
     pub person_id: workspace_ids::PersonId,
-}
-
-#[cfg(feature = "test-support")]
-#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FixtureApprovalAnswer {
-    #[default]
-    HeldStart,
-    ProviderApproval,
 }
 
 /// The host holds the organization turn while using this physical socket's binding.
@@ -88,6 +78,9 @@ pub fn is_approval_holder_call(request: Option<&CentralCall>) -> bool {
             | CentralCall::RecordOwnerDecision(_)
             | CentralCall::WorkspaceCollaboration(_)
             | CentralCall::WorkspaceBot(_)
+            | CentralCall::WorkspaceMembership(_)
+            | CentralCall::WorkspaceJoinRequest(_)
+            | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::RegisterFleetSession(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
@@ -117,6 +110,53 @@ pub struct OwnerReattachAuthority {
     pub organization_revision: i64,
     pub person_revision: i64,
     pub valid_until_ms: fleet_identity_protocol::UnixMillis,
+}
+
+/// The signed-in Owner asking Central to start a session on a machine, as
+/// verified on the Person link (`workspace-collaboration/DEL-04`). The
+/// dispatcher binds it, with the Owner's membership and the machine's
+/// allowance, into the single-use create grant.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerCreateAuthority {
+    pub person_id: workspace_ids::PersonId,
+    pub organization_revision: i64,
+    pub person_revision: i64,
+    pub valid_until_ms: fleet_identity_protocol::UnixMillis,
+}
+
+/// How Central answered a signed-in Owner's `CreateSession`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PersonCreateSessionOutcome {
+    /// The target registered a session under the grant. The Person link
+    /// discloses it only after re-checking the caller (DA-R5 final handoff).
+    Created(PersonCreatedSession),
+    Refused(central_link_protocol::session_create_rpc::CreateRemoteSessionRefusal),
+    /// The Owner is not an active member of the workspace with `UseMachines`.
+    NotPermitted,
+}
+
+/// A session registered for a signed-in Owner, and the membership
+/// incarnation its grant was minted under (`data-and-access-spec` DA-R5).
+/// The session stays committed whatever the final handoff decides.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PersonCreatedSession {
+    pub target: workspace_ids::SessionRef,
+    pub central_session_id: workspace_ids::CentralSessionId,
+    pub provider_endpoint: central_link_protocol::session_create_rpc::RemoteProviderEndpoint,
+    pub workspace_id: workspace_ids::WorkspaceId,
+    pub membership_generation: workspace_model::workspace_membership::MembershipGeneration,
+}
+
+impl PersonCreatedSession {
+    /// The reply that discloses the session to its caller.
+    #[must_use]
+    pub fn into_reply(self) -> central_link_protocol::session_create_rpc::CreateRemoteSessionReply {
+        central_link_protocol::session_create_rpc::CreateRemoteSessionReply::Created {
+            target: self.target,
+            central_session_id: self.central_session_id,
+            provider_endpoint: self.provider_endpoint,
+        }
+    }
 }
 
 /// Dispatches a registered call using the machine identity verified on this connection.
@@ -234,17 +274,10 @@ pub trait CentralLinkDispatcher: Send + Sync {
     fn dispatch_person_create_session<'call>(
         &'call self,
         _organization: &'call fleet_identity_protocol::OrganizationId,
+        _caller: OwnerCreateAuthority,
         _request: central_link_protocol::session_create_rpc::CreateRemoteSessionRequest,
     ) -> Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        central_link_protocol::session_create_rpc::CreateRemoteSessionReply,
-                        StoreFailure,
-                    >,
-                > + Send
-                + 'call,
-        >,
+        Box<dyn Future<Output = Result<PersonCreateSessionOutcome, StoreFailure>> + Send + 'call>,
     > {
         Box::pin(async { Err(StoreFailure::Unavailable) })
     }

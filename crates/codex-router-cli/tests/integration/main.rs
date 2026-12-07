@@ -14,3 +14,5 @@ mod responses_account_recovery;
 
 #[cfg(unix)]
 mod central_serve;
+#[cfg(unix)]
+mod central_workspace_membership_cli;

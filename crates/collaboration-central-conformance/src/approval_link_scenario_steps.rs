@@ -4,9 +4,10 @@
 
 use super::{
     ApprovalHolderTarget, ApprovalLinkFixture, DeliverEndingRequest, Raise, RaiseReply, Result,
-    RouterRunId, SqlValue, Statement, StopReceiptEnding, WebSocket, held_start, raise, snapshot,
+    RouterRunId, SqlValue, Statement, StopReceiptEnding, WebSocket, provider_ask, raise, snapshot,
     text,
 };
+use workspace_ids::CentralSessionId;
 
 pub(super) async fn run_outstanding(
     fixture: &impl ApprovalLinkFixture,
@@ -133,6 +134,7 @@ pub(super) async fn require_joined_capacity_refusal(
     fixture: &impl ApprovalLinkFixture,
     socket: &mut WebSocket,
     target: &ApprovalHolderTarget,
+    provider: &CentralSessionId,
     ordinal: u16,
 ) -> Result<()> {
     let before = retirement_snapshot(fixture).await?;
@@ -140,7 +142,7 @@ pub(super) async fn require_joined_capacity_refusal(
         raise(
             socket,
             &target.organization_id,
-            held_start(&target.router_run, ordinal)?
+            provider_ask(&target.router_run, provider, ordinal)?
         )
         .await?,
         RaiseReply::TooManyOutstanding {},
@@ -167,12 +169,13 @@ pub(super) async fn require_capacity_refusal(
     fixture: &impl ApprovalLinkFixture,
     socket: &mut WebSocket,
     target: &ApprovalHolderTarget,
+    provider: &CentralSessionId,
 ) -> Result<()> {
     let before = snapshot(fixture).await?;
     let reply = raise(
         socket,
         &target.organization_id,
-        held_start(&target.router_run, 256)?,
+        provider_ask(&target.router_run, provider, 256)?,
     )
     .await?;
     if reply != (RaiseReply::TooManyOutstanding {}) {

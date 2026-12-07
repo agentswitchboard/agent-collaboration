@@ -22,7 +22,7 @@ fn assert_decision(
         Decision::Won { choice } => assert_eq!(
             actual,
             &ApprovalDecisionReply::SavedDecision {
-                answer: Scenario::choice(row, choice),
+                answer: Scenario::choice(choice),
                 by: scenario.identity(row, actor)
             }
         ),
@@ -32,7 +32,7 @@ fn assert_decision(
             };
             assert_eq!(
                 serde_json::to_value(ending).unwrap(),
-                json!({"kind":if ROWS[row].parked { "unprovenCall" } else { "providerApproval" },"ending":scenario.recipient_ending(row, actor, standing)})
+                json!({"kind":"providerApproval","ending":scenario.recipient_ending(row, actor, standing)})
             );
         }
         Decision::NotVisible => assert_eq!(actual, &ApprovalDecisionReply::NotVisible {}),
@@ -179,7 +179,7 @@ pub(super) fn assert_state(scenario: &Scenario, ledger: &Ledger, book: &Approval
                         .contents_digest()
                         .unwrap()
                 );
-                assert_eq!(cause.holder_cause(), Scenario::stop_cause(row));
+                assert_eq!(cause.holder_cause(), Scenario::stop_cause());
             }
             Some(ApprovalState::Waiting { saved }) => {
                 let (changed, at) = expected.first_save.unwrap();

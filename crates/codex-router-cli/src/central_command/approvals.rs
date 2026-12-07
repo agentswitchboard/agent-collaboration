@@ -7,7 +7,7 @@ use central_person_link_client::{
         ApprovalReadReply, ApprovalSummaryEnding, ApprovalSummaryState, DecidedBy, InvalidAnswer,
         LinkCallRefusal, OptionEffect, OptionLifetime, OwnerDecisionOutcome, OwnerDecisionReply,
         OwnerDecisionRequest, RequestId, RequestKind, RequestSummary, RequestView,
-        RetainedOptionStorage, SessionCallOperation, TransientOptionStorage,
+        RetainedOptionStorage, TransientOptionStorage,
     },
 };
 use router_clock::RuntimeClock;
@@ -16,7 +16,7 @@ use uuid::{NoContext, Timestamp, Uuid};
 
 use super::{
     CentralCommandError,
-    arguments::{ApprovalChoice, ApprovalCommand, ApprovalDecisionArguments},
+    arguments::{ApprovalCommand, ApprovalDecisionArguments},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -196,7 +196,7 @@ async fn decide(
         .decide_approval(
             arguments.request_id.clone(),
             operation_id,
-            arguments.decision.answer(),
+            arguments.answer(),
         )
         .await?;
     match reply {
@@ -293,11 +293,7 @@ fn retry_command(
     operation_id: &RequestId,
 ) -> String {
     let target = quote_target(resolved_target);
-    let choice = match &arguments.decision {
-        ApprovalChoice::Option(option_id) => format!("--option {}", option_id.get()),
-        ApprovalChoice::Allow => "--allow".to_owned(),
-        ApprovalChoice::Decline => "--decline".to_owned(),
-    };
+    let choice = format!("--option {}", arguments.option_id.get());
     let json = if arguments.output.json { " --json" } else { "" };
     format!(
         "codex-router central approvals decide --target={target} {} {choice} --operation {operation_id}{json}",
@@ -376,7 +372,6 @@ fn write_summary(stdout: &mut impl Write, summary: &RequestSummary) -> std::io::
     let kind = match summary.kind {
         RequestKind::ProviderApproval => "provider approval",
         RequestKind::ProviderQuestion => "provider question",
-        RequestKind::UnprovenCall => "unproven call",
     };
     let state = match summary.state {
         ApprovalSummaryState::Waiting {} => "waiting",
@@ -420,29 +415,6 @@ fn write_request(stdout: &mut impl Write, view: &RequestView) -> std::io::Result
         writeln!(stdout, "{}", offer.prompt.as_str().escape_debug())?;
         for field in offer.fields.as_slice() {
             writeln!(stdout, "Field {}", field.field_id().get())?;
-        }
-    }
-    if let Some(offer) = view.unproven_call_offer() {
-        match &offer.operation {
-            SessionCallOperation::StartSession {
-                agent_program,
-                working_folder,
-                mode,
-                work_folders,
-            } => {
-                writeln!(
-                    stdout,
-                    "Start {agent_program:?} in {} with mode {}",
-                    working_folder.as_str().escape_debug(),
-                    mode.as_str().escape_debug()
-                )?;
-                for folder in work_folders.as_slice() {
-                    writeln!(stdout, "Work folder {}", folder.as_str().escape_debug())?;
-                }
-            }
-            SessionCallOperation::EndSessionForGood { session_id } => {
-                writeln!(stdout, "End session {session_id} for good")?
-            }
         }
     }
     Ok(())

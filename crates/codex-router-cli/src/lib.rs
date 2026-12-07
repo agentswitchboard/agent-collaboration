@@ -180,23 +180,10 @@ pub async fn run_async() -> i32 {
     .await
     {
         #[cfg(unix)]
-        match error {
-            CliError::Central(central_command::CentralCommandError::ApprovalOutcome(s)) => {
-                return s.code();
-            }
-            CliError::Central(central_command::CentralCommandError::WorkspaceOutcome(s)) => {
-                return s.code();
-            }
-            CliError::Central(central_command::CentralCommandError::MachineAllowanceOutcome(s)) => {
-                return s.code();
-            }
-            CliError::Central(central_command::CentralCommandError::CollaborationOutcome(s)) => {
-                return s.code();
-            }
-            CliError::Central(central_command::CentralCommandError::BotOutcome(s)) => {
-                return s.code();
-            }
-            _ => {}
+        if let CliError::Central(central) = &error
+            && let Some(code) = central.outcome_exit_code()
+        {
+            return code;
         }
         let _ = writeln!(stderr, "{error}");
         return 2;

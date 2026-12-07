@@ -309,5 +309,17 @@ async fn central_business_uniqueness_has_named_indexes_in_column_order() {
         .unwrap()
         .rows;
     assert_eq!(bot_foreign_keys, schema::workspace_bot_foreign_keys());
+    for (sql, expected) in
+        collaboration_central_conformance::workspace_membership_schema_fixture::membership_schema_expectations()
+    {
+        let rows = runtime
+            .runtime()
+            .statement_host()
+            .read(Statement { sql, args: vec![] })
+            .await
+            .unwrap()
+            .rows;
+        assert_eq!(rows, expected, "{sql}");
+    }
     fixture.host.close().await;
 }

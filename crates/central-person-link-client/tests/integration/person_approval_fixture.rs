@@ -52,6 +52,20 @@ impl ApprovalFixture {
             person_revision,
         };
         fixture.publish_person_revision(4).await;
+        // The Owner approves only in a workspace they joined (`initiative/D123`).
+        fixture
+            .central
+            .host
+            .central(&fixture.central.organization_id)
+            .await
+            .unwrap()
+            .runtime()
+            .statement_host()
+            .run_batch(
+                collaboration_central_conformance::session_link_scenarios::session_workspace_member_batch(OWNER),
+            )
+            .await
+            .unwrap();
         fixture
     }
 

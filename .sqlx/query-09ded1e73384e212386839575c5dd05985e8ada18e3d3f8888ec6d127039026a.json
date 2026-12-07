@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE login_machine_allowances\nSET state = 'active', allowance_generation = allowance_generation + 1,\n    change_request_id = ?4, change_origin = ?5, updated_at = ?6\nWHERE machine_id = ?1 AND workspace_id = ?2 AND allowance_id = ?3 AND state = 'withdrawn'\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "09ded1e73384e212386839575c5dd05985e8ada18e3d3f8888ec6d127039026a"
+}

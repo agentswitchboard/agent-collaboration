@@ -43,37 +43,8 @@ use workspace_model::central_mail::{MessageBody, MessageSender, NoticeItem};
 const WS_FAKE_A: &str = "019f0000-0000-7000-8000-00000000e101";
 const WS_FAKE_B: &str = "019f0000-0000-7000-8000-00000000e102";
 
-async fn send_person_call(
-    socket: &mut WebSocket,
-    correlation_id: &str,
-    request: CentralCall,
-) -> Result<TypedCallResult<CentralCallReply>> {
-    let correlation: CorrelationId = correlation_id.parse()?;
-    let frame = LinkFrame::Data(DataFrame::CallCentral {
-        correlation_id: correlation.clone(),
-        request: Box::new(request),
-    });
-    let text = encode_text(&frame, FrameDirection::ToCentral)?;
-    socket.send(Message::Text(text)).await?;
-    let Some(message) = read_fixture_frame(socket, "workerd person collaboration reply").await?
-    else {
-        return Err("person socket closed before reply".into());
-    };
-    let Message::Text(reply_text) = message? else {
-        return Err("expected text reply on person socket".into());
-    };
-    let LinkFrame::Data(DataFrame::CentralCallReply {
-        correlation_id: observed,
-        result,
-    }) = decode_text(&reply_text, FrameDirection::ToRouter)?
-    else {
-        return Err("expected CentralCallReply".into());
-    };
-    if observed != correlation {
-        return Err(format!("correlation mismatch: {observed:?} != {correlation:?}").into());
-    }
-    Ok(*result)
-}
+mod person_call;
+use person_call::send_person_call;
 
 #[tokio::test]
 async fn workerd_machine_link_refuses_workspace_collaboration_and_person_link_enforces_auth()
@@ -202,36 +173,32 @@ async fn workerd_machine_link_refuses_workspace_collaboration_and_person_link_en
         {
             return Err(format!("expected NotPermitted without 2FA, got {write_refused:?}").into());
         }
-        let read_ok = send_person_call(
-            &mut no_2fa_socket,
-            "019f0000-0000-7000-8000-00000000e205",
+        let list = |workspace_id: WorkspaceId| {
             CentralCall::WorkspaceCollaboration(Envelope {
                 target: org.clone(),
                 body: WorkspaceCollaborationOperation::List {
-                    workspace_id: WS_FAKE_A.parse()?,
+                    workspace_id,
                     state: None,
                     limit: CollaborationPageLimit::default(),
                     after_collaboration_id: None,
                 },
-            }),
+            })
+        };
+        // A workspace the person is not a member of, here one that does not
+        // exist, is refused like a hidden one.
+        let unjoined = send_person_call(
+            &mut no_2fa_socket,
+            "019f0000-0000-7000-8000-00000000e205",
+            list(WS_FAKE_A.parse()?),
         )
         .await?;
-        if !matches!(
-            read_ok,
-            TypedCallResult::Answered {
-                reply: CentralCallReply::WorkspaceCollaboration(Envelope { ref body, .. })
-            } if matches!(
-                body.as_ref(),
-                WorkspaceCollaborationResult::Done {
-                    answer: WorkspaceCollaborationAnswer::Listed { .. }
-                }
-            )
-        ) {
-            return Err(format!("expected Listed without 2FA, got {read_ok:?}").into());
+        if unjoined
+            != (TypedCallResult::Refused {
+                reason: LinkCallRefusal::NotPermitted,
+            })
+        {
+            return Err(format!("expected NotPermitted for an unjoined list, got {unjoined:?}").into());
         }
-        let _ = no_2fa_socket
-            .close(reqwest_websocket::CloseCode::Normal, None)
-            .await;
 
         // 2b) Person WITH fresh second-factor: create workspaces, propose & accept on Workerd!
         let mut owner = signed::Person::owner(ORGANIZATION, signed::NOW_SECONDS)?;
@@ -290,6 +257,29 @@ async fn workerd_machine_link_refuses_workspace_collaboration_and_person_link_en
             "Workerd Beta",
         )
         .await?;
+        // The same person now manages Workerd Alpha: a read needs no second factor.
+        let read_ok = send_person_call(
+            &mut no_2fa_socket,
+            "019f0000-0000-7000-8000-00000000e206",
+            list(ws_a.clone()),
+        )
+        .await?;
+        if !matches!(
+            read_ok,
+            TypedCallResult::Answered {
+                reply: CentralCallReply::WorkspaceCollaboration(Envelope { ref body, .. })
+            } if matches!(
+                body.as_ref(),
+                WorkspaceCollaborationResult::Done {
+                    answer: WorkspaceCollaborationAnswer::Listed { .. }
+                }
+            )
+        ) {
+            return Err(format!("expected Listed without 2FA, got {read_ok:?}").into());
+        }
+        let _ = no_2fa_socket
+            .close(reqwest_websocket::CloseCode::Normal, None)
+            .await;
 
         let proposed = send_person_call(
             &mut owner_socket,

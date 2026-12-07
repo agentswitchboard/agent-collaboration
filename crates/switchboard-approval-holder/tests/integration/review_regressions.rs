@@ -4,10 +4,7 @@ use approval_request_protocol::{
 };
 use state_machine_core::{StateMachine, TransitionError};
 use switchboard_approval_holder::waiting_request::{
-    LinkAttemptDisposition, LinkCallAnswer, RequestFamily,
-};
-use switchboard_approval_holder::waiting_request::{
-    LocalNegative, ProviderReply, WaitState, WriterOutcome,
+    LinkAttemptDisposition, LinkCallAnswer, LocalNegative, ProviderReply, WaitState, WriterOutcome,
 };
 use switchboard_run_gate::{AuthorityEnd, CallAttempt, DialAttempt, RunGate};
 
@@ -520,7 +517,7 @@ fn stop_digest_conflict_is_reported_as_unresolved_independently_of_writer() {
 #[test]
 fn local_capacity_refusal_is_never_raised_and_uses_the_exact_writer_once() {
     let mut mac = ready();
-    mac.wait = WaitState::at_capacity(RequestFamily::ProviderAsk, RESPONDER);
+    mac.wait = WaitState::at_capacity(RESPONDER);
     let reply = ProviderReply::LocalNegative(LocalNegative::HolderAtCapacity);
     assert_eq!(
         mac.wait.claimed_reply(),

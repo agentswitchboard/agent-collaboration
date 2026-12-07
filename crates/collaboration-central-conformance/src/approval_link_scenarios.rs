@@ -1,5 +1,8 @@
 //! Socket oracle shared by the two production-composition integration suites.
 use crate::ConformanceResult as Result;
+pub use crate::approval_seed::{
+    bound_provider, provider_ask, seeded_allow, seeded_decided, seeded_option,
+};
 use approval_request_protocol::{
     DeliverEndingReply, DeliverEndingRequest, Raise, RaiseReceipt, RaiseReply, RegisterRunReply,
     RegisterRunRequest, RouterRunId, StopReceiptEnding, StopReply, StopRequest,
@@ -16,7 +19,6 @@ use central_storage::{ReadOutcome, SqlValue, Statement};
 use fleet_identity_protocol::OrganizationId;
 use fleet_rpc::Envelope;
 use reqwest_websocket::{CloseCode, WebSocket};
-use serde_json::json;
 use std::future::Future;
 
 pub const ROUTER_RUN: &str = "019f0000-0000-7000-8000-000000005410";
@@ -86,7 +88,8 @@ pub async fn registered_stop_and_replay(fixture: &impl ApprovalLinkFixture) -> R
         register_run(&mut socket, &target.organization_id, run).await?,
         RegisterRunReply::Registered {}
     );
-    let request = held_start(run, 0)?;
+    let provider = bound_provider(&mut socket, &target.organization_id).await?;
+    let request = provider_ask(run, &provider, 0)?;
     let received =
         require_receipt(raise(&mut socket, &target.organization_id, request.clone()).await?)?;
     let repeated =
@@ -146,7 +149,8 @@ pub async fn approval_deadline_delivery(
         register_run(&mut socket, organization, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    let first = held_start(&target.router_run, 0)?;
+    let provider = bound_provider(&mut socket, organization).await?;
+    let first = provider_ask(&target.router_run, &provider, 0)?;
     let receipt = require_receipt(raise(&mut socket, organization, first.clone()).await?)?;
     if capacity {
         fixture.fail_next_applying_write().await?;
@@ -188,12 +192,12 @@ pub async fn approval_deadline_delivery(
                     raise(
                         &mut socket,
                         organization,
-                        held_start(&target.router_run, ordinal)?,
+                        provider_ask(&target.router_run, &provider, ordinal)?,
                     )
                     .await?,
                 )?;
             }
-            require_capacity_refusal(fixture, &mut socket, &target).await?;
+            require_capacity_refusal(fixture, &mut socket, &target, &provider).await?;
         }
         for seconds in [499, 500, 500, 500, 500, 500, 500] {
             fixture.advance(seconds).await?;
@@ -242,7 +246,7 @@ pub async fn approval_deadline_delivery(
         .await?;
         fixture.observe_delivery_answer().await?;
         assert_eq!(snapshot(fixture).await?, before);
-        require_capacity_refusal(fixture, &mut socket, &target).await?;
+        require_capacity_refusal(fixture, &mut socket, &target, &provider).await?;
         assert_eq!(
             stop(&mut socket, organization, stop_request(&first)?).await?,
             TypedCallResult::Answered {
@@ -259,7 +263,7 @@ pub async fn approval_deadline_delivery(
             raise(
                 &mut socket,
                 organization,
-                held_start(&target.router_run, 256)?,
+                provider_ask(&target.router_run, &provider, 256)?,
             )
             .await?,
         )?;
@@ -291,7 +295,8 @@ pub async fn received_frees_capacity_and_replacement_retires_run(
         register_run(&mut socket, organization, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    let first = held_start(&target.router_run, 0)?;
+    let provider = bound_provider(&mut socket, organization).await?;
+    let first = provider_ask(&target.router_run, &provider, 0)?;
     let receipt = require_receipt(raise(&mut socket, organization, first.clone()).await?)?;
     fixture.advance(1).await?;
     for ordinal in 1..256 {
@@ -299,7 +304,7 @@ pub async fn received_frees_capacity_and_replacement_retires_run(
             raise(
                 &mut socket,
                 organization,
-                held_start(&target.router_run, ordinal)?,
+                provider_ask(&target.router_run, &provider, ordinal)?,
             )
             .await?,
         )?;
@@ -326,7 +331,7 @@ pub async fn received_frees_capacity_and_replacement_retires_run(
         run_outstanding(fixture, &target.router_run).await?,
         [255, 1]
     );
-    require_joined_capacity_refusal(fixture, &mut socket, &target, 256).await?;
+    require_joined_capacity_refusal(fixture, &mut socket, &target, &provider, 256).await?;
 
     fixture.hold_delivery_answer().await?;
     answer_ending(
@@ -351,7 +356,7 @@ pub async fn received_frees_capacity_and_replacement_retires_run(
         raise(
             &mut socket,
             organization,
-            held_start(&target.router_run, 256)?,
+            provider_ask(&target.router_run, &provider, 256)?,
         )
         .await?,
     )?;
@@ -359,7 +364,7 @@ pub async fn received_frees_capacity_and_replacement_retires_run(
         run_outstanding(fixture, &target.router_run).await?,
         [256, 0]
     );
-    require_joined_capacity_refusal(fixture, &mut socket, &target, 257).await?;
+    require_joined_capacity_refusal(fixture, &mut socket, &target, &provider, 257).await?;
     socket.close(CloseCode::Normal, None).await?;
 
     let mut socket = fixture.connect_without_capabilities().await?;

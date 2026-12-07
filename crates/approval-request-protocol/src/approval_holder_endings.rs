@@ -1,11 +1,11 @@
 //! Deliverable endings carry only the answer and cancellation of their request kind.
 use crate::approval_wire_codec::{approval_wire_record, approval_wire_union};
-use workspace_ids::{ApprovalRequestId, PersonId};
+use workspace_ids::ApprovalRequestId;
 
 use crate::{
-    Answer, CallStopCause, CancelReason, DecidedBy, Ending, HolderStopCause, InvalidAnswer,
-    InvalidApprovalEnding, OfferedOptionId, ProviderAnswer, ProviderStopCause, QuestionAnswer,
-    Raise, RequestContentsDigest, RequestKind, SessionCallDecision, StopRequest, check_answer,
+    Answer, CancelReason, DecidedBy, Ending, HolderStopCause, InvalidAnswer, InvalidApprovalEnding,
+    OfferedOptionId, ProviderAnswer, ProviderStopCause, QuestionAnswer, Raise,
+    RequestContentsDigest, RequestKind, StopRequest, check_answer,
 };
 
 approval_wire_union! {
@@ -41,36 +41,11 @@ pub enum ProviderCancellation {
 }
 
 approval_wire_union! {
-#[derive(Clone, Copy, Debug, Eq, PartialEq, schemars::JsonSchema)]
-#[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
-pub enum CallCancellation {
-    Stopped { cause: CallStopCause },
-    RequesterGone {},
-    EnrollmentEnded {},
-}
-}
-
-approval_wire_union! {
-#[derive(Clone, Debug, Eq, PartialEq, schemars::JsonSchema)]
-#[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
-pub enum ParkedCallEnding {
-    Decided {
-        decision: SessionCallDecision,
-        #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), specta(type = String))]
-        person_id: PersonId,
-    },
-    Cancelled { reason: CallCancellation },
-    TimedOut {},
-}
-}
-
-approval_wire_union! {
 #[derive(Clone, Debug, Eq, PartialEq, schemars::JsonSchema)]
 #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
 pub enum PrivateEnding {
     ProviderApproval { ending: HolderEnding<OfferedOptionId, ProviderCancellation> },
     ProviderQuestion { ending: HolderEnding<QuestionAnswer, ProviderCancellation> },
-    UnprovenCall { ending: ParkedCallEnding },
 }
 }
 
@@ -86,9 +61,6 @@ impl PrivateEnding {
             Raise::ProviderQuestion { .. } => Ok(Self::ProviderQuestion {
                 ending: project_ending(ending, take_question, ProviderCancellation::try_from)?,
             }),
-            Raise::UnprovenCall { .. } => Ok(Self::UnprovenCall {
-                ending: ParkedCallEnding::from_ending(ending)?,
-            }),
         }
     }
 
@@ -100,7 +72,6 @@ impl PrivateEnding {
             Self::ProviderQuestion {
                 ending: HolderEnding::Cancelled { .. },
             } => RequestKind::ProviderQuestion,
-            Self::UnprovenCall { .. } => RequestKind::UnprovenCall,
             Self::ProviderApproval {
                 ending: HolderEnding::Decided { .. } | HolderEnding::TimedOut {},
             }
@@ -129,7 +100,6 @@ impl PrivateEnding {
                 |answer| ProviderAnswer::Question { answer },
                 ProviderCancellation::into_reason,
             ),
-            Self::UnprovenCall { ending } => ending.into_ending(),
         }
     }
 }
@@ -155,38 +125,14 @@ impl AcceptedApprovalDecision {
         answer: Answer,
         actor: DecidedBy,
     ) -> Result<Self, InvalidApprovalEnding> {
-        let holder_frame = match answer {
-            Answer::Approval { option_id } => DeliverEndingRequest::from_raise(
-                raise,
-                Ending::Decided {
-                    answer: ProviderAnswer::Approval { option_id },
-                    by: actor,
-                },
-            )?,
-            Answer::Question { answer } => DeliverEndingRequest::from_raise(
-                raise,
-                Ending::Decided {
-                    answer: ProviderAnswer::Question { answer },
-                    by: actor,
-                },
-            )?,
-            Answer::UnprovenCall { decision } => {
-                let DecidedBy::Person { person_id } = actor else {
-                    return Err(InvalidApprovalEnding::IneligibleDecider);
-                };
-                DeliverEndingRequest {
-                    request_id: raise.request_id().clone(),
-                    contents_digest: raise.contents_digest()?,
-                    ending: PrivateEnding::UnprovenCall {
-                        ending: ParkedCallEnding::Decided {
-                            decision,
-                            person_id,
-                        },
-                    },
-                }
-            }
+        let answer = match answer {
+            Answer::Approval { option_id } => ProviderAnswer::Approval { option_id },
+            Answer::Question { answer } => ProviderAnswer::Question { answer },
         };
-        Ok(Self(holder_frame))
+        Ok(Self(DeliverEndingRequest::from_raise(
+            raise,
+            Ending::Decided { answer, by: actor },
+        )?))
     }
 }
 
@@ -231,20 +177,12 @@ impl DeliverEndingRequest {
 
     /// Author a typed cancellation for the exact Raise named by a Stop.
     pub fn from_stop(raise: &Raise, stop: &StopRequest) -> Result<Self, InvalidApprovalEnding> {
-        let (request_id, router_run, stop_digest) = match stop {
-            StopRequest::Provider {
-                request_id,
-                router_run,
-                contents_digest,
-                ..
-            }
-            | StopRequest::UnprovenCall {
-                request_id,
-                router_run,
-                contents_digest,
-                ..
-            } => (request_id, router_run, contents_digest),
-        };
+        let StopRequest::Provider {
+            request_id,
+            router_run,
+            contents_digest: stop_digest,
+            cause,
+        } = stop;
         let contents_digest = raise.contents_digest()?;
         if request_id != raise.request_id()
             || router_run != raise.router_run()
@@ -252,36 +190,14 @@ impl DeliverEndingRequest {
         {
             return Err(InvalidApprovalEnding::BindingMismatch);
         }
-
-        let ending = match (raise.kind(), stop) {
-            (RequestKind::ProviderApproval, StopRequest::Provider { cause, .. }) => {
-                PrivateEnding::ProviderApproval {
-                    ending: HolderEnding::Cancelled {
-                        reason: ProviderCancellation::Stopped { cause: *cause },
-                    },
-                }
-            }
-            (RequestKind::ProviderQuestion, StopRequest::Provider { cause, .. }) => {
-                PrivateEnding::ProviderQuestion {
-                    ending: HolderEnding::Cancelled {
-                        reason: ProviderCancellation::Stopped { cause: *cause },
-                    },
-                }
-            }
-            (RequestKind::UnprovenCall, StopRequest::UnprovenCall { cause, .. }) => {
-                PrivateEnding::UnprovenCall {
-                    ending: ParkedCallEnding::Cancelled {
-                        reason: CallCancellation::Stopped { cause: *cause },
-                    },
-                }
-            }
-            (
-                RequestKind::ProviderApproval | RequestKind::ProviderQuestion,
-                StopRequest::UnprovenCall { .. },
-            )
-            | (RequestKind::UnprovenCall, StopRequest::Provider { .. }) => {
-                return Err(InvalidApprovalEnding::BindingMismatch);
-            }
+        let reason = ProviderCancellation::Stopped { cause: *cause };
+        let ending = match raise.kind() {
+            RequestKind::ProviderApproval => PrivateEnding::ProviderApproval {
+                ending: HolderEnding::Cancelled { reason },
+            },
+            RequestKind::ProviderQuestion => PrivateEnding::ProviderQuestion {
+                ending: HolderEnding::Cancelled { reason },
+            },
         };
         Ok(Self {
             request_id: request_id.clone(),
@@ -335,7 +251,6 @@ fn project_ending<AcceptedAnswer, Cancellation>(
             reason: cancellation_for_kind(reason)?,
         }),
         Ending::TimedOut {} => Ok(HolderEnding::TimedOut {}),
-        Ending::UnprovenCallDecided { .. } => Err(InvalidApprovalEnding::IneligibleDecider),
     }
 }
 
@@ -347,14 +262,8 @@ fn admits_session_answer(raise: &Raise, answer: &Answer) -> bool {
             .iter()
             .any(|option| &option.id == option_id && option.admits_session_answer()),
         (Raise::ProviderQuestion { .. }, Answer::Question { .. }) => true,
-        (
-            Raise::UnprovenCall { .. },
-            Answer::Approval { .. } | Answer::Question { .. } | Answer::UnprovenCall { .. },
-        )
-        | (Raise::ProviderApproval { .. }, Answer::Question { .. } | Answer::UnprovenCall { .. })
-        | (Raise::ProviderQuestion { .. }, Answer::Approval { .. } | Answer::UnprovenCall { .. }) => {
-            false
-        }
+        (Raise::ProviderApproval { .. }, Answer::Question { .. })
+        | (Raise::ProviderQuestion { .. }, Answer::Approval { .. }) => false,
     }
 }
 
@@ -366,7 +275,7 @@ pub(crate) fn check_decision_actor(
     let offer = raise.offer_view();
     check_answer(&offer, answer).map_err(InvalidApprovalEnding::Answer)?;
     if let DecidedBy::Session { session } = actor
-        && (raise.requesting_session() == Some(session) || !admits_session_answer(raise, answer))
+        && (raise.requesting_session() == session || !admits_session_answer(raise, answer))
     {
         return Err(InvalidApprovalEnding::IneligibleDecider);
     }
@@ -392,7 +301,7 @@ impl TryFrom<CancelReason> for ProviderCancellation {
     fn try_from(reason: CancelReason) -> Result<Self, Self::Error> {
         Ok(match reason {
             CancelReason::Stopped { cause } => Self::Stopped {
-                cause: provider_exclusive_stop_cause(cause)?,
+                cause: provider_stop_cause(cause),
             },
             CancelReason::RequesterGone {} => Self::RequesterGone {},
             CancelReason::SessionEnded {} => Self::SessionEnded {},
@@ -401,75 +310,16 @@ impl TryFrom<CancelReason> for ProviderCancellation {
     }
 }
 
-fn provider_exclusive_stop_cause(
-    cause: HolderStopCause,
-) -> Result<ProviderStopCause, InvalidApprovalEnding> {
-    Ok(match cause {
+/// Every holder stop cause is a provider's since the held call was retired
+/// (`initiative/D120`).
+const fn provider_stop_cause(cause: HolderStopCause) -> ProviderStopCause {
+    match cause {
         HolderStopCause::TurnStopped => ProviderStopCause::TurnStopped,
         HolderStopCause::AskReplaced => ProviderStopCause::AskReplaced,
         HolderStopCause::AskWithdrawn => ProviderStopCause::AskWithdrawn,
         HolderStopCause::SessionClosed => ProviderStopCause::SessionClosed,
         HolderStopCause::ProviderConnectionLost => ProviderStopCause::ProviderConnectionLost,
-        HolderStopCause::CallWithdrawn | HolderStopCause::HolderRefusedLocally => {
-            return Err(InvalidApprovalEnding::BindingMismatch);
-        }
-    })
-}
-
-impl ParkedCallEnding {
-    fn from_ending(ending: Ending) -> Result<Self, InvalidApprovalEnding> {
-        match ending {
-            Ending::Decided { .. } | Ending::UnprovenCallDecided { .. } => {
-                Err(InvalidApprovalEnding::IneligibleDecider)
-            }
-            Ending::Cancelled { reason } => {
-                let reason = match reason {
-                    CancelReason::Stopped {
-                        cause: HolderStopCause::CallWithdrawn,
-                    } => CallCancellation::Stopped {
-                        cause: CallStopCause::CallWithdrawn,
-                    },
-                    CancelReason::RequesterGone {} => CallCancellation::RequesterGone {},
-                    CancelReason::EnrollmentEnded {} => CallCancellation::EnrollmentEnded {},
-                    CancelReason::Stopped {
-                        cause:
-                            HolderStopCause::TurnStopped
-                            | HolderStopCause::AskReplaced
-                            | HolderStopCause::AskWithdrawn
-                            | HolderStopCause::SessionClosed
-                            | HolderStopCause::ProviderConnectionLost
-                            | HolderStopCause::HolderRefusedLocally,
-                    }
-                    | CancelReason::SessionEnded {} => {
-                        return Err(InvalidApprovalEnding::BindingMismatch);
-                    }
-                };
-                Ok(Self::Cancelled { reason })
-            }
-            Ending::TimedOut {} => Ok(Self::TimedOut {}),
-        }
-    }
-
-    fn into_ending(self) -> Ending {
-        match self {
-            ParkedCallEnding::Decided {
-                decision,
-                person_id,
-            } => Ending::UnprovenCallDecided {
-                decision,
-                person_id,
-            },
-            ParkedCallEnding::Cancelled { reason } => Ending::Cancelled {
-                reason: match reason {
-                    CallCancellation::Stopped { cause } => CancelReason::Stopped {
-                        cause: HolderStopCause::from_call(cause),
-                    },
-                    CallCancellation::RequesterGone {} => CancelReason::RequesterGone {},
-                    CallCancellation::EnrollmentEnded {} => CancelReason::EnrollmentEnded {},
-                },
-            },
-            ParkedCallEnding::TimedOut {} => Ending::TimedOut {},
-        }
+        HolderStopCause::HolderRefusedLocally => ProviderStopCause::HolderRefusedLocally,
     }
 }
 

@@ -3,6 +3,8 @@
 #[path = "owner_decision_race.rs"]
 mod owner_decision_race;
 pub use owner_decision_race::OwnerDecisionRaceStep;
+#[path = "owner_decision_removal.rs"]
+mod owner_decision_removal;
 
 use central_link_protocol::{
     CentralLinkRpc, DataFrame, LinkCallRefusal, LinkFrame, ReplyPayload, RequestScope,
@@ -204,10 +206,34 @@ pub async fn check_record_owner_decision(
     );
 
     publish_person_floors(fixture, organization.as_str()).await?;
-    let owner = Person::owner(organization.as_str(), link.now_seconds())?;
+    let owner = Person::witnessing_owner(organization.as_str(), link.now_seconds())?;
     let mut person = fixture.connect_person(&owner).await?;
     let record = json!({"kind":"record","entryId":entry_id});
     let read = json!({"kind":"read","entryId":entry_id});
+    // Until the Owner is a member, the proposal answers exactly like a
+    // missing one, on read and record alike (DA-R10).
+    let missing_entry = crate::signin_fixtures::fresh_request_id(link.now_seconds())?;
+    for kind in ["read", "record"] {
+        let hidden = person
+            .call(
+                CALL,
+                organization.as_str(),
+                &json!({"kind":kind,"entryId":entry_id}),
+            )
+            .await?;
+        let missing = person
+            .call(
+                CALL,
+                organization.as_str(),
+                &json!({"kind":kind,"entryId":missing_entry}),
+            )
+            .await?;
+        assert_eq!(answer(hidden.clone())?, json!({"kind":"notFound"}));
+        assert_eq!(hidden.answer()?, missing.answer()?);
+    }
+    person
+        .join_as_owner(organization.as_str(), workspace.as_str())
+        .await?;
     let pending = json!({"kind":"pending","proposal":{"entryId":entry_id,"workspaceId":workspace,"draft":draft}});
     assert_eq!(
         answer(person.call(CALL, organization.as_str(), &read).await?)?,
@@ -336,8 +362,21 @@ pub async fn check_record_owner_decision(
             reason: "notPermitted".to_owned()
         }
     );
+    // `approval:decide` alone no longer witnesses an owner decision.
     other.permissions.push("approval:decide".to_owned());
+    let mut decider = fixture.connect_person(&other).await?;
+    assert_eq!(
+        decider.call(CALL, organization.as_str(), &record).await?,
+        SocketApprovalReply::Refused {
+            reason: "notPermitted".to_owned()
+        }
+    );
+    // A second Owner-tier witness, once a member of the workspace.
+    other.permissions.push("workspace:joinAny".to_owned());
     let mut competitor = fixture.connect_person(&other).await?;
+    competitor
+        .join_as_owner(organization.as_str(), workspace.as_str())
+        .await?;
     assert_eq!(
         answer(
             competitor
@@ -385,7 +424,7 @@ pub async fn check_record_owner_decision(
     link.advance(WORKSPACE_REPLY_WINDOW_SECONDS + 1).await?;
     let late_seconds = link.now_seconds();
     assert!(late_seconds - original_apply_seconds > i64::try_from(WORKSPACE_REPLY_WINDOW_SECONDS)?);
-    let signed_in_again = Person::owner(organization.as_str(), late_seconds)?;
+    let signed_in_again = Person::witnessing_owner(organization.as_str(), late_seconds)?;
     let mut late_retry = fixture.connect_person(&signed_in_again).await?;
     assert_eq!(
         answer(
@@ -400,7 +439,13 @@ pub async fn check_record_owner_decision(
         read_workspace(&workspace, effects()).await?.rows,
         vec![vec![safe(1)?, safe(1)?]]
     );
-    Ok(())
+    owner_decision_removal::check_removed_owner_replay(
+        fixture,
+        &read_workspace,
+        &workspace,
+        entry_id,
+    )
+    .await
 }
 
 /// Seed a real Session proposal for the signed-in approval CLI's owning socket journey.

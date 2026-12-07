@@ -14,6 +14,7 @@ pub mod s4b_schedule_wire;
 mod validated_values;
 pub mod workspace_bot_wire;
 pub mod workspace_collaboration_wire;
+pub mod workspace_membership;
 pub use central_mail::NoticeCadence;
 pub use request_contract::*;
 

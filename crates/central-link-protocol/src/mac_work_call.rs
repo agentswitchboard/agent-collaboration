@@ -226,6 +226,9 @@ impl MacReplyExpectation {
             | CentralCall::SetMachineWorkspaceAllowance(_)
             | CentralCall::WorkspaceCollaboration(_)
             | CentralCall::WorkspaceBot(_)
+            | CentralCall::WorkspaceMembership(_)
+            | CentralCall::WorkspaceJoinRequest(_)
+            | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::AuthorizeSessionReattachment(_) => {
                 return Err(NonMacWorkCall::Person);
             }

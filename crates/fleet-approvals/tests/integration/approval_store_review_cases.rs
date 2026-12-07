@@ -261,12 +261,16 @@ async fn missing_healthy_and_malformed_hidden_targets_are_indistinguishable() {
             .await;
         assert!(seen.unwrap().reply.is_none());
         assert!(evidence.sql_writes.is_empty());
+        // A person read resolves its approver workspaces, then makes the one people lookup.
         assert_eq!(
             evidence.sql_reads.len(),
-            1,
+            2,
             "a person read of a request routed only to a parent read past the people lookup"
         );
-        for actor in [person(11), AdmittedDecider::Session(other.clone())] {
+        for (actor, reads) in [
+            (person(11), 2),
+            (AdmittedDecider::Session(other.clone()), 1),
+        ] {
             let (decision, evidence) = fixture
                 .apply(None, async |store| {
                     store
@@ -283,7 +287,7 @@ async fn missing_healthy_and_malformed_hidden_targets_are_indistinguishable() {
                 ApprovalDecisionReply::NotVisible {}
             );
             assert!(evidence.sql_writes.is_empty());
-            assert_eq!(evidence.sql_reads.len(), 1);
+            assert_eq!(evidence.sql_reads.len(), reads);
         }
         let (pass, evidence) = fixture
             .apply(None, async |store| {

@@ -7,8 +7,8 @@ use central_storage::{SafeInteger, SqlValue, Statement};
 use reqwest_websocket::CloseCode;
 
 use crate::approval_link_scenarios::{
-    ApprovalLinkFixture, answer_ending, held_start, next_ending, raise, read_request, register_run,
-    require_receipt,
+    ApprovalLinkFixture, answer_ending, bound_provider, next_ending, provider_ask, raise,
+    read_request, register_run, require_receipt,
 };
 
 use super::{Chain, ParentSetup, Result, option, typed_id};
@@ -57,11 +57,13 @@ pub async fn destination_replays_and_unpaid_ending_at_cutoff(
             .await?,
         DecideApprovalAsSessionReply::AlreadyDecided { .. }
     ));
+    // An ordinary provider fills the run, so no queued request routes a notice to the parent.
+    let provider = bound_provider(&mut setup.socket, &organization).await?;
     for ordinal in 100..355 {
-        let queued = held_start(&setup.target.router_run, ordinal)?;
+        let queued = provider_ask(&setup.target.router_run, &provider, ordinal)?;
         require_receipt(raise(&mut setup.socket, &organization, queued).await?)?;
     }
-    let next = held_start(&setup.target.router_run, 355)?;
+    let next = provider_ask(&setup.target.router_run, &provider, 355)?;
     assert_eq!(
         raise(&mut setup.socket, &organization, next.clone()).await?,
         RaiseReply::TooManyOutstanding {},
