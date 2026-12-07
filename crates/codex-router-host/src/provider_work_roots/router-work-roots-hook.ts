@@ -926,8 +926,10 @@ function awkBalancedEnd(program: string, start: number, open: string, close: str
       operandBefore = true;
     } else if (character === "#") while (at + 1 < program.length && program[at + 1] !== "\n") at += 1;
     // `++` and `--` keep whatever came before, as in the main scanner: after
-    // a postfix `i++` a `/` still divides.
+    // a postfix `i++` a `/` still divides. So does a backslash-newline, which
+    // only continues the line (the loop's own step skips its newline).
     else if ((character === "+" || character === "-") && program[at + 1] === character) at += 1;
+    else if (character === "\\" && program[at + 1] === "\n") at += 1;
     else if (character === open) {
       depth += 1;
       operandBefore = false;

@@ -547,6 +547,9 @@ fn awk_getline_targets_divide_after_a_postfix_increment() {
         "printf '%s\\n' ok | awk 'BEGIN { i = 4; getline a[i++ / 2]; print a[2] }'",
         "printf '%s\\n' ok | awk 'BEGIN { i = 4; getline a[i-- / 2]; print a[2] }'",
         "printf '%s\\n' ok | awk 'BEGIN { i = 4; getline a[++i / 2]; print a[2] }'",
+        // A backslash-newline before the `/` only continues the line.
+        "printf '%s\\n' ok | awk 'BEGIN { i = 4; getline a[i++ \\\n/ 2]; print a[2] }'",
+        "printf '%s\\n' ok | awk 'BEGIN { i = 4; getline a[i \\\n/ 2]; print a[2] }'",
     ];
     let file_read = format!("awk 'BEGIN {{ i = 4; getline a[i++ / 2] < \"{marker}\" }}'");
 
