@@ -67,6 +67,18 @@ pub(in crate::workspace_central_object) async fn raw_control(
                 &engine_due_migration_fixture::run(&object.connection, command).await,
             )
         }
+        "/test/raw-active-workspace-roles" => {
+            let (organization, person): (OrganizationId, workspace_ids::PersonId) =
+                request.json().await?;
+            Response::from_json(
+                &collaboration_central_core::read_active_workspace_roles(
+                    object.statement_host().as_ref(),
+                    organization.as_str(),
+                    &person,
+                )
+                .await,
+            )
+        }
         "/test/raw-legacy-workspace-call-count" => Response::from_json(
             &object
                 .controls

@@ -28,6 +28,7 @@ pub struct Fixture {
 enum SignInStoreStart {
     Fresh,
     BeforeAllowanceAudit,
+    BeforeWorkspaceMembers,
 }
 
 impl Fixture {
@@ -35,12 +36,27 @@ impl Fixture {
         Self::new_with_issuer(fixture::ISSUER).await
     }
     pub async fn new_with_issuer(issuer: &str) -> Self {
-        Self::open_signin_store(issuer, SignInStoreStart::Fresh).await
+        Self::open_signin_store(issuer, SignInStoreStart::Fresh)
+            .await
+            .0
     }
     pub async fn new_before_allowance_audit() -> Self {
-        Self::open_signin_store(fixture::ISSUER, SignInStoreStart::BeforeAllowanceAudit).await
+        Self::open_signin_store(fixture::ISSUER, SignInStoreStart::BeforeAllowanceAudit)
+            .await
+            .0
     }
-    async fn open_signin_store(issuer: &str, start: SignInStoreStart) -> Self {
+    /// The organization's store as a 0001..=0027 Central left it, with its
+    /// workspaces, reopened onto the current schema; also the 0027 ledger.
+    pub async fn new_before_workspace_members() -> (Self, ReadOutcome) {
+        let (fixture, ledger) =
+            Self::open_signin_store(fixture::ISSUER, SignInStoreStart::BeforeWorkspaceMembers)
+                .await;
+        (fixture, ledger.unwrap())
+    }
+    async fn open_signin_store(
+        issuer: &str,
+        start: SignInStoreStart,
+    ) -> (Self, Option<ReadOutcome>) {
         let keys = SignInKeys::start().await.unwrap();
         let root = tempfile::tempdir().unwrap();
         let plan = root.path().join("signin-plan.json");
@@ -62,27 +78,33 @@ impl Fixture {
             .await
             .unwrap();
         let org = ORG.to_owned().try_into().unwrap();
-        if let SignInStoreStart::BeforeAllowanceAudit = start {
+        let seed = match start {
+            SignInStoreStart::Fresh => None,
+            SignInStoreStart::BeforeAllowanceAudit => Some(("seedBeforeAllowanceAudit", 7)),
+            SignInStoreStart::BeforeWorkspaceMembers => Some(("seedBeforeWorkspaceMembers", 27)),
+        };
+        let mut ledger = None;
+        if let Some((command, versions)) = seed {
             let seeded = host
                 .cold_runtime(&org)
-                .control::<Result<Value, String>>(
-                    "raw-engine-due-migration",
-                    &"seedBeforeAllowanceAudit",
-                )
+                .control::<Result<Value, String>>("raw-engine-due-migration", &command)
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(seeded["ledger"]["rows"].as_array().unwrap().len(), 7);
+            let seeded: ReadOutcome = serde_json::from_value(seeded["ledger"].clone()).unwrap();
+            assert_eq!(seeded.rows.len(), versions);
+            ledger = Some(seeded);
         }
         host.central(&org).await;
-        Self {
+        let fixture = Self {
             host,
             keys,
             clock,
             org,
             _plan_root: root,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
-        }
+        };
+        (fixture, ledger)
     }
     pub async fn runtime(&self) -> Arc<RemoteRuntime> {
         self.host.central(&self.org).await

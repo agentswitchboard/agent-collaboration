@@ -69,6 +69,22 @@ impl ActiveWorkspaces {
     }
 }
 
+/// Test support: the active workspaces and roles a person's workspace access
+/// reads, through [`ActiveWorkspaces::read`] itself, so a host test observes
+/// the exact `corrupt(...)` a damaged stored row raises (DA-V6).
+#[cfg(feature = "test-support")]
+pub async fn read_active_workspace_roles(
+    host: &impl CentralStore,
+    organization: &str,
+    person: &PersonId,
+) -> Result<Vec<(WorkspaceId, WorkspaceRole)>, StoreFailure> {
+    Ok(ActiveWorkspaces::read(host, organization, person)
+        .await?
+        .0
+        .into_iter()
+        .collect())
+}
+
 /// The person's active role in one workspace, if they hold one.
 pub(crate) async fn active_role(
     host: &impl CentralStore,

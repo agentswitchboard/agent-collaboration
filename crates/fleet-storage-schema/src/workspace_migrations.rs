@@ -53,6 +53,36 @@ pub fn failing_upgrade(original: sqlx::migrate::Migrator) -> sqlx::migrate::Migr
     Migrator::with_migrations(migrations)
 }
 
+/// The production Central history before `workspace_members`: 0001..=0027.
+/// Real-store tests open it, seed [`SEED_WORKSPACES_BEFORE_MEMBERS`], then
+/// reopen with [`central_migrator`] (`workspace-collaboration/DEL-04` V6).
+#[cfg(feature = "test-support")]
+pub fn before_workspace_members_migrator() -> sqlx::migrate::Migrator {
+    sqlx_core::migrate::Migrator::with_migrations(
+        sqlx::migrate!("migrations/central")
+            .iter()
+            .filter(|migration| migration.version <= LAST_VERSION_BEFORE_MEMBERS)
+            .cloned()
+            .collect(),
+    )
+}
+
+/// The last production migration before 0028 adds workspace membership.
+#[cfg(feature = "test-support")]
+pub const LAST_VERSION_BEFORE_MEMBERS: i64 = 27;
+
+/// The workspaces [`SEED_WORKSPACES_BEFORE_MEMBERS`] creates, in id order.
+#[cfg(feature = "test-support")]
+pub const WORKSPACES_BEFORE_MEMBERS: [&str; 2] = [
+    "019f0000-0000-7000-8000-00000000a281",
+    "019f0000-0000-7000-8000-00000000a282",
+];
+
+/// Two active workspaces as a 0001..=0027 Central stored them: directory
+/// rows only, since no membership existed yet. One statement, two rows.
+#[cfg(feature = "test-support")]
+pub const SEED_WORKSPACES_BEFORE_MEMBERS: &str = "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES ('019f0000-0000-7000-8000-00000000a281','Release','active','2030-03-17T17:00:00.000Z','2030-03-17T17:00:00.000Z'),('019f0000-0000-7000-8000-00000000a282','Research','active','2030-03-17T17:00:00.000Z','2030-03-17T17:00:00.000Z')";
+
 #[cfg(test)]
 #[path = "workspace_migrations_test.rs"]
 mod tests;
