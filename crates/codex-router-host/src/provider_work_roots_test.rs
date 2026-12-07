@@ -9,6 +9,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[path = "provider_work_roots_shell_reading_test.rs"]
+mod shell_reading;
+
 struct HookRig {
     _root: tempfile::TempDir,
     home: PathBuf,
