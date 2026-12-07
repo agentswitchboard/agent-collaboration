@@ -36,6 +36,49 @@ fn grant_with_work_root(folders: &Folders) -> (InFolderGrant, PathBuf, Vec<Strin
     (grant, work_root, roots)
 }
 
+/// Oracle: Verifier parity finding, a work root that is a regular file is no
+/// folder: the agent is never told it (`session_folders`) and inspect never
+/// lists it, so the grant leaves it out too. The wrong build canonicalizes
+/// the file into the grant and allows a read of that very file.
+#[test]
+fn a_regular_file_named_as_a_work_root_grants_nothing() {
+    // Arrange
+    let folders = folders();
+    let file_root = folders.root.join("outside/notes.txt");
+    std::fs::write(&file_root, "not a folder").expect("file root");
+    let folder_root = folders.root.join("worktrees");
+    std::fs::create_dir_all(&folder_root).expect("folder root");
+    let grant = InFolderGrant::new(
+        &folders.project,
+        &folders.scratch,
+        &[file_root.clone(), folder_root.clone()],
+    )
+    .expect("a grant despite a file root");
+
+    // Act
+    let read_file_root = grant.allow_once(
+        &file_call(ToolKind::Read, &[&file_root]),
+        &options(),
+        &NO_TITLES,
+    );
+
+    // Assert
+    assert_eq!(
+        read_file_root.expect_err("the file root is not inside the grant"),
+        PermissionDenialDetail::new(
+            PermissionDenialReason::PathOutsideWorkRoots,
+            Some("read".to_owned()),
+            None,
+            vec![text(&file_root)],
+            vec![
+                text(&folders.project),
+                text(&folders.scratch),
+                text(&folder_root),
+            ],
+        )
+    );
+}
+
 fn titled(call: ToolCallUpdate, title: &str) -> ToolCallUpdate {
     ToolCallUpdate::new(call.tool_call_id, call.fields.title(title.to_owned()))
 }

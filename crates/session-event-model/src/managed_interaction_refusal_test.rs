@@ -115,3 +115,72 @@ fn a_detail_serializes_with_camel_case_names_and_omits_empty_fields() {
         );
     }
 }
+
+/// Oracle: AGENTS.md "reject invalid stored values explicitly; never
+/// silently coerce" and Verifier finding 3: JSON that holds a detail the
+/// Router could not have built (over-long, multi-line, padded or empty text,
+/// too many paths or roots) is refused when read, naming the field; JSON at
+/// every bound round-trips unchanged.
+#[test]
+fn reading_a_detail_refuses_what_the_constructor_would_have_changed() {
+    // Arrange
+    let at_bound = serde_json::json!({
+        "reason": "pathOutsideWorkRoots",
+        "toolKind": "search",
+        "title": "T".repeat(200),
+        "paths": (0..8).map(|index| format!("/p/{index}")).collect::<Vec<_>>(),
+        "effectiveWorkRoots": (0..16).map(|index| format!("/{}{index}", "r".repeat(250))).collect::<Vec<_>>(),
+    });
+    let with = |field: &str, value: serde_json::Value| {
+        let mut detail = at_bound.clone();
+        detail[field] = value;
+        detail
+    };
+    let refused = [
+        ("title", with("title", "T".repeat(201).into())),
+        ("title", with("title", "Read\na".into())),
+        ("title", with("title", "Read\u{2028}a".into())),
+        ("title", with("title", "Read\u{2029}a".into())),
+        ("title", with("title", " padded".into())),
+        ("title", with("title", "".into())),
+        ("toolKind", with("toolKind", "read\t".into())),
+        (
+            "paths",
+            with(
+                "paths",
+                serde_json::json!((0..9).map(|i| format!("/p/{i}")).collect::<Vec<_>>()),
+            ),
+        ),
+        (
+            "paths",
+            with("paths", serde_json::json!(["/ok", "/bad\u{0}"])),
+        ),
+        (
+            "paths",
+            with(
+                "paths",
+                serde_json::json!([format!("/{}", "p".repeat(256))]),
+            ),
+        ),
+        (
+            "effectiveWorkRoots",
+            with(
+                "effectiveWorkRoots",
+                serde_json::json!((0..17).map(|i| format!("/r/{i}")).collect::<Vec<_>>()),
+            ),
+        ),
+    ];
+
+    // Act
+    let read = serde_json::from_value::<PermissionDenialDetail>(at_bound.clone());
+
+    // Assert
+    let detail = read.expect("a detail at every bound reads");
+    assert_eq!(serde_json::to_value(&detail).expect("serializes"), at_bound);
+    for (field, json) in refused {
+        let error = serde_json::from_value::<PermissionDenialDetail>(json.clone())
+            .expect_err("an out-of-bound detail is refused")
+            .to_string();
+        assert!(error.contains(field), "{field}: {error} for {json}");
+    }
+}

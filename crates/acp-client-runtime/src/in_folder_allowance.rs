@@ -87,8 +87,8 @@ pub(crate) fn session_folders(
 impl InFolderGrant {
     /// `None` when the working or scratch folder cannot be resolved; such a
     /// session asks for everything rather than allowing against a path it
-    /// cannot pin down. A work root that doesn't exist on this computer is
-    /// left out.
+    /// cannot pin down. A work root that doesn't exist on this computer, or
+    /// is not a folder, is left out, as the agent is never told it.
     pub(crate) fn new(
         working_folder: &Path,
         scratch_folder: &Path,
@@ -100,6 +100,7 @@ impl InFolderGrant {
             work_roots: work_roots
                 .iter()
                 .filter_map(|root| std::fs::canonicalize(root).ok())
+                .filter(|root| root.is_dir())
                 .collect(),
         })
     }

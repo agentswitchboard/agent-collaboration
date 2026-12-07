@@ -201,8 +201,14 @@ impl PermissionDenialReason {
 /// line, at most [`PermissionDenialDetail::MAX_PATHS`] paths and
 /// [`PermissionDenialDetail::MAX_WORK_ROOTS`] roots, each at most
 /// [`PermissionDenialDetail::MAX_PATH_CHARS`] characters.
+///
+/// Read from JSON, a detail outside those bounds is refused, never cut.
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    rename_all = "camelCase",
+    deny_unknown_fields,
+    try_from = "PermissionDenialDetailFields"
+)]
 pub struct PermissionDenialDetail {
     reason: PermissionDenialReason,
     /// The ACP tool kind as the agent sent it (`read`, `search`, `execute`).
@@ -238,7 +244,9 @@ impl PermissionDenialDetail {
     ) -> Self {
         Self {
             reason,
-            tool_kind: tool_kind.map(|kind| single_line(&kind, Self::MAX_TITLE_CHARS)),
+            tool_kind: tool_kind
+                .map(|kind| single_line(&kind, Self::MAX_TITLE_CHARS))
+                .filter(|kind| !kind.is_empty()),
             title: title
                 .map(|title| single_line(title, Self::MAX_TITLE_CHARS))
                 .filter(|title| !title.is_empty()),
@@ -307,11 +315,83 @@ impl std::fmt::Display for PermissionDenialDetail {
     }
 }
 
+/// A [`PermissionDenialDetail`] as it arrives in JSON, before its bounds are
+/// checked.
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(rename = "PermissionDenialDetail")]
+struct PermissionDenialDetailFields {
+    reason: PermissionDenialReason,
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 200))]
+    tool_kind: Option<String>,
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 200))]
+    title: Option<String>,
+    #[serde(default)]
+    #[schemars(length(max = 8))]
+    paths: Vec<String>,
+    #[serde(default)]
+    #[schemars(length(max = 16))]
+    effective_work_roots: Vec<String>,
+}
+
+impl TryFrom<PermissionDenialDetailFields> for PermissionDenialDetail {
+    type Error = String;
+
+    fn try_from(fields: PermissionDenialDetailFields) -> Result<Self, Self::Error> {
+        if let Some(kind) = &fields.tool_kind {
+            check_one_line("toolKind", kind, Self::MAX_TITLE_CHARS)?;
+        }
+        if let Some(title) = &fields.title {
+            check_one_line("title", title, Self::MAX_TITLE_CHARS)?;
+        }
+        check_bounded_list("paths", &fields.paths, Self::MAX_PATHS)?;
+        check_bounded_list(
+            "effectiveWorkRoots",
+            &fields.effective_work_roots,
+            Self::MAX_WORK_ROOTS,
+        )?;
+        Ok(Self {
+            reason: fields.reason,
+            tool_kind: fields.tool_kind,
+            title: fields.title,
+            paths: fields.paths,
+            effective_work_roots: fields.effective_work_roots,
+        })
+    }
+}
+
+/// Refuses `text` unless it is what the constructor would keep: 1 to
+/// `max_chars` characters on one line, with no control character, line or
+/// paragraph separator, or surrounding space.
+fn check_one_line(field: &str, text: &str, max_chars: usize) -> Result<(), String> {
+    if text.is_empty() || single_line(text, max_chars) != text {
+        return Err(format!(
+            "permissionDenial {field} must be 1 to {max_chars} characters on one line, with no control character, line or paragraph separator, or surrounding space"
+        ));
+    }
+    Ok(())
+}
+
+fn check_bounded_list(field: &str, entries: &[String], max_entries: usize) -> Result<(), String> {
+    if entries.len() > max_entries {
+        return Err(format!(
+            "permissionDenial {field} holds {} entries; at most {max_entries} are allowed",
+            entries.len()
+        ));
+    }
+    entries
+        .iter()
+        .try_for_each(|entry| check_one_line(field, entry, PermissionDenialDetail::MAX_PATH_CHARS))
+}
+
 fn bounded_list(entries: Vec<String>, max_entries: usize) -> Vec<String> {
     entries
         .iter()
-        .take(max_entries)
         .map(|entry| single_line(entry, PermissionDenialDetail::MAX_PATH_CHARS))
+        .filter(|entry| !entry.is_empty())
+        .take(max_entries)
         .collect()
 }
 
