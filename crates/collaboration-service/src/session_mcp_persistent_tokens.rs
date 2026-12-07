@@ -164,7 +164,7 @@ impl SessionMcpTokenRegistry {
                 .bound_by_session
                 .insert(session.clone(), digest)
                 .and_then(|previous| state.by_digest.remove(&previous))
-                .and_then(TokenEntry::into_stdio_token_file);
+                .and_then(TokenEntry::revoke);
             state.by_digest.insert(
                 digest,
                 TokenEntry::Bound {
