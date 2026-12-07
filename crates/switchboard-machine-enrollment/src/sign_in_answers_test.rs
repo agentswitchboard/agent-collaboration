@@ -274,27 +274,39 @@ fn generated_statuses_are_unavailable_exactly_for_the_transient_set(case: hegel:
         .then(|| Duration::from_secs(case.draw(gs::integers::<u64>().max_value(86_400))));
     let expected = TRANSIENT.contains(&status);
 
+    // A transient status is unavailable with exactly the named delay; any other
+    // status is never unavailable, whatever delay it would carry.
     let poll = decode_poll(status, retry, &body);
-    assert_eq!(
-        matches!(poll, PollAnswer::Unavailable { retry_after } if retry_after == retry),
-        expected,
-        "poll {status}: {poll:?}"
-    );
-    if !expected {
-        assert!(!matches!(poll, PollAnswer::Unavailable { .. }), "{status}");
-    }
     let refresh = decode_refresh(status, retry, &body);
-    assert_eq!(
-        matches!(refresh, RefreshAnswer::Unavailable { retry_after } if retry_after == retry),
-        expected,
-        "refresh {status}: {refresh:?}"
-    );
-    assert_eq!(
-        decode_start_failure(status, retry, &body)
-            == (SignInFailure::Unavailable { retry_after: retry }),
-        expected,
-        "start {status}"
-    );
+    let start = decode_start_failure(status, retry, &body);
+    if expected {
+        assert!(
+            matches!(poll, PollAnswer::Unavailable { retry_after } if retry_after == retry),
+            "poll {status}: {poll:?}"
+        );
+        assert!(
+            matches!(refresh, RefreshAnswer::Unavailable { retry_after } if retry_after == retry),
+            "refresh {status}: {refresh:?}"
+        );
+        assert_eq!(
+            start,
+            SignInFailure::Unavailable { retry_after: retry },
+            "start {status}"
+        );
+    } else {
+        assert!(
+            !matches!(poll, PollAnswer::Unavailable { .. }),
+            "poll {status}: {poll:?}"
+        );
+        assert!(
+            !matches!(refresh, RefreshAnswer::Unavailable { .. }),
+            "refresh {status}: {refresh:?}"
+        );
+        assert!(
+            !matches!(start, SignInFailure::Unavailable { .. }),
+            "start {status}: {start:?}"
+        );
+    }
 }
 
 #[test]

@@ -55,8 +55,9 @@ Sign-in answering 429, 500, 502, 503 or 504 with an empty, HTML or 70 KiB page
 seconds and never faults; a welcomed socket whose renewal meets one keeps
 serving until its existing deadline and asks again only once both the deadline
 and the named retry have passed. A rotation whose answer was lost converges on
-the same successor when the backed-off retry lands inside a 300-second replay
-window and retires the enrollment past it. `400 invalid_client` retires the
+the same successor when the backed-off retry lands exactly on the inclusive
+edge of a 300-second replay window and retires the enrollment one second past
+it. The welcomed-socket cases run both 503 and 429. `400 invalid_client` retires the
 enrollment; `501`, a malformed `200` and an oversized `200` fault the link
 without another request.
 

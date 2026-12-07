@@ -130,20 +130,21 @@ async fn lose_rotation_then_back_off(rig: &mut RenewalRig, retry_after: Duration
     cut.at
 }
 
+/// The backed-off retry lands exactly on the replay window's inclusive edge.
 #[test]
-fn a_lost_rotation_retried_inside_the_replay_window_keeps_the_same_successor() {
+fn a_lost_rotation_retried_at_exactly_the_replay_window_keeps_the_same_successor() {
     run_renewal_case(42, |clock, central| async move {
         let steps = vec![
             SignInStep::CommitThenCut,
-            transient(502, Some(240), GatewayPage::Html),
+            transient(502, Some(270), GatewayPage::Html),
             SignInStep::Answer,
         ];
         let mut rig = RenewalRig::start(clock, central, config(REPLAY_WINDOW, steps)).await;
-        let rotated_at = lose_rotation_then_back_off(&mut rig, Duration::from_secs(240)).await;
+        let rotated_at = lose_rotation_then_back_off(&mut rig, Duration::from_secs(270)).await;
         let replay = rig.sign_in.next_exchange().await;
         assert_eq!(
             replay.at.saturating_duration_since(rotated_at),
-            Duration::from_secs(270)
+            REPLAY_WINDOW
         );
         assert_exchange(
             &replay,
@@ -156,20 +157,21 @@ fn a_lost_rotation_retried_inside_the_replay_window_keeps_the_same_successor() {
     });
 }
 
+/// The backed-off retry lands one second past the replay window.
 #[test]
-fn a_lost_rotation_retried_past_the_replay_window_retires_the_enrollment() {
+fn a_lost_rotation_retried_one_second_past_the_replay_window_retires_the_enrollment() {
     run_renewal_case(42, |clock, central| async move {
         let steps = vec![
             SignInStep::CommitThenCut,
-            transient(504, Some(280), GatewayPage::Empty),
+            transient(504, Some(271), GatewayPage::Empty),
             SignInStep::Answer,
         ];
         let mut rig = RenewalRig::start(clock, central, config(REPLAY_WINDOW, steps)).await;
-        let rotated_at = lose_rotation_then_back_off(&mut rig, Duration::from_secs(280)).await;
+        let rotated_at = lose_rotation_then_back_off(&mut rig, Duration::from_secs(271)).await;
         let late = rig.sign_in.next_exchange().await;
         assert_eq!(
             late.at.saturating_duration_since(rotated_at),
-            Duration::from_secs(310)
+            REPLAY_WINDOW + Duration::from_secs(1)
         );
         assert_exchange(
             &late,
@@ -193,15 +195,15 @@ async fn assert_still_welcomed(rig: &mut RenewalRig) {
     rig.sign_in.assert_quiet();
 }
 
-/// The welcomed socket's renewal meets a transient answer naming
-/// `retry_after`. The socket keeps serving on its existing lease and asks for
-/// nothing more until that lease's deadline; then the dial loop asks again once
-/// both the deadline and the named retry have passed.
-fn welcomed_renewal_case(retry_after: u64) {
+/// The welcomed socket's renewal meets a transient `status`, naming
+/// `retry_after` or nothing. The socket keeps serving on its existing lease and
+/// asks for nothing more until that lease's deadline; then the dial loop asks
+/// again once both the deadline and any named retry have passed.
+fn welcomed_renewal_case(status: u16, retry_after: Option<u64>) {
     run_renewal_case(42, move |clock, central| async move {
         let steps = vec![
             SignInStep::Answer,
-            transient(503, Some(retry_after), GatewayPage::Html),
+            transient(status, retry_after, GatewayPage::Html),
             SignInStep::Answer,
         ];
         let mut rig = RenewalRig::start(clock, central, config(REPLAY_WINDOW, steps)).await;
@@ -241,7 +243,7 @@ fn welcomed_renewal_case(retry_after: u64) {
         rig.advance_to(deadline);
         let left = rig.wait_left_connected().await;
         assert!(matches!(left, LinkStatus::Connecting), "{left:?}");
-        let backoff_until = renewal_at.after(Duration::from_secs(retry_after));
+        let backoff_until = renewal_at.after(Duration::from_secs(retry_after.unwrap_or(0)));
         let renewed = rig
             .advance_until_exchange(backoff_until.max(deadline).after(REDIAL_ALLOWANCE))
             .await;
@@ -282,12 +284,22 @@ fn welcomed_renewal_case(retry_after: u64) {
 
 #[test]
 fn a_renewal_retry_shorter_than_the_remaining_lease_waits_for_the_deadline() {
-    welcomed_renewal_case(10);
+    welcomed_renewal_case(503, Some(10));
 }
 
 #[test]
 fn a_renewal_retry_longer_than_the_remaining_lease_outlasts_the_deadline() {
-    welcomed_renewal_case(90);
+    welcomed_renewal_case(503, Some(90));
+}
+
+#[test]
+fn a_rate_limited_renewal_with_no_named_retry_waits_for_the_deadline() {
+    welcomed_renewal_case(429, None);
+}
+
+#[test]
+fn a_rate_limited_renewal_naming_a_retry_past_the_deadline_outlasts_it() {
+    welcomed_renewal_case(429, Some(90));
 }
 
 #[test]
