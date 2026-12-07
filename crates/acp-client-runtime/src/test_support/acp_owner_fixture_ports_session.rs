@@ -147,8 +147,9 @@ impl<P: AcpRequestPayloads> SessionOwnerPorts for FixturePorts<P> {
                     .ok_or(OwnerTaskError::ExecutorStopped)?;
                 let preparation = completions.reserve(address)?;
                 let events = opened.replay.events.clone();
+                let items = opened.replay.items.clone();
                 preparation.send(OwnerEvent::Prepare(RestorePreparation::RouteReady(run)));
-                Ok(Some(OwnerEvent::Replay { run, events }))
+                Ok(Some(OwnerEvent::Replay { run, events, items }))
             }
             OwnerEffect::PrepareHost { run, catalogue } => {
                 let mut pending = lock(&self.restores);

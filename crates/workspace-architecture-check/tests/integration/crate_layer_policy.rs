@@ -396,6 +396,8 @@ const LAYER_POLICY: [(&str, &[&str]); 60] = [
             "state-machine-core",
             "provider-session-machines",
             "router-clock",
+            // The ACP projection fills the read contract's item body (session-stream/DEL-12).
+            "switchboard-session-payloads",
             workspace_boundaries::HARNESS_CONTRACTS.0,
             workspace_boundaries::HARNESS_SHARED_MECHANICS.0,
         ],

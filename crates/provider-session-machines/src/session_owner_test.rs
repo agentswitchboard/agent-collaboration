@@ -13,6 +13,8 @@ mod owner_notice;
 mod owner_property;
 #[path = "session_owner/owner_steer_property_test.rs"]
 mod owner_steer_property;
+#[path = "session_owner/owner_typed_item_test.rs"]
+mod owner_typed_item;
 
 fn uuid(number: u64) -> Uuid {
     // Deterministic UUIDv7 inputs keep clock reads out of the property.

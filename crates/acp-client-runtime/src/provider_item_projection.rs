@@ -6,9 +6,15 @@ use agent_client_protocol::schema::v1::{
     ContentBlock, ContentChunk, SessionUpdate, ToolCall, ToolCallStatus as AcpToolCallStatus,
     ToolCallUpdate, ToolKind,
 };
-use session_event_model::{SessionEvent, SessionItem, SessionItemKind, ToolCallStatus};
+use session_event_model::{
+    ItemCorrelation, ItemFamily, SessionEvent, SessionItem, SessionItemKind, SourceItemKey,
+    ToolCallStatus, TypedItemFact,
+};
 
 use crate::provider_client_contract::MAX_PROMPT_OUTPUT_BYTES;
+use crate::provider_item_drafts::{
+    AcpToolCallRecord, SessionNoteKind, ToolInputReport, plan_body, session_body, text_body,
+};
 use crate::{EventSinkClosed, SessionEventSink};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,8 +32,11 @@ impl From<EventSinkClosed> for ItemProjectionError {
 struct ActiveTextItem {
     item: SessionItem,
     message_id: Option<String>,
+    correlation: ItemCorrelation,
 }
 
+/// Projects each ACP update twice, in step: into the flat `SessionEvent` items, which stay
+/// byte-for-byte as before, and into typed item changes for the hub (M11).
 pub(crate) struct ProviderItemProjection {
     behavior: Arc<dyn crate::ProviderBehavior>,
     skill_view: session_event_model::SkillView,
@@ -37,8 +46,14 @@ pub(crate) struct ProviderItemProjection {
     event_sink: Arc<dyn SessionEventSink>,
     active_text: Option<ActiveTextItem>,
     tool_items: HashMap<String, SessionItem>,
+    tool_records: HashMap<String, AcpToolCallRecord>,
     tool_order: Vec<String>,
     plan_item: Option<SessionItem>,
+    /// The open plan's typed identity; set and cleared with `plan_item`.
+    plan_correlation: Option<ItemCorrelation>,
+    /// Names items the agent did not name; unique for this projection's run.
+    next_local_handle: u64,
+    tool_input: ToolInputReport,
 }
 
 impl ProviderItemProjection {
@@ -221,8 +236,12 @@ impl ProviderItemProjection {
             event_sink,
             active_text: None,
             tool_items: HashMap::new(),
+            tool_records: HashMap::new(),
             tool_order: Vec::new(),
             plan_item: None,
+            plan_correlation: None,
+            next_local_handle: 0,
+            tool_input: ToolInputReport::from_debug_control(),
         }
     }
 
@@ -230,6 +249,45 @@ impl ProviderItemProjection {
         self.event_sink
             .publish(&self.session_id, event)
             .map_err(Into::into)
+    }
+
+    fn emit_typed(&self, fact: TypedItemFact) -> Result<(), ItemProjectionError> {
+        self.event_sink
+            .publish_typed_item(&self.session_id, fact)
+            .map_err(Into::into)
+    }
+
+    fn local_correlation(&mut self, family: ItemFamily) -> ItemCorrelation {
+        let handle = self.next_local_handle;
+        self.next_local_handle = handle.saturating_add(1);
+        ItemCorrelation {
+            family,
+            source_key: SourceItemKey::LocalHandle(handle),
+        }
+    }
+
+    /// A one-shot item: placed and finished at once.
+    fn emit_typed_once(
+        &mut self,
+        family: ItemFamily,
+        body: session_event_model::DraftItemBody,
+    ) -> Result<(), ItemProjectionError> {
+        let correlation = self.local_correlation(family);
+        self.emit_typed(TypedItemFact::Drafted {
+            correlation: correlation.clone(),
+            body,
+        })?;
+        self.emit_typed(TypedItemFact::Completed { correlation })
+    }
+
+    fn emit_tool_draft(&self, tool_id: &str) -> Result<(), ItemProjectionError> {
+        let Some(record) = self.tool_records.get(tool_id) else {
+            return Ok(());
+        };
+        self.emit_typed(TypedItemFact::Drafted {
+            correlation: tool_correlation(tool_id),
+            body: record.body(self.tool_input),
+        })
     }
 
     pub(crate) fn observe(
@@ -312,21 +370,43 @@ impl ProviderItemProjection {
                 .get_or_insert_with(String::new)
                 .push_str(&text.text);
             let updated_item = active.item.clone();
-            self.emit(SessionEvent::ItemUpdated { item: updated_item })
+            let typed = TypedItemFact::Drafted {
+                correlation: active.correlation.clone(),
+                body: text_body(
+                    active.correlation.family,
+                    updated_item.text.as_deref().unwrap_or_default(),
+                ),
+            };
+            self.emit(SessionEvent::ItemUpdated { item: updated_item })?;
+            self.emit_typed(typed)
         } else {
             if text.text.len() > MAX_PROMPT_OUTPUT_BYTES {
                 return Err(ItemProjectionError::OutputLimit);
             }
+            let family = text_family(&kind);
+            let named = message_id.clone().filter(|id| !id.is_empty());
+            let correlation = match &named {
+                Some(id) => ItemCorrelation {
+                    family,
+                    source_key: SourceItemKey::AgentNamed(id.clone()),
+                },
+                None => self.local_correlation(family),
+            };
             let item = SessionItem {
-                item_id: message_id
-                    .clone()
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or_else(|| uuid::Uuid::now_v7().to_string()),
+                item_id: named.unwrap_or_else(|| uuid::Uuid::now_v7().to_string()),
                 kind,
                 text: Some(text.text.clone()),
             };
             self.emit(SessionEvent::ItemStarted { item: item.clone() })?;
-            self.active_text = Some(ActiveTextItem { item, message_id });
+            self.emit_typed(TypedItemFact::Drafted {
+                correlation: correlation.clone(),
+                body: text_body(family, &text.text),
+            })?;
+            self.active_text = Some(ActiveTextItem {
+                item,
+                message_id,
+                correlation,
+            });
             Ok(())
         }
     }
@@ -337,12 +417,16 @@ impl ProviderItemProjection {
         self.active_text = None;
         self.tool_order.clear();
         self.plan_item = None;
+        self.plan_correlation = None;
     }
 
     pub(crate) fn finish_text(&mut self) -> Result<(), ItemProjectionError> {
         if let Some(active) = self.active_text.take() {
             self.emit(SessionEvent::ItemCompleted {
                 item_id: active.item.item_id,
+            })?;
+            self.emit_typed(TypedItemFact::Completed {
+                correlation: active.correlation,
             })?;
         }
         Ok(())
@@ -371,13 +455,16 @@ impl ProviderItemProjection {
             .insert(item_id.clone(), item.clone())
             .is_some();
         if !existed {
-            self.tool_order.push(item_id);
+            self.tool_order.push(item_id.clone());
         }
         self.emit(if existed {
             SessionEvent::ItemUpdated { item }
         } else {
             SessionEvent::ItemStarted { item }
-        })
+        })?;
+        self.tool_records
+            .insert(item_id.clone(), AcpToolCallRecord::started(tool_call));
+        self.emit_tool_draft(&item_id)
     }
 
     fn observe_tool_update(&mut self, update: &ToolCallUpdate) -> Result<(), ItemProjectionError> {
@@ -413,13 +500,18 @@ impl ProviderItemProjection {
         }
         let item = item.clone();
         if !existed {
-            self.tool_order.push(item_id);
+            self.tool_order.push(item_id.clone());
         }
         self.emit(if existed {
             SessionEvent::ItemUpdated { item }
         } else {
             SessionEvent::ItemStarted { item }
-        })
+        })?;
+        self.tool_records
+            .entry(item_id.clone())
+            .or_insert_with(AcpToolCallRecord::unannounced)
+            .merge(&update.fields);
+        self.emit_tool_draft(&item_id)
     }
 
     fn observe_plan(
@@ -442,22 +534,37 @@ impl ProviderItemProjection {
             text: Some(text),
         };
         self.plan_item = Some(item.clone());
+        let correlation = match self.plan_correlation.clone() {
+            Some(correlation) => correlation,
+            None => self.local_correlation(ItemFamily::Plan),
+        };
+        self.plan_correlation = Some(correlation.clone());
         self.emit(if existed {
             SessionEvent::ItemUpdated { item }
         } else {
             SessionEvent::ItemStarted { item }
+        })?;
+        self.emit_typed(TypedItemFact::Drafted {
+            correlation,
+            body: plan_body(plan),
         })
     }
 
     pub(crate) fn finish(&mut self) -> Result<(), ItemProjectionError> {
         self.finish_text()?;
         for item_id in std::mem::take(&mut self.tool_order) {
+            let correlation = tool_correlation(&item_id);
             self.emit(SessionEvent::ItemCompleted { item_id })?;
+            self.emit_typed(TypedItemFact::Completed { correlation })?;
         }
+        let plan_correlation = self.plan_correlation.take();
         if let Some(plan) = self.plan_item.take() {
             self.emit(SessionEvent::ItemCompleted {
                 item_id: plan.item_id,
             })?;
+            if let Some(correlation) = plan_correlation {
+                self.emit_typed(TypedItemFact::Completed { correlation })?;
+            }
         }
         Ok(())
     }
@@ -482,7 +589,11 @@ impl ProviderItemProjection {
         self.emit(SessionEvent::ItemStarted { item: item.clone() })?;
         self.emit(SessionEvent::ItemCompleted {
             item_id: item.item_id,
-        })
+        })?;
+        self.emit_typed_once(
+            ItemFamily::SessionNote,
+            session_body(SessionNoteKind::Other(source_kind), text.to_owned()),
+        )
     }
 
     fn emit_once(
@@ -494,6 +605,15 @@ impl ProviderItemProjection {
         if text.len() > MAX_PROMPT_OUTPUT_BYTES {
             return Err(ItemProjectionError::OutputLimit);
         }
+        let note = match &kind {
+            SessionItemKind::ModeChange | SessionItemKind::ConfigChange => {
+                SessionNoteKind::SettingChange
+            }
+            SessionItemKind::SessionInfo => SessionNoteKind::Other("sessionInfo"),
+            SessionItemKind::Usage => SessionNoteKind::Other("usage"),
+            _ => SessionNoteKind::Notice,
+        };
+        let body = session_body(note, text.clone());
         let item = SessionItem {
             item_id: uuid::Uuid::now_v7().to_string(),
             kind,
@@ -502,7 +622,24 @@ impl ProviderItemProjection {
         self.emit(SessionEvent::ItemStarted { item: item.clone() })?;
         self.emit(SessionEvent::ItemCompleted {
             item_id: item.item_id,
-        })
+        })?;
+        self.emit_typed_once(ItemFamily::SessionNote, body)
+    }
+}
+
+fn tool_correlation(tool_id: &str) -> ItemCorrelation {
+    ItemCorrelation {
+        family: ItemFamily::ToolCall,
+        source_key: SourceItemKey::AgentNamed(tool_id.to_owned()),
+    }
+}
+
+/// The agent's message-id family for a text item's kind.
+const fn text_family(kind: &SessionItemKind) -> ItemFamily {
+    match kind {
+        SessionItemKind::UserMessage => ItemFamily::UserMessage,
+        SessionItemKind::AgentThought => ItemFamily::AgentThought,
+        _ => ItemFamily::AgentMessage,
     }
 }
 

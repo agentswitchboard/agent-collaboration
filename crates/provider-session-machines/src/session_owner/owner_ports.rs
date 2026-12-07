@@ -10,6 +10,7 @@ use crate::session_setting_machine::SettingValueId;
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::{
     CapabilityReport, SessionEvent, SessionItem, SessionSettings, SessionState, SkillView,
+    TypedItemFact,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -51,6 +52,13 @@ pub enum OwnerEvent {
         expected_turn: Option<TurnId>,
         event: SessionEvent,
     },
+    /// A typed item change from the live stream, admitted against the same run and turn
+    /// as `Stream`.
+    StreamItem {
+        run: SessionGeneration,
+        expected_turn: Option<TurnId>,
+        fact: TypedItemFact,
+    },
     CatalogueObserved {
         run: SessionGeneration,
         update: ProviderSettingsUpdate,
@@ -62,6 +70,7 @@ pub enum OwnerEvent {
     Replay {
         run: RunAttempt<LoadAttempt>,
         events: Vec<SessionEvent>,
+        items: Vec<TypedItemFact>,
     },
     SkillView {
         run: SessionGeneration,
@@ -563,6 +572,10 @@ pub enum PublicationFact {
         run: RunAttempt<LoadAttempt>,
         event: SessionEvent,
     },
+    ReplayItem {
+        run: RunAttempt<LoadAttempt>,
+        fact: TypedItemFact,
+    },
     Capabilities {
         run: SessionGeneration,
         report: CapabilityReport,
@@ -577,6 +590,10 @@ pub enum PublicationFact {
     Stream {
         run: SessionGeneration,
         event: SessionEvent,
+    },
+    StreamItem {
+        run: SessionGeneration,
+        fact: TypedItemFact,
     },
     Skills {
         run: SessionGeneration,
@@ -745,6 +762,8 @@ pub(in crate::session_owner) struct PendingPorts {
     pub history: HistoryAvailability,
     pub last_restore: Option<RestoreResult>,
     pub replay: Vec<SessionEvent>,
+    /// The same load's typed item changes, released with `replay` at activation.
+    pub replay_items: Vec<TypedItemFact>,
     pub replay_completeness: Option<switchboard_harness_contracts::ReplayCompleteness>,
     pub observed: BTreeMap<ProviderSettingKind, SettingEvidence>,
     pub settings_catalogue: Option<Arc<ProviderSettingsCatalog>>,
@@ -791,6 +810,7 @@ impl PendingPorts {
             history: HistoryAvailability::Unavailable,
             last_restore: None,
             replay: Vec::new(),
+            replay_items: Vec::new(),
             replay_completeness: None,
             observed: BTreeMap::new(),
             settings_catalogue: None,

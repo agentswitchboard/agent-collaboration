@@ -11,7 +11,7 @@ use crate::session_turn_machine::{SessionTurn, TurnId};
 use crate::{ProviderSettingKind, ProviderSettingsCatalog, SessionGeneration};
 use session_event_model::{
     CapabilityReport, PendingInteraction, PendingInteractions, SessionEvent, SessionSettings,
-    SessionState, SkillView,
+    SessionState, SkillView, TypedItemFact,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -137,6 +137,7 @@ impl OwnerTransition {
         &mut self,
         run: RunAttempt<LoadAttempt>,
         events: Vec<SessionEvent>,
+        items: Vec<TypedItemFact>,
     ) -> OwnerResult {
         if self.next.lifecycle()
             != (SessionLifecycle::Loading {
@@ -148,6 +149,35 @@ impl OwnerTransition {
             return Err(OwnerRejection::IgnoredLate);
         }
         self.next.ports.replay.extend(events);
+        self.next.ports.replay_items.extend(items);
+        Ok(())
+    }
+
+    /// Whether a live stream observation still belongs to the current run and turn.
+    fn admits_stream(&self, run: SessionGeneration, expected_turn: Option<TurnId>) -> bool {
+        self.next.cell.run_generation() == Some(run)
+            && matches!(
+                self.next.lifecycle(),
+                SessionLifecycle::Live { .. } | SessionLifecycle::Closing { .. }
+            )
+            && !expected_turn.is_some_and(|expected| match self.next.published_turn() {
+                SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
+                    turn != expected
+                }
+                SessionTurn::Idle => true,
+            })
+    }
+
+    pub(super) fn observe_stream_item(
+        &mut self,
+        run: SessionGeneration,
+        expected_turn: Option<TurnId>,
+        fact: TypedItemFact,
+    ) -> OwnerResult {
+        if !self.admits_stream(run, expected_turn) {
+            return Err(OwnerRejection::IgnoredLate);
+        }
+        self.offer_commit(vec![PublicationFact::StreamItem { run, fact }]);
         Ok(())
     }
 
@@ -157,18 +187,7 @@ impl OwnerTransition {
         expected_turn: Option<TurnId>,
         event: SessionEvent,
     ) -> OwnerResult {
-        if self.next.cell.run_generation() != Some(run)
-            || !matches!(
-                self.next.lifecycle(),
-                SessionLifecycle::Live { .. } | SessionLifecycle::Closing { .. }
-            )
-            || expected_turn.is_some_and(|expected| match self.next.published_turn() {
-                SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
-                    turn != expected
-                }
-                SessionTurn::Idle => true,
-            })
-        {
+        if !self.admits_stream(run, expected_turn) {
             return Err(OwnerRejection::IgnoredLate);
         }
         let projection = &mut self.next.ports.projection;

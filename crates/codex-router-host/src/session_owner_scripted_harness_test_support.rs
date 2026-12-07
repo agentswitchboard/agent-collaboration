@@ -125,6 +125,7 @@ impl PausedReplay {
             .send(SessionLifecycleFact::Replay {
                 run: self.run,
                 events: self.captured,
+                items: Vec::new(),
             })
             .await;
         self.reply.send(OpeningFact::Restored {
@@ -417,6 +418,7 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                                     .send(SessionLifecycleFact::Replay {
                                         run,
                                         events: replay,
+                                        items: Vec::new(),
                                     })
                                     .await
                                     .is_err()

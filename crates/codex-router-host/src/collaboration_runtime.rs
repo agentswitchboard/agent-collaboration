@@ -239,6 +239,23 @@ impl CollaborationRuntime {
         hub.attach(session).await
     }
 
+    /// The hub's typed items for `session` and every later change, as the hub applied them.
+    #[cfg(feature = "runtime-test-support")]
+    pub async fn subscribe_provider_typed_items_for_test(
+        &self,
+        session: message_board::SessionRef,
+    ) -> Result<
+        switchboard_session_events::TypedItemsAttachment,
+        collaboration_contracts::SessionEventHubError,
+    > {
+        let hub = self
+            .provider_test_hub
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or(collaboration_contracts::SessionEventHubError::Unavailable)?;
+        hub.subscribe_typed_items(session).await
+    }
+
     /// Delivery routes share the provider and native resources of this Host run.
     pub fn session_delivery(&self) -> Option<&collaboration_runtime::SessionDeliveryRouter> {
         self.session_delivery_router.as_deref()

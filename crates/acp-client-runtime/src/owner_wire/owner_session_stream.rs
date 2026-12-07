@@ -31,7 +31,7 @@ use provider_session_machines::provider_settings_catalog::ProviderSettingsUpdate
 use provider_session_machines::session_owner::{OwnerAddress, OwnerEvent};
 use provider_session_machines::session_turn_machine::TurnId;
 use session_event_model::session_profile_codec::{ProfileState, STATE_METHOD, StateNotification};
-use session_event_model::{LocalCause, SessionEvent, SessionSettings, SkillView};
+use session_event_model::{LocalCause, SessionEvent, SessionSettings, SkillView, TypedItemFact};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -42,6 +42,7 @@ pub(crate) type TestToolCallRecords =
 
 enum StreamFact {
     Event(SessionEvent),
+    Item(TypedItemFact),
     Catalogue(ProviderSettingsUpdate),
     Skills(SkillView),
 }
@@ -75,10 +76,17 @@ impl SessionEventSink for ProjectionBuffer {
         self.facts().push(StreamFact::Event(event));
         Ok(())
     }
+
+    fn publish_typed_item(&self, _: &str, fact: TypedItemFact) -> Result<(), EventSinkClosed> {
+        self.facts().push(StreamFact::Item(fact));
+        Ok(())
+    }
 }
 
 pub struct ReplayedSessionFacts {
     pub events: Vec<SessionEvent>,
+    /// The same history's typed item changes, in the order the projection made them.
+    pub items: Vec<TypedItemFact>,
     pub skills: Option<SkillView>,
     pub completeness: switchboard_harness_contracts::ReplayCompleteness,
 }
@@ -157,6 +165,11 @@ impl OwnerStreamTarget {
                     turn: StreamTurn::Observed(turn),
                     event,
                 },
+                StreamFact::Item(fact) => SessionLifecycleFact::StreamItem {
+                    run: self.run.generation,
+                    turn: StreamTurn::Observed(turn),
+                    fact,
+                },
                 StreamFact::Catalogue(update) => SessionLifecycleFact::CatalogueObserved {
                     run: self.run.generation,
                     update,
@@ -189,7 +202,9 @@ impl EventPort<SessionLifecycleFact> for OwnerStreamCompletions {
     {
         Box::pin(async move {
             let event = match fact {
-                SessionLifecycleFact::Replay { run, events } => OwnerEvent::Replay { run, events },
+                SessionLifecycleFact::Replay { run, events, items } => {
+                    OwnerEvent::Replay { run, events, items }
+                }
                 SessionLifecycleFact::Stream { run, turn, event } => {
                     let StreamTurn::Observed(expected_turn) = turn else {
                         return Err(EventRefusal::Stopped);
@@ -198,6 +213,16 @@ impl EventPort<SessionLifecycleFact> for OwnerStreamCompletions {
                         run,
                         expected_turn,
                         event,
+                    }
+                }
+                SessionLifecycleFact::StreamItem { run, turn, fact } => {
+                    let StreamTurn::Observed(expected_turn) = turn else {
+                        return Err(EventRefusal::Stopped);
+                    };
+                    OwnerEvent::StreamItem {
+                        run,
+                        expected_turn,
+                        fact,
                     }
                 }
                 SessionLifecycleFact::CatalogueObserved { run, update } => {
@@ -351,12 +376,14 @@ impl OwnerOpenedSession {
         self.projection = Some(projection);
         let mut result = ReplayedSessionFacts {
             events: Vec::new(),
+            items: Vec::new(),
             skills: None,
             completeness,
         };
         for fact in self.buffer.take() {
             match fact {
                 StreamFact::Event(event) => result.events.push(event),
+                StreamFact::Item(fact) => result.items.push(fact),
                 StreamFact::Skills(view) => result.skills = Some(view),
                 StreamFact::Catalogue(_) => {
                     return Err(ExternalProviderRuntimeError::HistoryReplayUnavailable);

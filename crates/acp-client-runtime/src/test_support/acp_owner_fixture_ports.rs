@@ -471,6 +471,9 @@ impl<P: AcpRequestPayloads> FixturePorts<P> {
             PublicationFact::Stream { run, event } => {
                 self.sink.publish_in(&self.id, run, event).map(|_| ())
             }
+            PublicationFact::ReplayItem { fact, .. } | PublicationFact::StreamItem { fact, .. } => {
+                self.sink.publish_typed_item(&self.id, fact)
+            }
             PublicationFact::Capabilities { run, report } => self
                 .sink
                 .publish_in(

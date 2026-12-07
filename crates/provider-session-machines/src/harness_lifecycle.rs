@@ -6,7 +6,7 @@ use crate::{
 };
 use session_event_model::{
     CapabilityReport, ProviderAuthStatus, ProviderSettingFailureReason, SessionEvent,
-    SessionSettings, SkillView, TurnOutcome,
+    SessionSettings, SkillView, TurnOutcome, TypedItemFact,
 };
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -35,6 +35,7 @@ impl<ApprovalContext: Send + 'static> HarnessLifecyclePayloads
     for SessionHarnessPayloads<ApprovalContext>
 {
     type Event = SessionEvent;
+    type ItemFact = TypedItemFact;
     type SkillView = SkillView;
     type TurnOutcome = TurnOutcome;
     type Capabilities = CapabilityReport;
@@ -44,8 +45,9 @@ impl<ApprovalContext: Send + 'static> HarnessLifecyclePayloads
     type ApprovalContext = ApprovalContext;
 }
 
-pub type SessionLifecycleFact = LifecycleFact<SessionEvent, SkillView, TurnOutcome>;
-pub type SessionLifecyclePort = LifecycleEventPort<SessionEvent, SkillView, TurnOutcome>;
+pub type SessionLifecycleFact = LifecycleFact<SessionEvent, SkillView, TurnOutcome, TypedItemFact>;
+pub type SessionLifecyclePort =
+    LifecycleEventPort<SessionEvent, SkillView, TurnOutcome, TypedItemFact>;
 pub type SessionCreatedSetupFact =
     CreatedSetupFact<CapabilityReport, SessionSettings, ProviderSettingFailureReason>;
 

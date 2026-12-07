@@ -278,11 +278,17 @@ impl OwnerTransition {
                 RestoreVia::Resume => PublicationFact::HistoryUnavailable(*run),
             });
             let replay = std::mem::take(&mut self.next.ports.replay);
+            let replay_items = std::mem::take(&mut self.next.ports.replay_items);
             if *via == RestoreVia::Load {
                 facts.extend(
                     replay
                         .into_iter()
                         .map(|event| PublicationFact::Replay { run: *run, event }),
+                );
+                facts.extend(
+                    replay_items
+                        .into_iter()
+                        .map(|fact| PublicationFact::ReplayItem { run: *run, fact }),
                 );
             }
             self.append_setup(run.generation, &mut facts);

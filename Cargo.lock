@@ -31,6 +31,7 @@ dependencies = [
  "switchboard-approval-ports",
  "switchboard-harness-contracts",
  "switchboard-harness-shared-mechanics",
+ "switchboard-session-payloads",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1353,6 +1354,8 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "switchboard-session-events",
+ "switchboard-session-payloads",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
@@ -5654,6 +5657,7 @@ dependencies = [
  "serde",
  "serde_json",
  "switchboard-harness-contracts",
+ "switchboard-session-payloads",
 ]
 
 [[package]]
@@ -6487,11 +6491,13 @@ dependencies = [
  "collaboration-contracts",
  "collaboration-protocol",
  "futures-util",
+ "hegeltest",
  "message-board",
  "router-clock",
  "serde",
  "serde_json",
  "session-event-model",
+ "switchboard-session-payloads",
  "switchboard-session-store",
  "tempfile",
  "thiserror 2.0.18",

@@ -75,6 +75,14 @@ path = "src/bin/provider-only-debug-host.rs"
 test = true
 bench = false
 
+# V14 capture of real provider turns through the hub's typed items (session-stream/DEL-12).
+[[bin]]
+name = "capture_typed_turns"
+path = "src/bin/capture_typed_turns.rs"
+required-features = ["runtime-test-support"]
+test = true
+bench = false
+
 [dependencies]
 collaboration-central-core = { path = "../collaboration-central-core", version = "0.1.150", features = ["test-support"], optional = true }
 collaboration-central-tokio = { path = "../collaboration-central-tokio", version = "0.1.150", features = ["test-support"], optional = true }
@@ -97,6 +105,8 @@ node-test-fixture = { path = "../node-test-fixture", version = "0.1.105" }
 rustix = { workspace = true, features = ["event", "pipe"] }
 serde.workspace = true
 serde_json.workspace = true
+switchboard-session-events.workspace = true
+switchboard-session-payloads.workspace = true
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["io-std"] }
 tokio-tungstenite.workspace = true

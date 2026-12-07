@@ -10,6 +10,7 @@ mod provider_skill;
 mod provider_submission;
 mod question_response;
 mod session_event;
+mod session_item_draft;
 pub mod session_profile_codec;
 mod session_settings;
 mod session_state;
@@ -25,5 +26,8 @@ pub use provider_skill::*;
 pub use provider_submission::*;
 pub use question_response::*;
 pub use session_event::*;
+pub use session_item_draft::{
+    DraftItemBody, ItemCorrelation, ItemFamily, SourceItemKey, TypedItemFact,
+};
 pub use session_settings::*;
 pub use session_state::*;

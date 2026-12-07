@@ -53,6 +53,14 @@ impl SessionEventSink for RecordingSink {
         Box::pin(async { Ok(()) })
     }
 
+    fn publish_typed_item(
+        &self,
+        _: &str,
+        _: session_event_model::TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        Ok(())
+    }
+
     fn publish(&self, _: &str, event: SessionEvent) -> Result<(), EventSinkClosed> {
         if let Ok(mut recorded) = self.recorded.lock() {
             recorded.push(Recorded::Event(event));

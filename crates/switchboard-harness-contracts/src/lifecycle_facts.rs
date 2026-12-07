@@ -11,20 +11,28 @@ use crate::{
 pub type LifecycleReply<Fact> = Box<dyn ReservedReply<Fact>>;
 
 /// The receiver binds this port to an exact opening attempt or activated run.
-pub type LifecycleEventPort<Event, SkillView, TurnOutcome> =
-    Arc<dyn EventPort<LifecycleFact<Event, SkillView, TurnOutcome>>>;
+pub type LifecycleEventPort<Event, SkillView, TurnOutcome, ItemFact> =
+    Arc<dyn EventPort<LifecycleFact<Event, SkillView, TurnOutcome, ItemFact>>>;
 
-pub enum LifecycleFact<Event, SkillView, TurnOutcome> {
+pub enum LifecycleFact<Event, SkillView, TurnOutcome, ItemFact> {
     /// Captured load history in ingress order. The opening answer reports capture
     /// completeness. Empty history is valid, and unavailable replay fails the open.
+    /// `items` carries the same history's typed item changes, in their own order.
     Replay {
         run: RunAttempt<LoadAttempt>,
         events: Vec<Event>,
+        items: Vec<ItemFact>,
     },
     Stream {
         run: SessionGeneration,
         turn: StreamTurn,
         event: Event,
+    },
+    /// A typed item change observed on the live stream, admitted like `Stream`.
+    StreamItem {
+        run: SessionGeneration,
+        turn: StreamTurn,
+        fact: ItemFact,
     },
     CatalogueObserved {
         run: SessionGeneration,

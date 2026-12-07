@@ -60,6 +60,14 @@ impl SessionEventSink for CapturedSink {
     fn publish_skill_view(&self, _: &str, view: SkillView) -> Result<(), EventSinkClosed> {
         self.views.send(view).map_err(|_| EventSinkClosed)
     }
+    fn publish_typed_item(
+        &self,
+        _: &str,
+        _: session_event_model::TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        Ok(())
+    }
+
     fn publish(&self, _: &str, event: SessionEvent) -> Result<(), EventSinkClosed> {
         self.events.lock().map_err(|_| EventSinkClosed)?.push(event);
         self.published.notify_one();

@@ -117,6 +117,17 @@ impl SessionEventSink for CaptureEventSink {
         Box::pin(async { Ok(()) })
     }
 
+    fn publish_typed_item(
+        &self,
+        _: &str,
+        _: session_event_model::TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(EventSinkClosed);
+        }
+        Ok(())
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "Invalid test fixtures must fail immediately instead of masking the failed setup."
