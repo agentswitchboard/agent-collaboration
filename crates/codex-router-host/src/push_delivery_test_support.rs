@@ -137,14 +137,23 @@ impl LocalSessionProofProvider for ScriptedProof {
 }
 
 /// Answers every peer write with one scripted outcome and records what it was asked.
+/// Every write must reach the terminal of its expected destination session; a write to any
+/// other session fails the test at the write.
 pub(crate) struct RecordingPeerWriter {
+    destination: String,
     outcome: PeerSocketWriteOutcome,
     writes: Mutex<Vec<String>>,
 }
 
 impl RecordingPeerWriter {
+    /// A writer whose every write must reach `SESSION`.
     pub(crate) fn answering(outcome: PeerSocketWriteOutcome) -> Arc<Self> {
+        Self::answering_for(SESSION, outcome)
+    }
+
+    pub(crate) fn answering_for(destination: &str, outcome: PeerSocketWriteOutcome) -> Arc<Self> {
         Arc::new(Self {
+            destination: destination.to_owned(),
             outcome,
             writes: Mutex::new(Vec::new()),
         })
@@ -152,6 +161,11 @@ impl RecordingPeerWriter {
 
     pub(crate) fn written() -> Arc<Self> {
         Self::answering(PeerSocketWriteOutcome::Written)
+    }
+
+    /// A writer that accepts writes only for `destination`.
+    pub(crate) fn written_to(destination: &str) -> Arc<Self> {
+        Self::answering_for(destination, PeerSocketWriteOutcome::Written)
     }
 
     pub(crate) fn not_submitted() -> Arc<Self> {
@@ -175,9 +189,14 @@ impl RecordingPeerWriter {
 impl ClaudePeerMessageWriter for RecordingPeerWriter {
     fn write_user_message<'call>(
         &'call self,
-        _peer: &'call PeerSessionRecord,
+        peer: &'call PeerSessionRecord,
         message: &'call str,
     ) -> PeerWriteFuture<'call> {
+        assert_eq!(
+            String::from(peer.session_id.clone()),
+            self.destination,
+            "a peer write reached another session's terminal"
+        );
         self.writes
             .lock()
             .expect("writes lock")

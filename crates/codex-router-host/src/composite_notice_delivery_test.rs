@@ -215,7 +215,7 @@ async fn a_live_managed_owner_keeps_its_notice_from_its_writable_terminal_record
     ] {
         // Arrange: the real managed adapter, a recording Codex tier, the real terminal.
         let turn = owner.turn();
-        let writer = RecordingPeerWriter::written();
+        let writer = RecordingPeerWriter::written_to(MANAGED_SESSION);
         let tiers = Tiers::new();
         let port = CompositeManagedNoticePort::new(
             Some(Arc::new(ManagedAcpNoticeAdapter::new(

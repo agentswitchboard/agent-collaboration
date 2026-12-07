@@ -220,7 +220,7 @@ async fn a_live_managed_owner_keeps_its_wake_from_its_writable_terminal_record()
         let turn = owner.turn();
         for (delivery, expected) in expectations {
             // Arrange: the real managed tier, a recording Codex tier, the real terminal.
-            let writer = RecordingPeerWriter::written();
+            let writer = RecordingPeerWriter::written_to(MANAGED_SESSION);
             let log = Log::default();
             let port = composite(
                 ScriptedProof::None,
