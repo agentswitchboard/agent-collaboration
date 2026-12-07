@@ -269,12 +269,22 @@ struct GeneratedReach {
     retry_absent: usize,
 }
 
+/// Hegel draws adaptively rather than uniformly, so an unseeded campaign can
+/// miss one status. A pinned seed makes the reach asserted below the same on
+/// every run and machine.
+const CAMPAIGN_SEED: u64 = 0xde14;
+const CAMPAIGN_CASES: u64 = 300;
+
 #[test]
 fn generated_statuses_are_unavailable_exactly_for_the_transient_set() {
     // Act
     let mut reach = GeneratedReach::default();
     hegel::Hegel::new(|case: hegel::TestCase| check_generated_status(&case, &mut reach))
-        .settings(hegel::Settings::new().test_cases(200))
+        .settings(
+            hegel::Settings::new()
+                .test_cases(CAMPAIGN_CASES)
+                .seed(Some(CAMPAIGN_SEED)),
+        )
         .run();
 
     // Assert: the campaign reached every transient status, a non-transient
@@ -289,6 +299,8 @@ fn generated_statuses_are_unavailable_exactly_for_the_transient_set() {
 fn check_generated_status(case: &hegel::TestCase, reach: &mut GeneratedReach) {
     use hegel::generators as gs;
 
+    // Half the cases draw uniformly among the five transient statuses; the
+    // other half draw any status, which is almost always non-transient.
     let status = if case.draw(gs::booleans()) {
         case.draw(gs::sampled_from(TRANSIENT.to_vec()))
     } else {
