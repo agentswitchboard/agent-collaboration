@@ -34,6 +34,26 @@ fn a_detail_bounds_and_flattens_what_the_agent_sent() {
     );
 }
 
+/// Oracle: design 2.2 with Verifier finding 3, a title or path on "one
+/// line" has no Unicode line or paragraph separator either, as well as no
+/// control character such as NEL.
+#[test]
+fn a_detail_flattens_unicode_line_and_paragraph_separators() {
+    // Act
+    let detail = PermissionDenialDetail::new(
+        PermissionDenialReason::UnreadableCommandOrTarget,
+        Some("read".to_owned()),
+        Some("Read\u{2028}a\u{2029}b\u{85}c"),
+        vec!["/p\u{2028}q".to_owned()],
+        vec!["/r\u{2029}s".to_owned()],
+    );
+
+    // Assert
+    assert_eq!(detail.title(), Some("Read a b c"));
+    assert_eq!(detail.paths(), ["/p q"]);
+    assert_eq!(detail.effective_work_roots(), ["/r s"]);
+}
+
 /// Oracle: design 2.2's message form, naming the reason, the tool, its
 /// title, the paths and the roots.
 #[test]

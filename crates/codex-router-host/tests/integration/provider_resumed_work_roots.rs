@@ -103,6 +103,7 @@ async fn a_session_loaded_after_a_restart_gets_its_created_work_roots_back() {
     )
     .await;
     let owner = ComposedHost::human("resume-owner");
+    std::fs::create_dir_all(host.root.path().join("tmp")).expect("project tmp/");
     let target = host
         .create_naming(
             &owner,
@@ -185,9 +186,11 @@ async fn a_session_loaded_after_a_restart_gets_its_created_work_roots_back() {
 }
 
 /// Oracle: design 2.3, inspect reports the session's effective work roots in
-/// order: the working folder, the scratch folder the agent was told about,
-/// the configured root (from `extraWorkRoots`), the project's `tmp/`, then
-/// the named root. The wrong build reports none or drops one.
+/// order, canonical as the in-folder grant holds them: the working folder,
+/// the scratch folder the agent was told about, the configured root (from
+/// `extraWorkRoots`), the project's `tmp/`, then the named root. The wrong
+/// build reports none, drops one, or reports a path as configured rather
+/// than as the folder it resolves to.
 fn assert_inspect_names_the_effective_work_roots(
     shown: &[String],
     host_root: &tempfile::TempDir,
@@ -206,14 +209,16 @@ fn assert_inspect_names_the_effective_work_roots(
         1,
         "the agent was told one scratch folder: {agent_directories:?}"
     );
-    let expected: Vec<String> = std::iter::once(working_folder.clone())
+    let expected: Vec<String> = std::iter::once(working_folder)
         .chain(scratch)
-        .chain([
-            configured.clone(),
-            working_folder.join("tmp"),
-            named.clone(),
-        ])
+        .chain([configured.clone(), project_tmp, named.clone()])
+        .filter_map(|root| std::fs::canonicalize(root).ok())
         .map(|root| root.display().to_string())
         .collect();
+    assert_eq!(
+        expected.len(),
+        5,
+        "every expected folder exists: {expected:?}"
+    );
     assert_eq!(shown, expected, "inspect names every effective work root");
 }

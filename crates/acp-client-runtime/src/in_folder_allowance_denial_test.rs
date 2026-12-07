@@ -11,6 +11,7 @@ use agent_client_protocol::schema::v1::{
 use hegel::generators as gs;
 use session_event_model::{PermissionDenialDetail, PermissionDenialReason};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
@@ -308,14 +309,48 @@ fn a_run_outside_auto_refuses_with_no_in_folder_grant() {
     );
 }
 
+const SEARCH_CASES: u64 = 100;
+/// Keeps the campaign's reach reproducible across runner profiles.
+const SEARCH_SEED: u64 = 0x5ea2;
+
+/// How often the generated searches reached each branch of the rule.
+#[derive(Default)]
+struct SearchReach {
+    allowed: AtomicUsize,
+    refused_outside: AtomicUsize,
+    paths_cut_to_bound: AtomicUsize,
+    title_cut_to_bound: AtomicUsize,
+}
+
 /// Oracle: design 2.1 and 2.2 together, generated over which folder each of a
 /// search's paths lies in: it is allowed exactly when every path lies inside
 /// some folder, and otherwise names exactly the paths outside, never more
-/// than the bound, with a title cut to one bounded line.
-#[hegel::test]
-fn a_search_is_allowed_iff_every_path_is_inside_and_otherwise_names_the_outside_ones(
-    case: hegel::TestCase,
-) {
+/// than the bound, with a title cut to one bounded line. The fixed seed's
+/// campaign must reach an allowance, an outside refusal, a path list cut to
+/// its bound, and a title cut to its bound.
+#[test]
+fn a_search_is_allowed_iff_every_path_is_inside_and_otherwise_names_the_outside_ones() {
+    let reach = SearchReach::default();
+    hegel::Hegel::new(|case: hegel::TestCase| check_generated_search(&case, &reach))
+        .settings(
+            hegel::Settings::new()
+                .test_cases(SEARCH_CASES)
+                .seed(Some(SEARCH_SEED)),
+        )
+        .run();
+    for (branch, counter) in [
+        ("allowed", &reach.allowed),
+        ("refused outside", &reach.refused_outside),
+        ("paths cut to bound", &reach.paths_cut_to_bound),
+        ("title cut to bound", &reach.title_cut_to_bound),
+    ] {
+        let hits = counter.load(Ordering::Relaxed);
+        println!("{branch}: {hits} hits (configured {SEARCH_CASES}, seed {SEARCH_SEED:#x})");
+        assert!(hits > 0, "the campaign never reached {branch}");
+    }
+}
+
+fn check_generated_search(case: &hegel::TestCase, reach: &SearchReach) {
     // Arrange
     let folders = folders();
     let (grant, work_root, roots) = grant_with_work_root(&folders);
@@ -325,17 +360,28 @@ fn a_search_is_allowed_iff_every_path_is_inside_and_otherwise_names_the_outside_
         Some(work_root),
         None,
     ];
+    let every_path_outside = case.draw(gs::booleans());
     let count = case.draw(gs::integers::<usize>().min_value(1).max_value(12));
     let paths: Vec<PathBuf> = (0..count)
         .map(|index| {
-            let place = case.draw(gs::integers::<usize>().max_value(places.len() - 1));
+            let place = if every_path_outside {
+                places.len() - 1
+            } else {
+                case.draw(gs::integers::<usize>().max_value(places.len() - 1))
+            };
             places[place].as_ref().map_or_else(
                 || folders.root.join(format!("outside/{index}")),
                 |folder| folder.join(format!("file-{index}")),
             )
         })
         .collect();
-    let title = case.draw(gs::text().max_size(400));
+    let long_title = case.draw(gs::booleans());
+    let drawn_title = case.draw(gs::text().max_size(400));
+    let title = if long_title {
+        format!("{}{drawn_title}", "T".repeat(250))
+    } else {
+        drawn_title
+    };
     let path_refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let call = titled(file_call(ToolKind::Search, &path_refs), &title);
 
@@ -352,6 +398,7 @@ fn a_search_is_allowed_iff_every_path_is_inside_and_otherwise_names_the_outside_
         Ok(option) => {
             assert!(outside.is_empty(), "allowed with {outside:?} outside");
             assert_eq!(option.0.as_ref(), "allow");
+            reach.allowed.fetch_add(1, Ordering::Relaxed);
         }
         Err(denial) => {
             assert!(!outside.is_empty(), "refused with every path inside");
@@ -359,6 +406,10 @@ fn a_search_is_allowed_iff_every_path_is_inside_and_otherwise_names_the_outside_
                 denial.reason(),
                 PermissionDenialReason::PathOutsideWorkRoots
             );
+            reach.refused_outside.fetch_add(1, Ordering::Relaxed);
+            if outside.len() > PermissionDenialDetail::MAX_PATHS {
+                reach.paths_cut_to_bound.fetch_add(1, Ordering::Relaxed);
+            }
             let bounded: Vec<String> = outside
                 .into_iter()
                 .take(PermissionDenialDetail::MAX_PATHS)
@@ -368,6 +419,14 @@ fn a_search_is_allowed_iff_every_path_is_inside_and_otherwise_names_the_outside_
             if let Some(shown) = denial.title() {
                 assert!(shown.chars().count() <= PermissionDenialDetail::MAX_TITLE_CHARS);
                 assert!(!shown.chars().any(char::is_control), "{shown:?}");
+                if long_title {
+                    assert_eq!(
+                        shown.chars().count(),
+                        PermissionDenialDetail::MAX_TITLE_CHARS,
+                        "a long title starting with 250 visible characters is cut exactly"
+                    );
+                    reach.title_cut_to_bound.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
     }

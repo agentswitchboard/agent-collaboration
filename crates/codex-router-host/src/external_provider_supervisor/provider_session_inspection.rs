@@ -103,7 +103,7 @@ pub(super) async fn inspect(
 
 /// The folders this session works in, rebuilt from its record the way its
 /// create and every restore build them: the working folder, the scratch
-/// folder, then its work roots, once each.
+/// folder, then its work roots.
 fn effective_work_roots(
     configured: &crate::provider_session_setup::session_work_roots::ProviderWorkRoots,
     record: &switchboard_session_store::ProviderSessionRecord,
@@ -113,18 +113,29 @@ fn effective_work_roots(
         std::path::PathBuf::from(String::from(record.working_directory.clone())),
         &record.resume,
     );
-    let mut roots = Vec::new();
-    for root in std::iter::once(setup.cwd)
-        .chain(setup.scratch_folder)
-        .chain(setup.work_roots.roots)
+    existing_folders_once(
+        std::iter::once(setup.cwd)
+            .chain(setup.scratch_folder)
+            .chain(setup.work_roots.roots),
+    )
+}
+
+/// The folders among `roots` that exist on this computer, canonical, once
+/// each in order: what the in-folder grant checks against and the agent is
+/// told. A missing root, or one that is not a folder, is left out.
+fn existing_folders_once(roots: impl Iterator<Item = std::path::PathBuf>) -> Vec<String> {
+    let mut folders = Vec::new();
+    for folder in roots
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .filter(|folder| folder.is_dir())
     {
-        if !roots.contains(&root) {
-            roots.push(root);
+        if !folders.contains(&folder) {
+            folders.push(folder);
         }
     }
-    roots
+    folders
         .iter()
-        .map(|root| root.to_string_lossy().into_owned())
+        .map(|folder| folder.to_string_lossy().into_owned())
         .collect()
 }
 
@@ -232,3 +243,7 @@ impl ExternalProviderSupervisor {
         Ok(crate::provider_model_catalog::model_entries(&catalog))
     }
 }
+
+#[cfg(test)]
+#[path = "provider_session_inspection_test.rs"]
+mod tests;

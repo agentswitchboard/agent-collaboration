@@ -315,11 +315,12 @@ fn bounded_list(entries: Vec<String>, max_entries: usize) -> Vec<String> {
         .collect()
 }
 
-/// `text` on one line, control characters as spaces, cut to `max_chars`.
+/// `text` on one line, control characters and the Unicode line and paragraph
+/// separators as spaces, cut to `max_chars`.
 fn single_line(text: &str, max_chars: usize) -> String {
     text.chars()
         .map(|character| {
-            if character.is_control() {
+            if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
                 ' '
             } else {
                 character

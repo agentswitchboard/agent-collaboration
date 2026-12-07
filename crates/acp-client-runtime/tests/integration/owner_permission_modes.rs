@@ -8,7 +8,7 @@
 
 use crate::acp_owner_fixture::FixtureClient as AgentSessionClient;
 use acp_client_runtime::{
-    ApprovalPortOutcome, EventSinkClosed, ExternalProviderApprovalRefusalReason,
+    ApprovalPortOutcome, EventSinkClosed, ExternalProviderApprovalRefusalReason as Reason,
     ExternalProviderLaunch, ExternalProviderPromptOutcome, ExternalProviderRuntimeError,
     FastRequest, HistoryReplayFuture, InteractionFuture, InteractionPort,
     InvalidSettingSessionDisposition, ProviderPersistenceTarget, ProviderSettingRequest,
@@ -23,8 +23,8 @@ use provider_session_machines::{
 };
 use serde_json::{Value, json};
 use session_event_model::{
-    ApprovalRequest, InputId, PermissionDenialDetail, PermissionDenialReason, SessionEvent,
-    SettingApplicationIntent, StopReason, managed_interaction_refusal::ManagedInteractionRefusal,
+    ApprovalRequest, InputId, SessionEvent, SettingApplicationIntent, StopReason,
+    managed_interaction_refusal::ManagedInteractionRefusal,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,13 +36,13 @@ const PERMISSION_MODE_AGENT: &str = concat!(
 );
 
 #[derive(Clone)]
-struct PromptApprovalContext {
+pub(crate) struct PromptApprovalContext {
     input: InputId,
     binding_retirement: CancellationToken,
     managed_cancellation: CancellationToken,
 }
 
-struct CancellingApprovals(Option<ManagedInteractionRefusal>);
+pub(crate) struct CancellingApprovals(Option<ManagedInteractionRefusal>);
 impl InteractionPort for CancellingApprovals {
     type Context = PromptApprovalContext;
     type OperationId = InputId;
@@ -109,12 +109,12 @@ impl SessionEventSink for IgnoredEvents {
     }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     _root: tempfile::TempDir,
-    project: PathBuf,
-    scratch: PathBuf,
+    pub(crate) project: PathBuf,
+    pub(crate) scratch: PathBuf,
     receipt: PathBuf,
-    client: AgentSessionClient<CancellingApprovals>,
+    pub(crate) client: AgentSessionClient<CancellingApprovals>,
 }
 
 impl Fixture {
@@ -126,7 +126,7 @@ impl Fixture {
         Self::start_with_approval_policy(profile, behaviours, None).await
     }
 
-    async fn start_managed(profile: &str, behaviours: &[&str]) -> Self {
+    pub(crate) async fn start_managed(profile: &str, behaviours: &[&str]) -> Self {
         Self::start_with_approval_policy(
             profile,
             behaviours,
@@ -182,7 +182,7 @@ impl Fixture {
         }
     }
 
-    async fn create(
+    pub(crate) async fn create(
         &self,
         mode: &str,
     ) -> Result<acp_client_runtime::ExternalProviderCreatedSession, ExternalProviderRuntimeError>
@@ -203,7 +203,7 @@ impl Fixture {
         &self,
         session: &str,
     ) -> Result<(), ExternalProviderRuntimeError> {
-        self.prompt_edit(session, &self.scratch.join("note.txt"))
+        self.prompt_tool(session, "edit", &self.scratch.join("note.txt"))
             .await
             .map(|_| ())
     }
@@ -226,17 +226,7 @@ impl Fixture {
             .await
     }
 
-    async fn prompt_edit(
-        &self,
-        session: &str,
-        path: &Path,
-    ) -> Result<(ExternalProviderPromptOutcome, CancellationToken), ExternalProviderRuntimeError>
-    {
-        self.prompt_tool(session, "edit", path).await
-    }
-
-    /// One prompt whose agent asks permission for a `kind` tool call naming `path`.
-    async fn prompt_tool(
+    pub(crate) async fn prompt_tool(
         &self,
         session: &str,
         kind: &str,
@@ -271,7 +261,7 @@ impl Fixture {
         serde_json::from_slice(&std::fs::read(&self.receipt).expect("receipt")).expect("JSON")
     }
 
-    fn last_permission_reply(&self, session: &str) -> Value {
+    pub(crate) fn last_permission_reply(&self, session: &str) -> Value {
         let receipt = self.receipt();
         let answer = receipt
             .get("permissionAnswers")
@@ -290,7 +280,7 @@ impl Fixture {
 
     async fn assert_managed_allowance(&self, session: &str) {
         let (outcome, cancellation) = self
-            .prompt_edit(session, &self.scratch.join("note.txt"))
+            .prompt_tool(session, "edit", &self.scratch.join("note.txt"))
             .await
             .expect("the prompt reaches its terminal response");
         assert_eq!(
@@ -306,54 +296,19 @@ impl Fixture {
         );
     }
 
-    /// An edit of `path` no grant applies to: refused, naming the path and no
-    /// folders.
     async fn assert_managed_refusal(&self, session: &str, path: &Path) {
-        self.assert_managed_refusal_of(
-            session,
-            "edit",
-            path,
-            PermissionDenialReason::NoInFolderGrant,
-        )
-        .await;
-    }
-
-    /// A `kind` request for `path` refused for `reason`, its detail naming the
-    /// tool, the fixture's title, the path and, under a grant, its folders.
-    async fn assert_managed_refusal_of(
-        &self,
-        session: &str,
-        kind: &str,
-        path: &Path,
-        reason: PermissionDenialReason,
-    ) {
         let (outcome, cancellation) = self
-            .prompt_tool(session, kind, path)
+            .prompt_tool(session, "edit", path)
             .await
             .expect("the prompt reaches its terminal response");
         assert_eq!(
             self.last_permission_reply(session),
             json!({"outcome":{"outcome":"cancelled"}}),
         );
-        let folders = match reason {
-            PermissionDenialReason::NoInFolderGrant => Vec::new(),
-            _ => [&self.project, &self.scratch]
-                .map(|f| f.display().to_string())
-                .to_vec(),
-        };
-        let detail = PermissionDenialDetail::new(
-            reason,
-            Some(kind.to_owned()),
-            Some("Fixture action"),
-            vec![path.display().to_string()],
-            folders,
-        );
+        // The denial detail is pinned in `managed_permission_denial`.
         assert_eq!(
-            outcome.permission_refusal_reason,
-            Some(ExternalProviderApprovalRefusalReason::Managed {
-                refusal: ManagedInteractionRefusal::ApprovalsUnavailableOnBuild,
-                permission_denial: Some(detail),
-            }),
+            outcome.permission_refusal_reason.as_ref().map(Reason::code),
+            Some("approvalsUnavailableOnBuild")
         );
         assert!(
             cancellation.is_cancelled(),
@@ -527,33 +482,7 @@ async fn auto_only_allows_in_folder_edits_under_managed_refusal() {
         .parent()
         .expect("scratch parent")
         .join("other.txt");
-    fixture
-        .assert_managed_refusal_of(
-            &session,
-            "edit",
-            &outside,
-            PermissionDenialReason::PathOutsideWorkRoots,
-        )
-        .await;
-    // Design 2.1: a search takes the same rule as a read, over the real wire.
-    let (searched, _) = fixture
-        .prompt_tool(&session, "search", &fixture.project)
-        .await
-        .expect("the search prompt reaches its terminal response");
-    assert_eq!(
-        fixture.last_permission_reply(&session),
-        json!({"outcome":{"outcome":"selected","optionId":"allow"}}),
-        "an in-folder search selects allow-once"
-    );
-    assert_eq!(searched.permission_refusal_reason, None);
-    fixture
-        .assert_managed_refusal_of(
-            &session,
-            "search",
-            &outside,
-            PermissionDenialReason::PathOutsideWorkRoots,
-        )
-        .await;
+    fixture.assert_managed_refusal(&session, &outside).await;
     fixture.client.shutdown().await;
 }
 

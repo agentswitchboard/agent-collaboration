@@ -91,6 +91,68 @@ async fn queued_api_prompt_permission_refusal_settles_as_refused() {
     stopped.expect("Host shutdown");
 }
 
+/// Oracle: design 2.2, a search the agent names outside every folder of the
+/// session's grant is refused `pathOutsideWorkRoots`, and both the serialized
+/// `permissionDenial.paths` and the failure message name that canonical path.
+/// The wrong build drops the path, or reports the request without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_outside_the_grant_is_refused_naming_its_path() {
+    // Arrange: a session in auto, and a folder outside its working folder.
+    let staging = tempfile::tempdir().expect("receipt folder");
+    let receipt = staging.path().join("wire.json");
+    let outside = std::fs::canonicalize(staging.path())
+        .expect("canonical staging folder")
+        .join("outside");
+    std::fs::create_dir_all(&outside).expect("outside folder");
+    let host = LifecycleHost::start(cursor_reactive(&receipt, &["prompt-directives"])).await;
+    let owner = human("search-owner");
+    let target = host.create(&owner).await;
+    let operation = OperationId::generate();
+
+    // Act
+    let answered = host
+        .prompt(
+            &target,
+            &owner,
+            operation.clone(),
+            &format!("ask-search-permission {}", outside.display()),
+            SETTLING_WAIT,
+        )
+        .await;
+    let settled = host.wait(&operation).await;
+    let (_root, stopped) = host.stop().await;
+
+    // Assert
+    assert!(answered.is_err(), "{answered:?}");
+    let failure = conversation_failure(
+        settled
+            .as_ref()
+            .err()
+            .unwrap_or_else(|| panic!("the search prompt settles refused: {settled:?}")),
+    );
+    assert_eq!(
+        failure.kind,
+        ConversationOperationFailureKind::PermissionRejected
+    );
+    let wire = serde_json::to_value(&failure).expect("failure serializes");
+    let outside_text = outside.display().to_string();
+    assert_eq!(wire["permissionDenial"]["reason"], "pathOutsideWorkRoots");
+    assert_eq!(wire["permissionDenial"]["toolKind"], "search");
+    assert_eq!(wire["permissionDenial"]["title"], "Search a folder");
+    assert_eq!(
+        wire["permissionDenial"]["paths"],
+        serde_json::json!([outside_text])
+    );
+    let message = String::from(failure.message);
+    assert!(
+        message.starts_with(&format!(
+            "approvals are not available on this build; permission rejected (pathOutsideWorkRoots) for search (Search a folder): paths=[{outside_text}]; effectiveWorkRoots=["
+        )),
+        "{message}"
+    );
+    stopped.expect("Host shutdown");
+}
+
 /// Oracle: design 2.2, a `permissionRejected` failure carries why the
 /// Router's in-folder allowance did not allow the request, and its message
 /// says so: the fixture's fetch is a tool kind the allowance never reads,

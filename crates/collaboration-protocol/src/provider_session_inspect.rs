@@ -41,7 +41,8 @@ pub struct ProviderSessionInspectResult {
     pub fast: Option<crate::FastState>,
     /// Effective work roots for this session (working folder, scratch folder
     /// when present, configured Host work roots, project `tmp/`, and
-    /// caller-named roots, deduplicated in order). Absent when empty.
+    /// caller-named roots), each an existing folder in canonical form,
+    /// deduplicated in order. Absent when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub work_roots: Vec<String>,
 }
