@@ -5,13 +5,15 @@ use std::{
 };
 
 use central_tool_port::MessageCallerRefusal;
+use central_tool_port::MessageFrontRefusal;
 use collaboration_service::collaboration_application::message_operations::{
     MessageOperations, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
 };
 use serde_json::json;
 use switchboard_coordination_ports::message_tools::{
-    AdmittedLocalSession, DirectMessageWrite, MachineId, MessageDeliveryObservation,
-    MessageInboxRead, MessageOperationFuture, MessageUnitPort, Timestamp,
+    ADDRESS_FORMAT, AdmittedLocalSession, DirectMessageWrite, MachineId,
+    MessageDeliveryObservation, MessageInboxRead, MessageOperationFuture, MessageUnitPort,
+    Timestamp,
 };
 
 use super::*;
@@ -37,9 +39,15 @@ type FixtureWrite = (SessionRef, RequestId, SessionRef, PostText);
 #[derive(Default)]
 struct FixtureMessageUnit {
     last: Mutex<Option<FixtureWrite>>,
+    front: Option<MessageFrontRefusal>,
 }
 
 impl MessageUnitPort for FixtureMessageUnit {
+    fn check_available(&self) -> Result<(), MessageToolRefusal> {
+        self.front
+            .map_or(Ok(()), |front| Err(MessageToolRefusal::Front(front)))
+    }
+
     fn read_inbox<'call>(
         &'call self,
         caller: &'call AdmittedLocalSession,
@@ -93,6 +101,142 @@ impl MessageUnitPort for FixtureMessageUnit {
     }
 }
 
+const ENROLLED_MACHINE_ID: &str = "019a0000-0000-7000-8000-000000000001";
+const V7_SERVICE_ID: &str = "019a0000-0000-7000-8000-0000000000aa";
+
+/// A Router whose local serviceId is a UUIDv7, as installs mint it, so a `to.machineId` can
+/// carry it.
+fn address_application(
+    unit: Arc<FixtureMessageUnit>,
+) -> collaboration_service::CollaborationApplication {
+    let messages = MessageOperations::new(
+        Arc::new(V0MessageAdmission::new(
+            ENROLLED_MACHINE_ID.parse().unwrap(),
+            Arc::new(FixtureDirectory),
+        )),
+        unit,
+        Arc::new(router_clock::ManualClock::new(
+            "2026-11-23T02:00:00Z".parse().unwrap(),
+        )),
+    );
+    collaboration_service::ApplicationFixture::new(
+        V7_SERVICE_ID,
+        "019a0000-0000-7000-8000-0000000000ab",
+    )
+    .unwrap()
+    .build()
+    .with_messages(messages)
+}
+
+#[tokio::test]
+async fn message_address_answers_the_callers_enrolled_pair_on_loopback_and_unix() {
+    // Arrange
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let unit = Arc::new(FixtureMessageUnit::default());
+    let application = address_application(unit.clone());
+    let tcp = ServedApi::tcp(&api_config(application.clone(), directory.path())).await;
+    let unix = ServedApi::unix(
+        &api_config(application, directory.path()),
+        &directory.path().join("a.sock"),
+    );
+    let expected = SessionRef {
+        machine_id: ENROLLED_MACHINE_ID.parse().unwrap(),
+        session_id: "sender".parse().unwrap(),
+    };
+
+    for served in [tcp, unix] {
+        // Act
+        let answered = served
+            .call_tool("message_address", json!({"callerSessionId":"sender"}))
+            .await;
+        let unknown = served
+            .call_tool("message_address", json!({"callerSessionId":"unknown"}))
+            .await;
+        let to_service_id = served
+            .call_tool(
+                "message_send",
+                json!({
+                    "callerSessionId":"sender",
+                    "to":{"machineId":V7_SERVICE_ID,"sessionId":"recipient"},
+                    "body":"hello"
+                }),
+            )
+            .await;
+
+        // Assert
+        assert_eq!(answered.is_error, Some(false));
+        assert_eq!(
+            serde_json::from_value::<MessageToolResult<MessageAddress>>(
+                answered.structured_content.unwrap()
+            )
+            .unwrap(),
+            MessageToolResult::Returned(MessageAddress {
+                address: expected.clone()
+            })
+        );
+        assert_eq!(
+            answered.content[0].as_text().unwrap().text,
+            format!(r#"{{"machineId":"{ENROLLED_MACHINE_ID}","sessionId":"sender"}}"#)
+        );
+        assert_eq!(
+            serde_json::from_value::<MessageToolResult<MessageAddress>>(
+                unknown.structured_content.unwrap()
+            )
+            .unwrap(),
+            MessageToolResult::Refused(MessageToolRefusal::Caller(
+                MessageCallerRefusal::UnknownSession
+            ))
+        );
+        assert!(
+            unknown.content[0]
+                .as_text()
+                .unwrap()
+                .text
+                .contains("codex-router session admit")
+        );
+        assert_eq!(
+            serde_json::from_value::<MessageToolResult<MessageSendOutcome>>(
+                to_service_id.structured_content.unwrap()
+            )
+            .unwrap(),
+            MessageToolResult::Refused(MessageToolRefusal::RouterServiceIdAddress)
+        );
+        assert!(unit.last.lock().unwrap().is_none());
+        served.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn message_address_names_the_enrollment_state_when_the_mac_is_not_enrolled() {
+    // Arrange
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let unit = Arc::new(FixtureMessageUnit {
+        front: Some(MessageFrontRefusal::NotEnrolled),
+        ..FixtureMessageUnit::default()
+    });
+    let served = ServedApi::tcp(&api_config(address_application(unit), directory.path())).await;
+
+    // Act
+    let refused = served
+        .call_tool("message_address", json!({"callerSessionId":"sender"}))
+        .await;
+
+    // Assert
+    assert_eq!(refused.is_error, Some(true));
+    assert_eq!(
+        serde_json::from_value::<MessageToolResult<MessageAddress>>(
+            refused.structured_content.unwrap()
+        )
+        .unwrap(),
+        MessageToolResult::Refused(MessageToolRefusal::Front(MessageFrontRefusal::NotEnrolled))
+    );
+    assert_eq!(
+        refused.content[0].as_text().unwrap().text,
+        "This Mac is not enrolled."
+    );
+    served.stop().await;
+}
+
 #[tokio::test]
 async fn message_routes_preserve_typed_results_on_loopback_and_unix() {
     let directory = tempfile::tempdir_in("/tmp").unwrap();
@@ -128,10 +272,8 @@ async fn message_routes_preserve_typed_results_on_loopback_and_unix() {
             decoded,
             MessageToolResult::Refused(MessageToolRefusal::InvalidAddress)
         );
-        assert_eq!(
-            invalid.content[0].as_text().unwrap().text,
-            "Use machineId and sessionId."
-        );
+        assert_eq!(invalid.content[0].as_text().unwrap().text, ADDRESS_FORMAT);
+        assert!(ADDRESS_FORMAT.contains("whoami --json"));
 
         let refused = served
             .call_tool(

@@ -237,7 +237,7 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
         .into_iter()
         .filter_map(|tool| tool.output_schema.map(|schema| (tool.name, schema)))
         .collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(advertised.len(), 97);
+    assert_eq!(advertised.len(), 98);
 
     let provider_endpoint = serde_json::json!({
         "serviceId":"00000000-0000-4000-8000-000000000001","endpointId":"claude-local"
@@ -272,6 +272,11 @@ fn advertised_tool_schemas_validate_available_success_and_every_error_sample() {
             "message_send",
             serde_json::json!({"kind":"returned","value":{"kind":"inOutbox",
                 "requestId":"019a0000-0000-7000-8000-000000000001","flushAt":"2026-11-23T02:00:00Z"}}),
+        ),
+        (
+            "message_address",
+            serde_json::json!({"kind":"returned","value":{"address":{
+                "machineId":"019a0000-0000-7000-8000-000000000001","sessionId":"fixture"}}}),
         ),
         (
             "message_status",
@@ -568,7 +573,7 @@ async fn real_tools_list_reports_input_and_output_bytes_separately() {
         output_bytes += serde_json::to_vec(&tool["outputSchema"]).unwrap().len();
         jsonschema::validator_for(&tool["inputSchema"]).expect("all local references resolve");
     }
-    assert_eq!(tools.len(), 97);
+    assert_eq!(tools.len(), 98);
     println!(
         "tools={} input_bytes={input_bytes} output_bytes={output_bytes}",
         tools.len()
