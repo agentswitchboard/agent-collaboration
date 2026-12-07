@@ -10,10 +10,10 @@ use std::io::Write;
 use central_person_link_client::{
     PersonLinkClient,
     memberships::{
-        LinkCallRefusal, MembershipCursor, MembershipId, MembershipState, PersonId,
-        PersonWorkspacePageLimit, RequestId, WorkspaceId, WorkspaceMemberRecord,
-        WorkspaceMembershipOutcome, WorkspaceMembershipRefusal, WorkspaceMembershipReply,
-        WorkspaceMembershipRequest, WorkspaceRole, write_operation_id,
+        LinkCallRefusal, MembershipCursor, MembershipState, PersonId, PersonWorkspacePageLimit,
+        RequestId, WorkspaceId, WorkspaceMemberRecord, WorkspaceMembershipOutcome,
+        WorkspaceMembershipRefusal, WorkspaceMembershipReply, WorkspaceMembershipRequest,
+        WorkspaceRole, write_operation_id,
     },
 };
 use clap::Args;
@@ -114,18 +114,23 @@ pub(crate) struct MemberRoleArguments {
 pub(crate) struct MembersArguments {
     #[command(flatten)]
     pub output: MembershipOutput,
-    /// Start after this membership: the `next.membershipId` of the previous page.
-    #[arg(long, value_name = "MEMBERSHIP_ID", value_parser = parse_membership_id)]
-    pub after: Option<MembershipId>,
+    /// Continue a walk: the previous page's `next` object, as printed by `--json`
+    /// (`{"workspaceId":…,"membershipId":…}`). Central refuses a cursor from
+    /// another workspace.
+    #[arg(long, value_name = "CURSOR_JSON", value_parser = parse_membership_cursor)]
+    pub after: Option<MembershipCursor>,
     /// Members per page, 1 to 100.
     #[arg(long, value_name = "COUNT", default_value = "100", value_parser = parse_page_limit)]
     pub limit: PersonWorkspacePageLimit,
 }
 
-fn parse_membership_id(value: &str) -> Result<MembershipId, String> {
-    value
-        .parse()
-        .map_err(|_| "use a UUIDv7 membership ID".to_owned())
+fn parse_membership_cursor(value: &str) -> Result<MembershipCursor, String> {
+    serde_json::from_str(value).map_err(|error| {
+        format!(
+            "use the `next` object of a members page, \
+             {{\"workspaceId\":…,\"membershipId\":…}}: {error}"
+        )
+    })
 }
 
 fn parse_page_limit(value: &str) -> Result<PersonWorkspacePageLimit, String> {
@@ -183,13 +188,11 @@ pub(super) async fn run(
     let json = command.output().json;
     let status = match command {
         WorkspaceMembershipCommand::Members(args) => {
-            let after = args.after.map(|membership_id| MembershipCursor {
-                workspace_id: args.output.workspace_id.clone(),
-                membership_id,
-            });
+            // The cursor goes to Central as given, workspace included, so a
+            // cursor from another workspace is Central's to refuse.
             let first = WorkspaceMembershipRequest::ListMembers {
                 workspace_id: args.output.workspace_id,
-                after,
+                after: args.after,
                 limit: args.limit,
             };
             if json {

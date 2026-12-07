@@ -109,3 +109,61 @@ fn the_compiled_cli_refuses_an_unassignable_role_and_reads_the_target_before_any
         "{unreadable:?}"
     );
 }
+
+const CURSOR_REFUSAL: &str = "use the `next` object of a members page";
+
+/// `members --after` with `cursor`, against a target file that does not exist.
+fn members_after(home: &Path, cursor: &str) -> io::Result<Output> {
+    let missing = home.join("missing-target.json");
+    let missing = missing.to_string_lossy();
+    compiled_cli(
+        home,
+        &[
+            "central",
+            "workspace",
+            "members",
+            "--workspace-id",
+            WORKSPACE,
+            "--after",
+            cursor,
+            "--target",
+            &missing,
+        ],
+    )
+}
+
+#[test]
+fn the_compiled_cli_takes_only_a_members_page_next_object_as_the_cursor() {
+    let home = tempfile::tempdir().expect("fixture home");
+    let membership = "019f0000-0000-7000-8000-00000000f301";
+    for refused in [
+        // A bare membership ID, the old form, is not a cursor.
+        membership.to_owned(),
+        "{not json".to_owned(),
+        format!(r#"{{"membershipId":"{membership}"}}"#),
+        format!(r#"{{"workspaceId":"{WORKSPACE}","membershipId":"{membership}","extra":1}}"#),
+        format!(r#"{{"workspaceId":"not-a-uuid","membershipId":"{membership}"}}"#),
+    ] {
+        let output = members_after(home.path(), &refused).expect("run signed Router CLI");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{refused}: {output:?}");
+        assert!(
+            stderr.contains(CURSOR_REFUSAL) && stderr.contains("--after"),
+            "{refused}: {stderr}"
+        );
+        assert!(output.stdout.is_empty(), "{refused}: {output:?}");
+    }
+    // A valid `next` object parses and the command goes on to read its target.
+    let accepted = members_after(
+        home.path(),
+        &format!(r#"{{"workspaceId":"{WORKSPACE}","membershipId":"{membership}"}}"#),
+    )
+    .expect("run signed Router CLI");
+    let stderr = String::from_utf8_lossy(&accepted.stderr);
+    assert!(!stderr.contains(CURSOR_REFUSAL), "{stderr}");
+    assert!(
+        stderr.contains("could not read the Fleet target file"),
+        "{stderr}"
+    );
+    assert_eq!(accepted.status.code(), Some(2), "{accepted:?}");
+}

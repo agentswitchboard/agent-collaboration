@@ -9,7 +9,7 @@ use central_person_link_client::{
     PersonLinkClient,
     memberships::{
         MembershipAddedVia, MembershipCursor, MembershipState, WorkspaceMemberRecord,
-        WorkspaceMembershipReply, WorkspaceRole,
+        WorkspaceMembershipRefusal, WorkspaceMembershipReply, WorkspaceRole,
     },
     workspaces::{
         CreateOrganizationWorkspaceResult, WorkspaceCreateDescription, WorkspaceCreateName,
@@ -356,7 +356,7 @@ async fn membership_commands_walk_the_whole_lifecycle_over_real_central() {
     assert_eq!(people, expected);
 
     // One member per page: the first page carries Central's `next` cursor, and
-    // `--after` with its membership ID returns the rest.
+    // `--after` with that exact `next` object returns the rest.
     let page = [
         "workspace",
         "members",
@@ -374,7 +374,9 @@ async fn membership_commands_walk_the_whole_lifecycle_over_real_central() {
         (first.len(), next.workspace_id.as_str(), &next.membership_id),
         (1, ws, &first[0].membership_id)
     );
-    let after = next.membership_id.to_string();
+    // The `next` object exactly as printed, as `jq -c .next` would pass it on.
+    let printed: Value = serde_json::from_slice(&out).unwrap();
+    let after = printed["next"].to_string();
     let mut rest_args = page.to_vec();
     rest_args.extend(["--after", after.as_str()]);
     let (exit, out) = invoke(&mut client, &clock, &rest_args).await;
@@ -398,6 +400,39 @@ async fn membership_commands_walk_the_whole_lifecycle_over_real_central() {
     assert_eq!(exit, WorkspaceMembershipExit::Done);
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains(OWNER) && text.contains(MEMBER), "{text}");
+
+    // Workspace A's cursor on Workspace B, where the Owner is a manager: the CLI
+    // sends A's workspace ID unchanged, and Central refuses `invalidCursor`.
+    let other = client
+        .create_workspace(
+            WorkspaceCreateName::try_from("Members Elsewhere".to_owned()).unwrap(),
+            WorkspaceCreateDescription::try_from(String::new()).unwrap(),
+        )
+        .await
+        .unwrap();
+    let CreateOrganizationWorkspaceResult::Created { workspace: other } = other else {
+        panic!("expected a second workspace: {other:?}");
+    };
+    let other = other.workspace_id.to_string();
+    let mut elsewhere = rest_args.clone();
+    elsewhere[3] = other.as_str();
+    let (exit, out) = invoke(&mut client, &clock, &elsewhere).await;
+    assert_eq!(
+        (exit.code(), exit),
+        (3, WorkspaceMembershipExit::Refused),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
+    let reply: WorkspaceMembershipReply = serde_json::from_slice(&out).unwrap();
+    assert!(
+        matches!(
+            &reply,
+            WorkspaceMembershipReply::Refused {
+                reason: WorkspaceMembershipRefusal::InvalidCursor {}
+            }
+        ),
+        "{reply:?}"
+    );
     // The Sign-in relay drains its sockets on close; release ours first.
     drop(client);
     fixture.close().await;
