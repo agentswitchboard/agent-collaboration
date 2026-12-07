@@ -503,6 +503,37 @@ fn awk_getline_reads_multiline_targets_and_continued_lines_as_awk_does() {
     );
 }
 
+/// Rule 4 (the Reviewer's re-review of ae4466f48): a regular expression in
+/// getline's target is read as awk reads it (escapes and bracket
+/// expressions included), so a `#` inside it is not a comment and the
+/// target stays quiet reading standard input; a `/` after an operand still
+/// divides, so the file after such a target is still named.
+#[test]
+fn awk_getline_targets_read_regular_expressions_as_awk_does() {
+    // Arrange
+    let rig = rig();
+    let marker = rig.outside.join("marker").display().to_string();
+    let stdin_reads = [
+        "printf '%s\\n' ok | awk 'BEGIN { getline a[/#/]; print a[0] }'",
+        "printf '%s\\n' ok | awk 'BEGIN { getline a[/[]#]/]; print a[0] }'",
+        "printf '%s\\n' ok | awk 'BEGIN { getline a[/\\/#/]; print a[0] }'",
+    ];
+    let divided = format!("awk 'BEGIN {{ i = 4; getline a[i / 2] < \"{marker}\" }}'");
+
+    // Act
+    let quiet = stdin_reads.map(|command| (command, answered_in(&rig, &rig.inside, command)));
+    let reason = ask_reason(&rig, &rig.inside, &divided);
+
+    // Assert
+    for (command, answered) in quiet {
+        assert_eq!(answered, Answered::Nothing, "no answer: {command}");
+    }
+    assert!(
+        reason.contains(&marker) && reason.contains(OUTSIDE_THE_ROOTS),
+        "{divided}: {reason}"
+    );
+}
+
 /// Rules 1 and 5 (the Reviewer's re-review of 1ccefe7ac): a `--flag=~/value`
 /// is taken as a path under home only when its `~` was written unquoted; a
 /// single-, double- or backslash-quoted `~` is the literal text the program

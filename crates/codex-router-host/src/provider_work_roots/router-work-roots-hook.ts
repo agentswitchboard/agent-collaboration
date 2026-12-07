@@ -782,15 +782,7 @@ function awkProgramFiles(program: string): string[] {
     return string;
   };
   const skipRegex = (): void => {
-    for (at += 1; at < program.length && program[at] !== "\n"; at += 1) {
-      if (program[at] === "\\") at += 1;
-      else if (program[at] === "[") at = bracketEnd(program, at);
-      else if (program[at] === "/") {
-        at += 1;
-        return;
-      }
-    }
-    unreadable("an unterminated awk regular expression");
+    at = awkRegexEnd(program, at);
   };
   while (at < program.length) {
     const character = program[at];
@@ -915,21 +907,46 @@ function awkGetlineTargetEnd(program: string, start: number): number {
 }
 
 /// The index just past the `close` matching the `open` at `start`, skipping
-/// strings and comments; newlines inside the brackets are part of them (awk
-/// continues a subscript or a parenthesized expression across lines). Throws
-/// when it is never closed.
+/// strings, regular expressions and comments; newlines inside the brackets
+/// are part of them (awk continues a subscript or a parenthesized expression
+/// across lines). As in the main scanner, a `/` opens a regular expression
+/// only where no operand comes before it; after one it divides. Throws when
+/// it is never closed.
 function awkBalancedEnd(program: string, start: number, open: string, close: string): number {
   let depth = 0;
+  let operandBefore = false;
   for (let at = start; at < program.length; at += 1) {
-    if (program[at] === '"') at = awkString(program, at).end - 1;
-    else if (program[at] === "#") while (at + 1 < program.length && program[at + 1] !== "\n") at += 1;
-    else if (program[at] === open) depth += 1;
-    else if (program[at] === close) {
+    const character = program[at];
+    if (character === " " || character === "\t" || character === "\n") continue;
+    if (character === '"') {
+      at = awkString(program, at).end - 1;
+      operandBefore = true;
+    } else if (character === "/" && !operandBefore) {
+      at = awkRegexEnd(program, at) - 1;
+      operandBefore = true;
+    } else if (character === "#") while (at + 1 < program.length && program[at + 1] !== "\n") at += 1;
+    else if (character === open) {
+      depth += 1;
+      operandBefore = false;
+    } else if (character === close) {
       depth -= 1;
       if (depth === 0) return at + 1;
-    }
+      operandBefore = true;
+    } else operandBefore = /[A-Za-z0-9_.)\]]/.test(character);
   }
   unreadable("an unterminated awk expression");
+}
+
+/// The index just past the `/` closing the awk regular expression opened at
+/// `start`; a backslash escapes the next character and a `/` inside a
+/// bracket expression is part of it. Throws when it isn't closed on its line.
+function awkRegexEnd(program: string, start: number): number {
+  for (let at = start + 1; at < program.length && program[at] !== "\n"; at += 1) {
+    if (program[at] === "\\") at += 1;
+    else if (program[at] === "[") at = bracketEnd(program, at);
+    else if (program[at] === "/") return at + 1;
+  }
+  unreadable("an unterminated awk regular expression");
 }
 
 /// The index of the `]` closing the bracket expression opened at `start`; a
