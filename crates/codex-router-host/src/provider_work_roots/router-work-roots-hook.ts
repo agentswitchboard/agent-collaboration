@@ -43,8 +43,12 @@ const WRITING_REDIRECTIONS = new Set([">", ">>", ">|", "&>", "&>>", "<>", ">&"])
 /// How one character of a word was written: the shell expands only bare and
 /// double-quoted characters.
 type Quoting = "bare" | "double" | "single" | "escaped";
-type WordCharacter = { readonly character: string; readonly quoting: Quoting };
+/// One character of a word; `segment` numbers the quoted or unquoted run it
+/// was written in, so a variable name never runs on across a quote.
+type WordCharacter = { readonly character: string; readonly quoting: Quoting; readonly segment: number };
 type ShellWord = readonly WordCharacter[];
+/// One argument a program receives: its word after the shell's expansions.
+type Argument = { readonly text: string };
 /// One shell token: a word, a command separator, or a redirection operator
 /// (the file-descriptor number written before it dropped).
 type ShellToken =
@@ -65,7 +69,7 @@ type Heredoc = { readonly delimiter: string; readonly expands: boolean; readonly
 /// What a program does with one of its words. `sed-script-if-bsd` is the
 /// script BSD sed runs when it took the word before as `-i`'s backup suffix.
 type WordRole = "path" | "data" | "sed-script" | "sed-script-if-bsd" | "awk-program";
-type JudgedWord = { readonly role: WordRole; readonly word: ShellWord };
+type JudgedWord = { readonly role: WordRole; readonly text: string };
 /// What an option's value is to its program.
 type OptionValue =
   | "path" | "data" | "pattern" | "pattern-file" | "script" | "script-file" | "program" | "program-file" | "suffix";
@@ -82,11 +86,11 @@ type OptionGrammar = {
   readonly longAttached: ReadonlyMap<string, OptionValue>;
 };
 type ParsedArguments = {
-  readonly values: ReadonlyArray<{ readonly kind: OptionValue; readonly word: ShellWord }>;
-  readonly operands: readonly ShellWord[];
+  readonly values: ReadonlyArray<{ readonly kind: OptionValue; readonly argument: Argument }>;
+  readonly operands: readonly Argument[];
   readonly flags: ReadonlySet<string>;
-  /// The word after a bare `-i`/`-I` not taken as a backup suffix (BSD sed takes it).
-  readonly unclaimedSuffix: ShellWord | undefined;
+  /// The argument after a bare `-i`/`-I` not taken as a backup suffix (BSD sed takes it).
+  readonly unclaimedSuffix: Argument | undefined;
 };
 
 function optionGrammar(
@@ -144,11 +148,6 @@ const AWK_OPTIONS = optionGrammar(
 );
 /// awk keywords after which a `/` starts a regular expression, not a division.
 const AWK_REGEX_KEYWORDS = new Set(["print", "printf", "return", "case", "do", "else", "in"]);
-/// After `getline`: an optional target (a variable, an array element, or a
-/// field `$N`, `$name`, `$(...)`), then `<` and a string, the file it reads.
-/// Anywhere else in awk, `<` is a comparison.
-const AWK_GETLINE_FROM_STRING =
-  /^(?:\$[ \t]*(?:[0-9]+|[A-Za-z_][A-Za-z0-9_]*|\([^)\n]*\))|[A-Za-z_][A-Za-z0-9_]*(?:[ \t]*\[[^\]\n]*\])?)?[ \t]*<(?!=)[ \t]*(?=")/;
 
 /// Thrown for input the hook can't read for certain; answered ask.
 class UnreadableCommand extends Error {}
@@ -240,34 +239,36 @@ function namedPaths(
   }
 }
 
-/// Every path a simple command names, unresolved: each redirection target
-/// that is a file, the command word when it is a path, and the words its
-/// program takes as paths (or the files its sed or awk script touches).
+/// Every path a simple command names, unresolved: each file a redirection
+/// opens, the command word when it is a path, and the arguments its program
+/// takes as paths (or the files its sed or awk script touches).
 function commandPaths(command: SimpleCommand): string[] {
   const paths: string[] = [];
-  const addPath = (word: ShellWord): void => {
-    const candidate = pathCandidate(word);
+  for (const redirection of command.redirections) {
+    const file = redirectionTarget(redirection);
+    if (file !== undefined) paths.push(file);
+  }
+  // An assignment's value is expanded too (without field splitting), so it
+  // must be readable.
+  for (const assignment of command.assignments)
+    expandWord(assignment.slice(literal(assignment).indexOf("=") + 1), false);
+  // Every word is expanded before any program reads it, so each argument is
+  // judged as the program receives it, options included.
+  const [program, ...args] = command.words.map((word) => expandWord(word, true));
+  if (program === undefined) return paths;
+  const addPath = (text: string): void => {
+    const candidate = pathCandidate(text);
     if (candidate !== undefined) paths.push(candidate);
   };
-  for (const redirection of command.redirections) {
-    const file = redirectionFile(redirection);
-    if (file !== undefined) addPath(file);
-  }
-  // An assignment's value is expanded too, so it must be readable.
-  for (const assignment of command.assignments) expandWord(assignment.slice(literal(assignment).indexOf("=") + 1));
-  const [name, ...args] = command.words;
-  if (name === undefined) return paths;
-  const program = expandWord(name);
   // A command named by a path is still a path it runs.
-  if (program.includes("/")) addPath(name);
-  for (const { role, word } of programWords(basename(program), args)) {
-    if (role === "path") addPath(word);
-    else if (role === "data") expandWord(word);
-    else if (role === "sed-script") paths.push(...sedScriptFiles(expandWord(word)));
-    else if (role === "awk-program") paths.push(...awkProgramFiles(expandWord(word)));
-    else {
+  if (program.includes("/")) addPath(program);
+  for (const { role, text } of programWords(basename(program), args.map((text) => ({ text })))) {
+    if (role === "path") addPath(text);
+    else if (role === "sed-script") paths.push(...sedScriptFiles(text));
+    else if (role === "awk-program") paths.push(...awkProgramFiles(text));
+    else if (role === "sed-script-if-bsd") {
       try {
-        paths.push(...sedScriptFiles(expandWord(word)));
+        paths.push(...sedScriptFiles(text));
       } catch (error) {
         // BSD sed refuses a script it can't parse, so it touches nothing.
         if (!(error instanceof UnreadableCommand)) throw error;
@@ -285,29 +286,35 @@ function commandCouldWrite(commands: readonly SimpleCommand[]): boolean {
     if (name !== undefined && !READ_ONLY_PROGRAMS.has(literal(name))) return true;
     return command.redirections.some((redirection) => {
       if (!WRITING_REDIRECTIONS.has(redirection.operator)) return false;
-      const file = redirectionFile(redirection);
-      return file !== undefined && !DEVICE_PATHS.includes(pathCandidate(file) ?? "");
+      const file = redirectionTarget(redirection);
+      return file !== undefined && !DEVICE_PATHS.includes(file);
     });
   });
 }
 
-/// The word a redirection names as a file, or undefined: a heredoc's
-/// delimiter and a here-string are data, and `N>&M`, `N<&M`, `>&-` and `<&-`
-/// duplicate or close a descriptor.
-function redirectionFile({ operator, target }: Redirection): ShellWord | undefined {
+/// The exact file a redirection opens, its target as the shell expands it;
+/// undefined for a heredoc's delimiter and a here-string (data), and for
+/// `N>&M`, `N<&M`, `>&-` and `<&-`, which duplicate or close a descriptor.
+/// Throws when the file can't be named for certain: an unquoted glob, an
+/// expansion that could split or glob, or an empty name.
+function redirectionTarget({ operator, target }: Redirection): string | undefined {
   if (operator === "<<" || operator === "<<-") return undefined;
   if (operator === "<<<") {
-    expandWord(target);
+    expandWord(target, false);
     return undefined;
   }
-  if ((operator === ">&" || operator === "<&") && /^([0-9]+|-)$/.test(literal(target))) return undefined;
-  return target;
+  if (target.some(({ character, quoting }) => quoting === "bare" && /[*?[]/.test(character)))
+    unreadable("a redirection to an unquoted glob");
+  const file = expandWord(target, true);
+  if ((operator === ">&" || operator === "<&") && /^([0-9]+|-)$/.test(file)) return undefined;
+  if (file === "") unreadable("a redirection to an empty name");
+  return file;
 }
 
 /// What a program does with each of its arguments. grep, rg, sed and awk are
 /// read by their options; every other program's non-option operands, and
 /// the value of any --flag=value, are paths.
-function programWords(program: string, args: readonly ShellWord[]): JudgedWord[] {
+function programWords(program: string, args: readonly Argument[]): JudgedWord[] {
   switch (program) {
     case "grep":
     case "egrep":
@@ -321,9 +328,7 @@ function programWords(program: string, args: readonly ShellWord[]): JudgedWord[]
     case "gawk":
       return scriptWords(parseArguments(args, AWK_OPTIONS), "awk-program");
     default:
-      return args
-        .filter((word) => !literal(word).startsWith("-") || literal(word).includes("="))
-        .map((word) => ({ role: "path", word }));
+      return args.filter(({ text }) => !text.startsWith("-") || text.includes("=")).map(asPath);
   }
 }
 
@@ -335,10 +340,10 @@ function searchWords(parsed: ParsedArguments): JudgedWord[] {
     parsed.flags.has("files") ||
     parsed.flags.has("type-list");
   return [
-    ...parsed.values.map(({ kind, word }) => ({ role: OPTION_VALUE_ROLES[kind], word })),
-    ...parsed.operands.map((word, position): JudgedWord => ({
+    ...parsed.values.map(({ kind, argument }) => ({ role: OPTION_VALUE_ROLES[kind], text: argument.text })),
+    ...parsed.operands.map(({ text }, position): JudgedWord => ({
       role: position === 0 && !patternGiven ? "data" : "path",
-      word,
+      text,
     })),
   ];
 }
@@ -346,45 +351,48 @@ function searchWords(parsed: ParsedArguments): JudgedWord[] {
 /// sed and awk: the first operand is the script unless an option gave one;
 /// the other operands are paths.
 function scriptWords(parsed: ParsedArguments, scriptRole: "sed-script" | "awk-program"): JudgedWord[] {
-  const judged: JudgedWord[] = parsed.values.map(({ kind, word }) => ({ role: OPTION_VALUE_ROLES[kind], word }));
+  const judged: JudgedWord[] = parsed.values.map(({ kind, argument }) => ({
+    role: OPTION_VALUE_ROLES[kind],
+    text: argument.text,
+  }));
   const scriptGiven = parsed.values.some(({ kind }) => OPTION_VALUE_ROLES[kind] === scriptRole || kind.endsWith("-file"));
   const [first, ...rest] = parsed.operands;
   if (scriptGiven || first === undefined) return [...judged, ...parsed.operands.map(asPath)];
-  judged.push({ role: scriptRole, word: first }, ...rest.map(asPath));
+  judged.push({ role: scriptRole, text: first.text }, ...rest.map(asPath));
   if (parsed.unclaimedSuffix === first && rest[0] !== undefined)
-    judged.push({ role: "sed-script-if-bsd", word: rest[0] });
+    judged.push({ role: "sed-script-if-bsd", text: rest[0].text });
   return judged;
 }
 
-function asPath(word: ShellWord): JudgedWord {
-  return { role: "path", word };
+function asPath({ text }: Argument): JudgedWord {
+  return { role: "path", text };
 }
 
 /// Splits a program's arguments into option values, operands and bare long
 /// flags. Options may come anywhere before `--`; a clustered short option
-/// that takes a value takes the rest of the cluster, or the next word.
-function parseArguments(args: readonly ShellWord[], grammar: OptionGrammar): ParsedArguments {
-  const values: Array<{ kind: OptionValue; word: ShellWord }> = [];
-  const operands: ShellWord[] = [];
+/// that takes a value takes the rest of the cluster, or the next argument.
+function parseArguments(args: readonly Argument[], grammar: OptionGrammar): ParsedArguments {
+  const values: Array<{ kind: OptionValue; argument: Argument }> = [];
+  const operands: Argument[] = [];
   const flags = new Set<string>();
-  let unclaimedSuffix: ShellWord | undefined;
+  let unclaimedSuffix: Argument | undefined;
   let optionsEnded = false;
   for (let index = 0; index < args.length; index += 1) {
-    const word = args[index];
+    const argument = args[index];
     const next = args[index + 1];
-    const text = literal(word);
+    const { text } = argument;
     const takeNext = (kind: OptionValue): void => {
       if (next === undefined) return;
-      values.push({ kind, word: next });
+      values.push({ kind, argument: next });
       index += 1;
     };
-    if (optionsEnded || text === "-" || !text.startsWith("-")) operands.push(word);
+    if (optionsEnded || text === "-" || !text.startsWith("-")) operands.push(argument);
     else if (text === "--") optionsEnded = true;
     else if (text.startsWith("--")) {
       const equals = text.indexOf("=");
       const name = text.slice(2, equals < 0 ? undefined : equals);
       const kind = grammar.long.get(name) ?? (equals < 0 ? undefined : grammar.longAttached.get(name));
-      if (equals >= 0) values.push({ kind: kind ?? "path", word: word.slice(equals + 1) });
+      if (equals >= 0) values.push({ kind: kind ?? "path", argument: { text: text.slice(equals + 1) } });
       else if (kind !== undefined) takeNext(kind);
       else flags.add(name);
     } else {
@@ -392,37 +400,42 @@ function parseArguments(args: readonly ShellWord[], grammar: OptionGrammar): Par
       while (at < text.length && !grammar.short.has(text[at])) at += 1;
       const kind = grammar.short.get(text[at] ?? "");
       if (kind === undefined) {
-        if (text.includes("=")) values.push({ kind: "path", word: word.slice(text.indexOf("=") + 1) });
-      } else if (at + 1 < text.length) values.push({ kind, word: word.slice(at + 1) });
+        if (text.includes("=")) values.push({ kind: "path", argument: { text: text.slice(text.indexOf("=") + 1) } });
+      } else if (at + 1 < text.length) values.push({ kind, argument: { text: text.slice(at + 1) } });
       else if (kind !== "suffix") takeNext(kind);
-      // A bare -i takes the next word as its backup suffix only when that
-      // word is empty or starts with a dot (BSD sed's `-i ''` and `-i .bak`).
-      else if (next !== undefined && /^(\.|$)/.test(literal(next))) takeNext(kind);
+      // A bare -i takes the next argument as its backup suffix only when it
+      // is empty or starts with a dot (BSD sed's `-i ''` and `-i .bak`).
+      else if (next !== undefined && /^(\.|$)/.test(next.text)) takeNext(kind);
       else unclaimedSuffix = next;
     }
   }
   return { values, operands, flags, unclaimedSuffix };
 }
 
-/// A word that names a path, expanded; the value of a --flag=value word
-/// counts. A bare name is a path in the working folder.
-function pathCandidate(word: ShellWord): string | undefined {
-  const text = literal(word);
-  const value = text.startsWith("-") && text.includes("=") ? word.slice(text.indexOf("=") + 1) : word;
-  if (value.length === 0 || literal(value).includes("://")) return undefined;
-  const expanded = expandWord(value);
-  // A glob is judged by the folder it searches.
-  const glob = expanded.search(/[*?[]/);
-  return glob < 0 ? expanded : dirname(expanded.slice(0, glob) + "x");
+/// An expanded argument judged as a path; the value of a --flag=value
+/// argument counts (with a leading `~` taken as home). A bare name is a path
+/// in the working folder; a glob is judged by the folder it searches.
+function pathCandidate(text: string): string | undefined {
+  const optionValue = text.startsWith("-") && text.includes("=");
+  let value = optionValue ? text.slice(text.indexOf("=") + 1) : text;
+  if (value === "" || value.includes("://")) return undefined;
+  if (optionValue && (value === "~" || value.startsWith("~/"))) value = homedir() + value.slice(1);
+  const glob = value.search(/[*?[]/);
+  return glob < 0 ? value : dirname(value.slice(0, glob) + "x");
 }
 
 /// A word's text after the shell's expansions: `~` (unquoted, starting the
-/// word) and a set `$NAME` or `${NAME}` (unquoted or double-quoted). Throws
-/// for any other expansion. Single-quoted and escaped text is literal.
-function expandWord(word: ShellWord): string {
+/// word) and a set `$NAME` or `${NAME}` (unquoted or double-quoted), whose
+/// name runs only within the quoting it was written in. Throws for any
+/// other expansion; single-quoted and escaped text is literal. Where the
+/// shell then splits the word into fields (`splitsIntoFields`: a command's
+/// words and redirection targets), also throws when that could change the
+/// word's boundaries: an unquoted value with a blank or glob character, a
+/// brace expansion, or a wholly unquoted word that expands to nothing.
+function expandWord(word: ShellWord, splitsIntoFields: boolean): string {
   let expanded = "";
   for (let index = 0; index < word.length; index += 1) {
-    const { character, quoting } = word[index];
+    const { character, quoting, segment } = word[index];
     if (quoting === "single" || quoting === "escaped") expanded += character;
     else if (character === "~" && index === 0 && quoting === "bare" && (word.length === 1 || word[1].character === "/"))
       expanded += homedir();
@@ -430,15 +443,24 @@ function expandWord(word: ShellWord): string {
     else if (character !== "$") expanded += character;
     else {
       let rest = "";
-      for (let ahead = index + 1; ahead < word.length && word[ahead].quoting !== "single" && word[ahead].quoting !== "escaped"; ahead += 1)
+      for (let ahead = index + 1; ahead < word.length; ahead += 1) {
+        if (word[ahead].segment !== segment || word[ahead].quoting !== quoting) break;
         rest += word[ahead].character;
+      }
       const name = /^\{([A-Za-z_][A-Za-z0-9_]*)\}/.exec(rest) ?? /^([A-Za-z_][A-Za-z0-9_]*)/.exec(rest);
       const value = name === null ? undefined : process.env[name[1]];
       if (name === null || value === undefined) unreadable("a $ expansion that isn't a set variable");
+      if (splitsIntoFields && quoting === "bare" && /[\s*?[]/.test(value))
+        unreadable("an unquoted expansion that could split or glob");
       expanded += value;
       index += name[0].length;
     }
   }
+  if (splitsIntoFields && word.length > 0 && expanded === "" && word.every(({ quoting }) => quoting === "bare"))
+    unreadable("an unquoted expansion that leaves no word");
+  // Quoted characters can't open, separate or close a brace expansion.
+  const unquoted = word.map(({ character, quoting }) => (quoting === "bare" ? character : "\u0000")).join("");
+  if (splitsIntoFields && /(^|[^$])\{[^{}]*(,|\.\.)[^{}]*\}/.test(unquoted)) unreadable("a brace expansion");
   return expanded;
 }
 
@@ -456,9 +478,11 @@ function shellTokens(command: string): ShellToken[] {
   // Whether any quote or backslash was written in the word, even one that
   // left no character (`""`, `''`): it makes a heredoc delimiter quoted.
   let wordQuoted = false;
+  // Numbers each quoted or unquoted run: every quote opens and closes one.
+  let segment = 0;
   let delimiterStripsTabs: boolean | undefined;
   const add = (character: string, quoting: Quoting): void => {
-    (word ??= []).push({ character, quoting });
+    (word ??= []).push({ character, quoting, segment });
   };
   const endWord = (): void => {
     if (word === undefined) return;
@@ -478,12 +502,16 @@ function shellTokens(command: string): ShellToken[] {
       if (end < 0) unreadable("an unterminated quote");
       word ??= [];
       wordQuoted = true;
+      segment += 1;
       for (let quoted = index + 1; quoted < end; quoted += 1) add(command[quoted], "single");
+      segment += 1;
       index = end;
     } else if (character === '"') {
       word ??= [];
       wordQuoted = true;
+      segment += 1;
       index = doubleQuoted(command, index + 1, add);
+      segment += 1;
     } else if (character === "\\") {
       if (next !== "\n") {
         add(next ?? "\\", "escaped");
@@ -542,19 +570,24 @@ function doubleQuoted(command: string, start: number, add: (character: string, q
 
 /// Skips the bodies of the heredocs opened on the line just ended, from
 /// `start`; returns where the next line starts. A body is data and runs to
-/// its delimiter line; one under an unquoted delimiter is expanded like
-/// double-quoted text, so it must be readable.
+/// its delimiter line. Under an unquoted delimiter a backslash-newline joins
+/// two lines before the delimiter is looked for, and each line is expanded
+/// like double-quoted text, so it must be readable.
 function skipHeredocBodies(command: string, start: number, heredocs: readonly Heredoc[]): number {
   let lineStart = start;
   for (const heredoc of heredocs) {
     for (;;) {
       if (lineStart > command.length) unreadable("an unterminated heredoc");
-      const newline = command.indexOf("\n", lineStart);
-      const lineEnd = newline < 0 ? command.length : newline;
-      const line = command.slice(lineStart, lineEnd);
-      lineStart = lineEnd + 1;
+      let newline = command.indexOf("\n", lineStart);
+      let line = command.slice(lineStart, newline < 0 ? command.length : newline);
+      lineStart = (newline < 0 ? command.length : newline) + 1;
+      while (heredoc.expands && newline >= 0 && /(^|[^\\])(\\\\)*\\$/.test(line)) {
+        newline = command.indexOf("\n", lineStart);
+        line = line.slice(0, -1) + command.slice(lineStart, newline < 0 ? command.length : newline);
+        lineStart = (newline < 0 ? command.length : newline) + 1;
+      }
       if ((heredoc.stripTabs ? line.replace(/^\t+/, "") : line) === heredoc.delimiter) break;
-      if (heredoc.expands) expandWord(heredocLine(line));
+      if (heredoc.expands) expandWord(heredocLine(line), false);
       if (newline < 0) unreadable("an unterminated heredoc");
     }
   }
@@ -569,9 +602,9 @@ function heredocLine(line: string): ShellWord {
   for (let index = 0; index < line.length; index += 1) {
     const next = line[index + 1];
     if (line[index] === "\\" && next !== undefined && "$`\\".includes(next)) {
-      word.push({ character: next, quoting: "escaped" });
+      word.push({ character: next, quoting: "escaped", segment: 0 });
       index += 1;
-    } else word.push({ character: line[index], quoting: "double" });
+    } else word.push({ character: line[index], quoting: "double", segment: 0 });
   }
   return word;
 }
@@ -711,8 +744,9 @@ function sedScriptFiles(script: string): string[] {
 }
 
 /// The files an awk program names: a print or printf redirected with `>` or
-/// `>>` to a string, and getline from a string. Throws for a pipe, system(),
-/// a gawk @ directive, and output redirected to anything but a plain string.
+/// `>>` to a string, and getline's input from a string. Throws for a pipe,
+/// system(), a gawk @ directive, and input or output redirected to anything
+/// but a plain string.
 function awkProgramFiles(program: string): string[] {
   const files: string[] = [];
   let at = 0;
@@ -720,23 +754,12 @@ function awkProgramFiles(program: string): string[] {
   let depth = 0;
   let printDepth: number | undefined;
   const skipBlanks = (): void => {
-    while (program[at] === " " || program[at] === "\t") at += 1;
+    at = skipAwkBlanks(program, at);
   };
-  const stringLiteral = (): { readonly text: string; readonly escaped: boolean } => {
-    let text = "";
-    let escaped = false;
-    for (at += 1; at < program.length && program[at] !== "\n"; at += 1) {
-      if (program[at] === '"') {
-        at += 1;
-        return { text, escaped };
-      }
-      if (program[at] === "\\") {
-        escaped = true;
-        at += 1;
-      }
-      text += program[at] ?? "";
-    }
-    unreadable("an unterminated awk string");
+  const stringLiteral = (): AwkString => {
+    const string = awkString(program, at);
+    at = string.end;
+    return string;
   };
   const skipRegex = (): void => {
     for (at += 1; at < program.length && program[at] !== "\n"; at += 1) {
@@ -773,16 +796,10 @@ function awkProgramFiles(program: string): string[] {
       if (name === "system" && program[at] === "(") unreadable("awk's system(), which runs a shell command");
       if (name === "print" || name === "printf") printDepth = depth;
       if (name === "getline") {
-        // Looked ahead, not consumed: the target and the string are still
+        // Looked ahead, not consumed: the target and the input are still
         // scanned as usual afterwards.
-        const input = AWK_GETLINE_FROM_STRING.exec(program.slice(at));
-        if (input !== null) {
-          const resume = at;
-          at += input[0].length;
-          const { text, escaped } = stringLiteral();
-          if (!escaped && text !== "") files.push(text);
-          at = resume;
-        }
+        const input = awkGetlineInput(program, at);
+        if (input !== undefined) files.push(input);
       }
       regexAllowed = AWK_REGEX_KEYWORDS.has(name);
     } else if (/[0-9.]/.test(character)) {
@@ -812,6 +829,79 @@ function awkProgramFiles(program: string): string[] {
     }
   }
   return files;
+}
+
+/// An awk string literal: its text (escapes taken as the escaped character),
+/// whether it had any escape, and the index just past its closing quote.
+type AwkString = { readonly text: string; readonly escaped: boolean; readonly end: number };
+
+/// Reads the awk string literal whose opening quote is at `start`.
+function awkString(program: string, start: number): AwkString {
+  let text = "";
+  let escaped = false;
+  for (let at = start + 1; at < program.length && program[at] !== "\n"; at += 1) {
+    if (program[at] === '"') return { text, escaped, end: at + 1 };
+    if (program[at] === "\\") {
+      escaped = true;
+      at += 1;
+    }
+    text += program[at] ?? "";
+  }
+  unreadable("an unterminated awk string");
+}
+
+function skipAwkBlanks(program: string, start: number): number {
+  let at = start;
+  while (program[at] === " " || program[at] === "\t") at += 1;
+  return at;
+}
+
+/// The file a `getline` (ending just before `start`) reads by its input
+/// redirection `getline [target] < file`, or undefined when it has none. In
+/// awk's grammar a `<` right after getline and its target is always that
+/// redirection. Throws when the file isn't a plain string on its own (a
+/// variable, an expression, an escape, a concatenation), since which file it
+/// reads can't be read here.
+function awkGetlineInput(program: string, start: number): string | undefined {
+  let at = skipAwkBlanks(program, awkGetlineTargetEnd(program, skipAwkBlanks(program, start)));
+  if (program[at] !== "<" || program[at + 1] === "=") return undefined;
+  at = skipAwkBlanks(program, at + 1);
+  if (program[at] !== '"') unreadable("awk getline reading a name that isn't a plain string");
+  const input = awkString(program, at);
+  const following = program[skipAwkBlanks(program, input.end)] ?? "";
+  if (input.escaped || input.text === "" || /[A-Za-z0-9_$(".]/.test(following))
+    unreadable("awk getline reading a name it can't read");
+  return input.text;
+}
+
+/// Where getline's optional target, starting at `start`, ends: a variable,
+/// an array element `name[...]`, or a field `$N`, `$name`, `$(...)`.
+function awkGetlineTargetEnd(program: string, start: number): number {
+  let at = start;
+  if (program[at] === "$") {
+    at = skipAwkBlanks(program, at + 1);
+    if (program[at] === "(") return awkBalancedEnd(program, at, "(", ")");
+  }
+  const name = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)/.exec(program.slice(at));
+  if (name === null) return at;
+  at += name[0].length;
+  const subscript = skipAwkBlanks(program, at);
+  return program[subscript] === "[" ? awkBalancedEnd(program, subscript, "[", "]") : at;
+}
+
+/// The index just past the `close` matching the `open` at `start`, skipping
+/// strings. Throws when it isn't closed on the same line.
+function awkBalancedEnd(program: string, start: number, open: string, close: string): number {
+  let depth = 0;
+  for (let at = start; at < program.length && program[at] !== "\n"; at += 1) {
+    if (program[at] === '"') at = awkString(program, at).end - 1;
+    else if (program[at] === open) depth += 1;
+    else if (program[at] === close) {
+      depth -= 1;
+      if (depth === 0) return at + 1;
+    }
+  }
+  unreadable("an unterminated awk expression");
 }
 
 /// The index of the `]` closing the bracket expression opened at `start`; a
@@ -855,7 +945,8 @@ function ownedAdditionalDirectories(cwd: string): string[] {
     for (const entry of granted) {
       if (typeof entry !== "string") continue;
       try {
-        directories.push(resolve(base, expandWord([...entry].map((character) => ({ character, quoting: "bare" })))));
+        const word = [...entry].map((character) => ({ character, quoting: "bare" as const, segment: 0 }));
+        directories.push(resolve(base, expandWord(word, false)));
       } catch (error) {
         if (!(error instanceof UnreadableCommand)) throw error;
       }

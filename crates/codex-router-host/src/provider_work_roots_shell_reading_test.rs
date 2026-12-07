@@ -4,7 +4,7 @@
 //! scanned for the files it touches. Oracle for every case: the design's
 //! proof table, rows 1 to 20, and its three properties.
 
-use super::{Answered, HookRig, answer, bash_call, rig};
+use super::{Answered, HookRig, answer, answer_with_env, bash_call, rig};
 use hegel::generators as gs;
 use std::path::Path;
 
@@ -311,6 +311,150 @@ fn every_expanded_position_fails_closed_on_what_it_cannot_expand() {
         // Assert
         assert_eq!(answered, Answered::Nothing, "no answer: {command}");
     }
+}
+
+/// Rule 4 (the Reviewer's finding 1 on aa1210509): getline's input must be
+/// a plain string on its own, after any target (a nested subscript
+/// included); a variable, an escaped string or a concatenation can't be read
+/// and asks, while a comparison stays data.
+#[test]
+fn awk_getline_input_that_is_not_a_plain_string_asks() {
+    // Arrange
+    let rig = rig();
+    let marker = rig.outside.join("marker").display().to_string();
+    let unreadable = [
+        format!("awk 'BEGIN {{ f = \"{marker}\"; getline < f }}'"),
+        "awk 'BEGIN { getline line < \"a\\tb\" }'".to_owned(),
+        "awk 'BEGIN { getline < \"dir/\" name }'".to_owned(),
+    ];
+    let nested = format!("awk 'BEGIN {{ getline a[b[1]] < \"{marker}\" }}'");
+    let comparison = "awk 'BEGIN { if (x < y) print \"ok\" }'";
+
+    // Act
+    let reasons = unreadable
+        .iter()
+        .map(|command| (command, ask_reason(&rig, &rig.inside, command)))
+        .collect::<Vec<_>>();
+    let nested_reason = ask_reason(&rig, &rig.inside, &nested);
+    let compared = answered_in(&rig, &rig.inside, comparison);
+
+    // Assert
+    for (command, reason) in reasons {
+        assert!(reason.contains(UNREADABLE), "{command}: {reason}");
+    }
+    assert!(
+        nested_reason.contains(&marker) && nested_reason.contains(OUTSIDE_THE_ROOTS),
+        "{nested}: {nested_reason}"
+    );
+    assert_eq!(compared, Answered::Nothing, "{comparison}");
+}
+
+/// Rule 2 (the Reviewer's finding 2 on aa1210509): a redirection opens
+/// exactly its expanded target. A URL-like name is still a file, an unquoted
+/// glob can't be read, a quoted one is a literal name, and an expanded
+/// descriptor number duplicates a descriptor.
+#[test]
+fn a_redirection_opens_exactly_its_expanded_target() {
+    // Arrange
+    let rig = rig();
+    let variables = [("DESCRIPTOR_X", "1")];
+
+    // Act
+    let url_like = ask_reason(&rig, &rig.inside, "echo hi > ../outside/a://b");
+    let glob = ask_reason(&rig, &rig.inside, "echo hi > out*");
+    let quoted_glob = answered_in(&rig, &rig.inside, "echo hi > 'out*'");
+    let descriptor = answer_with_env(
+        &rig,
+        std::slice::from_ref(&rig.inside),
+        &bash_call(&rig.outside, "ls 2>&$DESCRIPTOR_X"),
+        &variables,
+    );
+
+    // Assert
+    assert!(url_like.contains(OUTSIDE_THE_ROOTS), "{url_like}");
+    assert!(glob.contains(UNREADABLE), "{glob}");
+    assert_eq!(quoted_glob, Answered::Nothing, "a quoted glob is a name");
+    assert_eq!(descriptor, Answered::Nothing, "2>&$DESCRIPTOR_X duplicates");
+}
+
+/// Rules 1 and 3 (the Reviewer's finding 3 on aa1210509): every word is
+/// expanded before a program reads it, a variable name ends at its quoting,
+/// and an expansion that could change the arguments (an unquoted value that
+/// splits or globs, an unquoted empty word, a brace expansion, an unset
+/// variable in an option) asks.
+#[test]
+fn arguments_are_expanded_with_their_quoting_before_programs_read_them() {
+    // Arrange
+    let rig = rig();
+    let marker = rig.outside.join("marker").display().to_string();
+    let variables = [
+        ("QUOTED_X", "x"),
+        ("SPLIT_X", "a b"),
+        ("GLOB_X", "*"),
+        ("EMPTY_X", ""),
+        ("PATTERN_OPTION_X", "-e"),
+    ];
+    let readable = [
+        "printf '%s\\n' $QUOTED_X\"bar\"".to_owned(),
+        "printf '%s\\n' \"$QUOTED_X\"'bar'".to_owned(),
+        "cat \"$SPLIT_X\"".to_owned(),
+        format!("grep $PATTERN_OPTION_X {marker} src"),
+    ];
+    let unreadable = [
+        "cat $SPLIT_X",
+        "cat $GLOB_X",
+        "sed $EMPTY_X 'w x' notes.md",
+        "cp a.txt {../outside/b,c}",
+        "ls -l$UNSET_VAR_X",
+    ];
+    let judged = |command: &str| {
+        answer_with_env(
+            &rig,
+            std::slice::from_ref(&rig.inside),
+            &bash_call(&rig.inside, command),
+            &variables,
+        )
+    };
+
+    for command in &readable {
+        // Act
+        let answered = judged(command);
+
+        // Assert
+        assert_eq!(answered, Answered::Nothing, "no answer: {command}");
+    }
+    for command in unreadable {
+        // Act
+        let answered = judged(command);
+
+        // Assert
+        let Answered::Ask(reason) = answered else {
+            panic!("asks: {command}");
+        };
+        assert!(reason.contains(UNREADABLE), "{command}: {reason}");
+    }
+}
+
+/// Rule 2 (the Reviewer's finding 4 on aa1210509): an unquoted heredoc joins
+/// a backslash-newline before it looks for its delimiter and expands a line;
+/// a quoted one keeps both lines, so the same text never ends it.
+#[test]
+fn an_unquoted_heredoc_joins_continued_lines_before_its_delimiter() {
+    // Arrange
+    let rig = rig();
+    let continued_delimiter = "cat <<EOF\nok\nE\\\nOF";
+    let continued_expansion = "cat <<EOF\n$\\\nHOME\nEOF";
+    let quoted_control = "cat <<'EOF'\nok\nE\\\nOF";
+
+    // Act
+    let delimiter = answered_in(&rig, &rig.inside, continued_delimiter);
+    let expansion = answered_in(&rig, &rig.inside, continued_expansion);
+    let control = ask_reason(&rig, &rig.inside, quoted_control);
+
+    // Assert
+    assert_eq!(delimiter, Answered::Nothing, "{continued_delimiter}");
+    assert_eq!(expansion, Answered::Nothing, "{continued_expansion}");
+    assert!(control.contains("an unterminated heredoc"), "{control}");
 }
 
 /// Commands that name only paths inside the rig's root.
