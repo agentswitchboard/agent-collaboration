@@ -2,9 +2,189 @@
 mod message_backend_fixture;
 use collaboration_protocol::{DeliveryClientReceipt, MessageDelivery, NativeSendAcceptance};
 use message_backend_fixture::{
-    MessageScenario, NativeReply, NativeStep, exercise, outcome_data, read,
+    MessageScenario, NativeReply, NativeStep, exercise, exercise_host_text, outcome_data, read,
 };
 use serde_json::json;
+
+/// An inbox notice: Host-composed text with no router link for the link check to find.
+const NOTICE: &str = "You have 1 new message. Read them with message_inbox.";
+
+#[tokio::test]
+async fn host_text_without_a_router_link_starts_an_idle_thread() {
+    let (result, requests) = exercise_host_text(
+        MessageScenario {
+            delivery: MessageDelivery::Auto,
+            steps: vec![
+                read("idle"),
+                NativeStep {
+                    method: "turn/start",
+                    reply: NativeReply::Result(json!({"turn":{"id":"notice-turn"}})),
+                },
+            ],
+        },
+        NOTICE,
+    )
+    .await
+    .unwrap();
+    let receipt = result.unwrap();
+    assert!(matches!(
+        receipt.client,
+        Some(DeliveryClientReceipt::CodexAppServer(
+            collaboration_protocol::NativeSendReceipt {
+                acceptance: NativeSendAcceptance::NativeInputAccepted { .. },
+                ..
+            }
+        ))
+    ));
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1]["params"].to_string().contains(NOTICE));
+}
+
+#[tokio::test]
+async fn host_text_steers_the_exact_active_turn() {
+    let (result, requests) = exercise_host_text(
+        MessageScenario {
+            delivery: MessageDelivery::Auto,
+            steps: vec![
+                read("active"),
+                NativeStep {
+                    method: "thread/turns/list",
+                    reply: NativeReply::Result(
+                        json!({"data":[{"id":"active-turn","status":"inProgress"}],"nextCursor":null,"backwardsCursor":null}),
+                    ),
+                },
+                NativeStep {
+                    method: "turn/steer",
+                    reply: NativeReply::Result(json!({"turnId":"active-turn"})),
+                },
+            ],
+        },
+        NOTICE,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome_data(result).unwrap()["kind"], "steered");
+    assert_eq!(requests[2]["params"]["expectedTurnId"], "active-turn");
+    assert!(requests[2]["params"].to_string().contains(NOTICE));
+}
+
+/// An active thread, its exact in-progress turn, then `reply` to the `turn/steer` request.
+fn active_steer(reply: NativeReply) -> Vec<NativeStep> {
+    vec![
+        read("active"),
+        NativeStep {
+            method: "thread/turns/list",
+            reply: NativeReply::Result(
+                json!({"data":[{"id":"active-turn","status":"inProgress"}],"nextCursor":null,"backwardsCursor":null}),
+            ),
+        },
+        NativeStep {
+            method: "turn/steer",
+            reply,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn host_text_steer_that_codex_rejects_is_a_typed_turn_steer_refusal() {
+    let (result, requests) = exercise_host_text(
+        MessageScenario {
+            delivery: MessageDelivery::Steer,
+            steps: active_steer(NativeReply::Reject),
+        },
+        NOTICE,
+    )
+    .await
+    .unwrap();
+    let outcome = outcome_data(result).unwrap();
+    assert_eq!(outcome["kind"], "rejected");
+    assert_eq!(outcome["nativeFailure"]["operation"], "turn/steer");
+    assert_eq!(outcome["nativeFailure"]["stage"], "steer");
+    assert_eq!(outcome["nativeFailure"]["cause"], "nativeRejected");
+    assert_eq!(outcome["nativeFailure"]["submission"], "rejected");
+    assert_eq!(requests.len(), 3, "no retry after the steer refusal");
+}
+
+#[tokio::test]
+async fn host_text_steer_whose_active_turn_already_ended_is_a_typed_missing_turn_refusal() {
+    let (result, requests) = exercise_host_text(
+        MessageScenario {
+            delivery: MessageDelivery::Steer,
+            steps: vec![
+                read("active"),
+                NativeStep {
+                    method: "thread/turns/list",
+                    reply: NativeReply::Result(
+                        json!({"data":[{"id":"ended-turn","status":"completed"}],"nextCursor":null,"backwardsCursor":null}),
+                    ),
+                },
+            ],
+        },
+        NOTICE,
+    )
+    .await
+    .unwrap();
+    let outcome = outcome_data(result).unwrap();
+    assert_eq!(outcome["kind"], "rejected");
+    assert_eq!(outcome["nativeFailure"]["operation"], "thread/turns/list");
+    assert_eq!(outcome["nativeFailure"]["stage"], "steer");
+    assert_eq!(outcome["nativeFailure"]["cause"], "missingActiveTurn");
+    assert_eq!(outcome["nativeFailure"]["submission"], "notDispatched");
+    assert_eq!(requests.len(), 2, "no steer is sent without an active turn");
+}
+
+#[tokio::test]
+async fn host_text_steer_with_a_malformed_receipt_stays_unknown() {
+    let (result, requests) = exercise_host_text(
+        MessageScenario {
+            delivery: MessageDelivery::Steer,
+            steps: active_steer(NativeReply::Result(json!({}))),
+        },
+        NOTICE,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome_data(result).unwrap()["kind"], "unknown");
+    assert_eq!(requests.len(), 3);
+}
+
+#[tokio::test]
+async fn host_text_steer_on_an_idle_thread_is_not_submitted() {
+    let (result, requests) = exercise_host_text(
+        MessageScenario {
+            delivery: MessageDelivery::Steer,
+            steps: vec![read("idle")],
+        },
+        NOTICE,
+    )
+    .await
+    .unwrap();
+    let outcome = outcome_data(result).unwrap();
+    assert_eq!(outcome["kind"], "notSubmitted");
+    assert_eq!(outcome["reason"], "noActiveTurn");
+    assert_eq!(requests.len(), 1);
+}
+
+#[tokio::test]
+async fn host_text_with_a_lost_start_receipt_is_unknown_and_never_replayed() {
+    let (result, requests) = exercise_host_text(
+        MessageScenario {
+            delivery: MessageDelivery::Auto,
+            steps: vec![
+                read("idle"),
+                NativeStep {
+                    method: "turn/start",
+                    reply: NativeReply::Disconnect,
+                },
+            ],
+        },
+        NOTICE,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome_data(result).unwrap()["kind"], "unknown");
+    assert_eq!(requests.len(), 2);
+}
 
 #[tokio::test]
 async fn explicit_queue_rejects_unloaded_without_resume_or_enqueue() {
