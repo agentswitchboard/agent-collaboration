@@ -369,47 +369,17 @@
     },
     {
       "id": "G13",
-      "title": "unproven or provider route admission",
+      "title": "provider route admission",
       "removals": [
-        {
-          "site": "unproven owner-only route",
-          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "                (Raise::UnprovenCall { .. }, ProviderSessionAvailability::SessionFree)\n                    if routing == ApprovalRouting::Owner => {}",
-          "replace": "                (Raise::UnprovenCall { .. }, ProviderSessionAvailability::SessionFree)\n                    if true => {}",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_reducer::an_unproven_call_routed_to_a_parent_is_an_invalid_initial_route",
-          "expectedFailureSignal": "an unproven call routed to a parent was admitted"
-        },
         {
           "site": "provider session ended",
           "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "                    ProviderSessionAvailability::NotAvailable,\n                ) => {\n                    return reply(state, ApprovalReceipt::Raise(RaiseReply::SessionEnded {}));\n                }",
-          "replace": "                    ProviderSessionAvailability::NotAvailable,\n                ) => {}",
+          "find": "                ProviderSessionAvailability::NotAvailable => {\n                    return reply(state, ApprovalReceipt::Raise(RaiseReply::SessionEnded {}));\n                }",
+          "replace": "                ProviderSessionAvailability::NotAvailable => {}",
           "package": "fleet-approvals",
           "testTarget": "integration",
-          "testSelector": "approval_store_guards::an_ended_parent_remains_destination_but_cannot_act",
-          "expectedFailureSignal": "a raise routed to an ended parent was not refused as session ended"
-        },
-        {
-          "site": "unproven call with a provider session availability",
-          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "                ) => {\n                    return Err(TransitionError::Domain(\n                        ApprovalRefusal::InvalidInitialRoute,\n                    ));\n                }\n            }\n            if admission.outstanding",
-          "replace": "                ) => {\n                    if !matches!(&raise, Raise::UnprovenCall { .. }) {\n                        return Err(TransitionError::Domain(\n                            ApprovalRefusal::InvalidInitialRoute,\n                        ));\n                    }\n                }\n            }\n            if admission.outstanding",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_reducer::a_raise_whose_family_disagrees_with_its_session_availability_is_an_invalid_route",
-          "expectedFailureSignal": "a raise family that disagrees with session availability Live was admitted"
-        },
-        {
-          "site": "provider family without a session",
-          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "                ) => {\n                    return Err(TransitionError::Domain(\n                        ApprovalRefusal::InvalidInitialRoute,\n                    ));\n                }\n            }\n            if admission.outstanding",
-          "replace": "                ) => {\n                    if matches!(&raise, Raise::UnprovenCall { .. }) {\n                        return Err(TransitionError::Domain(\n                            ApprovalRefusal::InvalidInitialRoute,\n                        ));\n                    }\n                }\n            }\n            if admission.outstanding",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_reducer::a_raise_whose_family_disagrees_with_its_session_availability_is_an_invalid_route",
-          "expectedFailureSignal": "a raise family that disagrees with session availability SessionFree was admitted"
+          "testSelector": "scope::ending_one_session_settles_its_whole_batch_and_rejects_an_unavailable_first_raise",
+          "expectedFailureSignal": "a first raise from an unavailable provider session was not refused as session ended"
         }
       ]
     },
@@ -430,7 +400,7 @@
         {
           "site": "reducer self-parent",
           "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "            if let Some(parent) = saved.destinations.current_session()\n                && saved.raise.requesting_session() == Some(&parent.session_id)\n            {\n                return Err(TransitionError::Domain(\n                    ApprovalRefusal::InvalidInitialRoute,\n                ));\n            }\n",
+          "find": "            if let Some(parent) = saved.destinations.current_session()\n                && saved.raise.requesting_session() == &parent.session_id\n            {\n                return Err(TransitionError::Domain(\n                    ApprovalRefusal::InvalidInitialRoute,\n                ));\n            }\n",
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
@@ -629,47 +599,17 @@
     },
     {
       "id": "G18",
-      "title": "stopped marker digest and family",
+      "title": "stopped marker digest",
       "removals": [
         {
           "site": "marker raise digest",
           "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "            let result = if contents_digest == &digest && stop_cause_matches_raise(*cause, &raise) {",
-          "replace": "            let result = if true && stop_cause_matches_raise(*cause, &raise) {",
+          "find": "            let result = if contents_digest == &digest {",
+          "replace": "            let result = if true {",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
           "expectedFailureSignal": "a raise with other contents was answered by the stop marker"
-        },
-        {
-          "site": "marker raise family",
-          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "            let result = if contents_digest == &digest && stop_cause_matches_raise(*cause, &raise) {",
-          "replace": "            let result = if contents_digest == &digest && true {",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "unproven_call_lifecycle::local_refusal_markers_reject_the_other_family_even_at_the_same_digest",
-          "expectedFailureSignal": "a raise from another family was answered by the stop marker"
-        },
-        {
-          "site": "raise family function",
-          "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
-          "find": "    is_parked_stop_cause(cause) == parked",
-          "replace": "    true",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "unproven_call_lifecycle::local_refusal_markers_reject_the_other_family_even_at_the_same_digest",
-          "expectedFailureSignal": "a raise from another family was answered by the stop marker"
-        },
-        {
-          "site": "marker cause function",
-          "file": "crates/fleet-approvals/src/approval_lifecycle_admission.rs",
-          "find": "    is_parked_stop_cause(stored) == is_parked_stop_cause(incoming)",
-          "replace": "    true",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "unproven_call_lifecycle::stop_markers_replay_only_inside_their_original_stop_family",
-          "expectedFailureSignal": "a stop from another family replayed the stop marker"
         }
       ]
     },
@@ -747,22 +687,12 @@
         {
           "site": "marker stop digest",
           "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "        } if contents_digest == digest && stop_marker_matches_cause(*stored_cause, cause) => reply(",
-          "replace": "        } if true && stop_marker_matches_cause(*stored_cause, cause) => reply(",
+          "find": "        } if contents_digest == digest => reply(",
+          "replace": "        } if true => reply(",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "lifecycle::stop_marker_binds_contents_and_deadline_wins_a_matching_waiting_stop",
           "expectedFailureSignal": "a stop with other contents replayed the stop marker"
-        },
-        {
-          "site": "marker stop family",
-          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "        } if contents_digest == digest && stop_marker_matches_cause(*stored_cause, cause) => reply(",
-          "replace": "        } if contents_digest == digest && true => reply(",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "unproven_call_lifecycle::stop_markers_replay_only_inside_their_original_stop_family",
-          "expectedFailureSignal": "a stop from another family replayed the stop marker"
         }
       ]
     },
@@ -773,21 +703,11 @@
         {
           "site": "waiting stop digest",
           "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "        ApprovalState::Waiting { saved }\n            if &saved.contents_digest == digest\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
-          "replace": "        ApprovalState::Waiting { saved }\n            if true\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
+          "find": "        ApprovalState::Waiting { saved } if &saved.contents_digest == digest => {",
+          "replace": "        ApprovalState::Waiting { saved } if true => {",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_reducer::a_stop_with_other_contents_neither_ends_a_waiting_request_nor_closes_an_owed_ending",
-          "expectedFailureSignal": "is a reply: Domain(InvalidRetainedEnding)"
-        },
-        {
-          "site": "waiting stop family",
-          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "        ApprovalState::Waiting { saved }\n            if &saved.contents_digest == digest\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
-          "replace": "        ApprovalState::Waiting { saved }\n            if &saved.contents_digest == digest\n                && true =>",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_reducer::a_provider_stop_cannot_end_a_waiting_unproven_call_with_the_same_digest",
           "expectedFailureSignal": "is a reply: Domain(InvalidRetainedEnding)"
         },
         {
@@ -809,22 +729,12 @@
         {
           "site": "ended stop digest",
           "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "        ApprovalState::Ended { saved, closed }\n            if &saved.contents_digest == digest\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
-          "replace": "        ApprovalState::Ended { saved, closed }\n            if true\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
+          "find": "        ApprovalState::Ended { saved, closed } if &saved.contents_digest == digest => {",
+          "replace": "        ApprovalState::Ended { saved, closed } if true => {",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_reducer::a_stop_with_other_contents_neither_ends_a_waiting_request_nor_closes_an_owed_ending",
           "expectedFailureSignal": "a stop with other contents closed an owed ending"
-        },
-        {
-          "site": "ended stop family",
-          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "        ApprovalState::Ended { saved, closed }\n            if &saved.contents_digest == digest\n                && stop_cause_matches_raise(cause, &saved.raise) =>",
-          "replace": "        ApprovalState::Ended { saved, closed }\n            if &saved.contents_digest == digest\n                && true =>",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_reducer::a_provider_stop_cannot_close_an_owed_unproven_call_ending_with_the_same_digest",
-          "expectedFailureSignal": "a provider-family stop closed an owed unproven-call ending"
         },
         {
           "site": "owed stop closes delivery",
@@ -1559,7 +1469,7 @@
     },
     {
       "id": "G40",
-      "title": "session cannot decide unproven",
+      "title": "session decisions that need a person",
       "removals": [
         {
           "site": "a person is required only before the deadline",
@@ -1570,16 +1480,6 @@
           "testTarget": "integration",
           "testSelector": "guard_witness_session_reads::a_late_decision_needing_a_person_times_out_instead",
           "expectedFailureSignal": "a late decision needing a person asked for a person instead of timing out"
-        },
-        {
-          "site": "unproven answer needs person",
-          "file": "crates/fleet-approvals/src/approval_store_parent_decisions.rs",
-          "find": "        if matches!(request.value, Answer::UnprovenCall { .. }) {\n            return Ok(SessionDecisionApply::PersonRequired);\n        }\n",
-          "replace": "",
-          "package": "collaboration-central-tokio",
-          "testTarget": "integration",
-          "testSelector": "workspace_link::approval_calls::parent_approval_calls::decide_held_requires_person",
-          "expectedFailureSignal": "left: Invalid { reason: WrongKind }"
         },
         {
           "site": "waiting request needs person",
@@ -1936,31 +1836,6 @@
           "testTarget": "integration",
           "testSelector": "workspace_link::approval_calls::parent_approval_calls::ended_next_parent_retains_the_pass",
           "expectedFailureSignal": "left: PassedOn { to: Session"
-        },
-        {
-          "kind": "sealed",
-          "site": "pass-on unproven ending",
-          "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
-          "find": "                    Ending::UnprovenCallDecided { .. } => {\n                        return Err(corrupt(\"approval_requests.pass_on_ending\").into());\n                    }",
-          "sealedBy": [
-            {
-              "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
-              "find": "        let record = read_parent_approval_request(\n            self.transaction,"
-            },
-            {
-              "file": "crates/fleet-approvals/src/queries/read_parent_approval_request.sql",
-              "find": "  AND destination.destination_kind = 'parent_session'\n"
-            },
-            {
-              "file": "crates/fleet-approvals/src/approval_store_row_decoders.rs",
-              "find": "                if !raise\n                    .requesting_session()\n                    .is_some_and(|requester| requester != &session_id)"
-            },
-            {
-              "file": "crates/fleet-approvals/src/approval_store_row_decoders.rs",
-              "find": "    ending\n        .check_bound_raise(&saved.raise)\n        .map_err(|_| corrupt(\"approval_requests.ending_binding\"))?;"
-            }
-          ],
-          "rationale": "A pass-on record is read through its parent-session destination, and decoding refuses any parent-session destination on an unproven call. Decoding also binds a stored ending to its raise's family, so no record reaching this match holds an unproven-call decision."
         }
       ]
     },
@@ -2001,7 +1876,7 @@
         {
           "site": "pass-on to requester",
           "file": "crates/fleet-approvals/src/approval_lifecycle_destinations.rs",
-          "find": "            if let ApprovalRouteDestination::Session(next) = to\n                && saved.raise.requesting_session() == Some(&next.session_id)\n            {\n                return Err(TransitionError::Domain(\n                    ApprovalRefusal::InvalidInitialRoute,\n                ));\n            }\n",
+          "find": "            if let ApprovalRouteDestination::Session(next) = to\n                && saved.raise.requesting_session() == &next.session_id\n            {\n                return Err(TransitionError::Domain(\n                    ApprovalRefusal::InvalidInitialRoute,\n                ));\n            }\n",
           "replace": "",
           "package": "fleet-approvals",
           "testTarget": "integration",
@@ -2935,16 +2810,6 @@
       "id": "G64",
       "title": "authority ending state and precedence",
       "removals": [
-        {
-          "site": "provider session needs requesting session",
-          "file": "crates/fleet-approvals/src/approval_lifecycle.rs",
-          "find": "        (ApprovalState::Waiting { saved }, AuthorityEnd::ProviderSession)\n            if saved.raise.requesting_session().is_some() =>",
-          "replace": "        (ApprovalState::Waiting { saved }, AuthorityEnd::ProviderSession)\n            if true =>",
-          "package": "fleet-approvals",
-          "testTarget": "integration",
-          "testSelector": "guard_witness_authority::a_session_end_leaves_an_unproven_call_no_session_requested",
-          "expectedFailureSignal": "a session end ended an unproven call that no session requested"
-        },
         {
           "site": "authority end closes only owed delivery",
           "file": "crates/fleet-approvals/src/approval_lifecycle.rs",

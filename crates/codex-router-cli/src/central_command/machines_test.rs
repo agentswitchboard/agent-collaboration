@@ -59,6 +59,8 @@ fn manager(person: &mut collaboration_central_conformance::signin_fixtures::Pers
         [
             "workspaceAdmin:allowMachine",
             "workspaceAdmin:withdrawMachine",
+            // The Owner sees every machine, allowed anywhere or nowhere (DA-R1).
+            "workspace:discover",
         ]
         .map(str::to_owned),
     );
@@ -259,11 +261,24 @@ async fn machines_list_and_workspace_allowance_round_trip_on_real_central() {
 async fn machine_allowance_refusals_print_their_reason_and_return_the_refused_exit() {
     let fixture = RealCentralFixture::start(manager).await;
     let mut client = fixture.client();
-    let workspace = "019f0000-0000-7000-8000-00000000cf01";
+    let unknown_workspace = "019f0000-0000-7000-8000-00000000cf01";
+    // Letting a machine in needs the workspace's management (D8): the person
+    // manages the workspace they create.
+    let CreateOrganizationWorkspaceResult::Created { workspace: managed } = client
+        .create_workspace(
+            WorkspaceCreateName::try_from("Managed".to_owned()).unwrap(),
+            WorkspaceCreateDescription::try_from(String::new()).unwrap(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("the fixture workspace was not created");
+    };
+    let managed = managed.workspace_id.to_string();
 
     let mut text = Vec::new();
     let status = set_allowance(
-        &parse_allowance("allow-workspace", UNKNOWN_MACHINE, workspace, &[]),
+        &parse_allowance("allow-workspace", UNKNOWN_MACHINE, &managed, &[]),
         &mut client,
         &mut text,
     )
@@ -281,7 +296,7 @@ async fn machine_allowance_refusals_print_their_reason_and_return_the_refused_ex
         &parse_allowance(
             "allow-workspace",
             MACHINE_LINK_FIXTURE_MACHINE,
-            workspace,
+            unknown_workspace,
             &["--json"],
         ),
         &mut client,
@@ -290,9 +305,11 @@ async fn machine_allowance_refusals_print_their_reason_and_return_the_refused_ex
     .await
     .unwrap();
     assert_eq!(status, MachineAllowanceExit::Refused);
+    // A workspace the person does not manage, here one that does not exist,
+    // is refused before it is looked up (DA-R10).
     assert_eq!(
         serde_json::from_slice::<Value>(&json).unwrap(),
-        serde_json::json!({"result":"refused","reason":{"kind":"workspaceNotFound"}})
+        serde_json::json!({"result":"refused","reason":{"kind":"notPermitted"}})
     );
 
     drop(client);

@@ -72,6 +72,14 @@ impl Person {
         })
     }
 
+    /// The Owner tier that witnesses owner decisions and reattachments: it
+    /// holds the Owner-only `workspace:joinAny` (`workspace-collaboration/DEL-04`).
+    pub fn witnessing_owner(organization: &str, now_seconds: i64) -> ConformanceResult<Self> {
+        let mut owner = Self::owner(organization, now_seconds)?;
+        owner.permissions.push("workspace:joinAny".to_owned());
+        Ok(owner)
+    }
+
     pub fn member(organization: &str, now_seconds: i64) -> ConformanceResult<Self> {
         let mut member = Self::owner(organization, now_seconds)?;
         member.id = MEMBER.to_owned();

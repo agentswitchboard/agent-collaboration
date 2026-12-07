@@ -180,3 +180,30 @@ fn rejects_empty_fields_excessive_work_roots_and_identifies_forbidden_modes() {
     invalid["workRoots"] = serde_json::json!(vec!["/tmp/a"; MAX_REMOTE_CREATE_WORK_ROOTS + 1]);
     assert!(serde_json::from_value::<CreateRemoteSessionRequest>(invalid).is_err());
 }
+
+#[test]
+fn person_creator_names_the_signed_in_person_and_the_identity_free_owner_form_is_refused() {
+    let person_id: workspace_ids::PersonId =
+        "01960000-0000-7000-8000-0000000000b1".parse().unwrap();
+    let creator = RemoteCreateCreator::Person {
+        person_id: person_id.clone(),
+    };
+    let wire = serde_json::to_value(&creator).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({ "kind": "person", "personId": person_id.as_str() })
+    );
+    assert_eq!(
+        serde_json::from_value::<RemoteCreateCreator>(wire).unwrap(),
+        creator
+    );
+    for refused in [
+        serde_json::json!({ "kind": "owner" }),
+        serde_json::json!({ "kind": "person" }),
+    ] {
+        assert!(
+            serde_json::from_value::<RemoteCreateCreator>(refused.clone()).is_err(),
+            "{refused} must be refused"
+        );
+    }
+}

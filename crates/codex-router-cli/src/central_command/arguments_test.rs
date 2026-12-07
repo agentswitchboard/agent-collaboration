@@ -48,35 +48,32 @@ fn approval_list_filters_and_read_share_the_target_and_json_arguments() {
 }
 
 #[test]
-fn approval_decide_accepts_exactly_one_typed_answer() {
+fn approval_decide_accepts_exactly_one_offered_option() {
+    // Arrange
     let base = ["approvals", "decide", "--target", "fleet.json", REQUEST_ID];
-    for (flags, expected) in [
-        (&["--allow"][..], ApprovalChoice::Allow),
-        (&["--decline"][..], ApprovalChoice::Decline),
-        (
-            &["--option", "1"][..],
-            ApprovalChoice::Option(OfferedOptionId::new(1).unwrap()),
-        ),
-    ] {
-        let mut args = base.to_vec();
-        args.extend_from_slice(flags);
-        args.extend(["--operation", OPERATION_ID, "--json"]);
-        let CentralCommand::Approvals(ApprovalCommand::Decide(parsed)) = parse(&args).unwrap()
-        else {
-            panic!("expected approval decide arguments");
-        };
-        assert_eq!(parsed.decision, expected);
-        assert_eq!(parsed.operation_id, Some(OPERATION_ID.parse().unwrap()));
-        assert!(parsed.output.json);
-    }
+    let mut args = base.to_vec();
+    args.extend(["--option", "1", "--operation", OPERATION_ID, "--json"]);
 
+    // Act
+    let CentralCommand::Approvals(ApprovalCommand::Decide(parsed)) = parse(&args).unwrap() else {
+        panic!("expected approval decide arguments");
+    };
+
+    // Assert
+    assert_eq!(parsed.option_id, OfferedOptionId::new(1).unwrap());
+    assert_eq!(parsed.operation_id, Some(OPERATION_ID.parse().unwrap()));
+    assert!(parsed.output.json);
+
+    // The retired held-call flags are refused (`initiative/D120`).
     for flags in [
         &[][..],
-        &["--allow", "--decline"],
+        &["--allow"],
+        &["--decline"],
         &["--option", "1", "--allow"],
+        &["--option", "1", "--option", "2"],
         &["--option", "0"],
         &["--option", "17"],
-        &["--allow", "--operation", "not-a-request-id"],
+        &["--option", "1", "--operation", "not-a-request-id"],
         &["--question", "yes"],
     ] {
         let mut args = base.to_vec();

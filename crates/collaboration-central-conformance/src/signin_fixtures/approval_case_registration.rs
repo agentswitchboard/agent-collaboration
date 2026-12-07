@@ -2,7 +2,37 @@
 #[macro_export]
 macro_rules! person_approval_cases {
     ($socket:ident) => {
-        use $crate::signin_fixtures::approval_routes::{ExpandedCase, RetainedCase};
+        use $crate::signin_fixtures::approval_routes::{
+            ExpandedCase, MembershipCase, RetainedCase,
+        };
+        $socket!(
+            socket_list_filters_unjoined_workspaces_before_the_page_limit,
+            Case::Membership(MembershipCase::InterleavedPages)
+        );
+        $socket!(
+            socket_member_decides_only_in_the_joined_workspace,
+            Case::Membership(MembershipCase::MemberDecidesOnlyJoined)
+        );
+        $socket!(
+            socket_owner_sees_an_unjoined_workspace_only_after_joining,
+            Case::Membership(MembershipCase::OwnerJoinReveals)
+        );
+        $socket!(
+            socket_decide_after_removal_is_not_visible_and_writes_nothing,
+            Case::Membership(MembershipCase::DecideAfterRemoval)
+        );
+        $socket!(
+            socket_retained_retry_after_removal_is_not_permitted,
+            Case::Membership(MembershipCase::ReplayAfterRemoval)
+        );
+        $socket!(
+            socket_missing_machine_provenance_fails_as_corrupt,
+            Case::Membership(MembershipCase::MissingProvenance)
+        );
+        $socket!(
+            socket_bot_approvals_are_listed_only_to_workspace_members,
+            Case::Membership(MembershipCase::BotApprovalIsolation)
+        );
         $socket!(socket_list_pages_at_the_requested_cursor, Case::ListPage);
         $socket!(
             socket_can_list_read_and_decide_on_the_same_person_connection,

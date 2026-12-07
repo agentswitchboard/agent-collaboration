@@ -4,11 +4,11 @@ mod destination_proof;
 use destination_proof::corrupt_destination;
 
 use approval_request_protocol::{
-    Answer, ApprovalDestination, ApprovalNoticeReply, ApprovalRequestId, CallOffer,
+    Answer, ApprovalDestination, ApprovalNoticeReply, ApprovalRequestId,
     DecideApprovalAsSessionReply, ListApprovalsForSessionReply, ListApprovalsForSessionRequest,
     OptionLifetime, PassOnApprovalReply, PassOnApprovalRequest, ProviderAnswer, QuestionAnswer,
     QuestionAnswerValue, QuestionFieldAnswer, QuestionFieldId, Raise, ReadApprovalForSessionReply,
-    RetainedOptionStorage, SessionCallDecision, SessionCallOperation,
+    RetainedOptionStorage,
 };
 use central_link_protocol::{
     LinkCallRefusal, TypedCallResult,
@@ -21,8 +21,7 @@ use super::{
 };
 use crate::{
     approval_link_scenarios::{
-        ApprovalLinkFixture, central_call, heartbeat, held_start, next_ending, raise,
-        require_receipt,
+        ApprovalLinkFixture, central_call, heartbeat, next_ending, raise, require_receipt,
     },
     approval_provider_scenarios::{ProviderAsk, provider_raise},
     session_link_scenarios::{answer as session_answer, call as session_call, end},
@@ -30,7 +29,6 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub enum ParentApprovalProof {
-    HeldOperations,
     RestrictedAnswers,
     ProviderQuestion,
     ListContinuation,
@@ -53,7 +51,6 @@ pub async fn observe_parent_proof(
 ) -> Result<()> {
     use ParentApprovalProof as Proof;
     match proof {
-        Proof::HeldOperations => held_operations(fixture).await,
         Proof::RestrictedAnswers => restricted_answers(fixture).await,
         Proof::ProviderQuestion => provider_question(fixture).await,
         Proof::ListContinuation => list_continuation(fixture).await,
@@ -78,41 +75,6 @@ pub async fn observe_parent_proof(
             bad_parent(fixture, RoutePhase::Pass, ParentDamage::MalformedParent).await
         }
     }
-}
-
-async fn held_operations(fixture: &impl ApprovalLinkFixture) -> Result<()> {
-    let mut setup = ParentSetup::open(fixture, Chain::Direct).await?;
-    let held_start = held_start(&setup.target.router_run, 0x7210)?;
-    let mut held_end =
-        crate::approval_link_scenarios::held_start(&setup.target.router_run, 0x7211)?;
-    let Raise::UnprovenCall { offer, .. } = &mut held_end else {
-        return Err("expected a parked call".into());
-    };
-    *offer = CallOffer {
-        operation: SessionCallOperation::EndSessionForGood {
-            session_id: setup.child.session_id.clone(),
-        },
-    };
-    for request in [held_start, held_end] {
-        let id = request.request_id().clone();
-        require_receipt(raise(&mut setup.socket, &setup.target.organization_id, request).await?)?;
-        let before = approval_state(fixture).await?;
-        fixture.advance(1).await?;
-        assert_eq!(
-            setup
-                .decide(
-                    id,
-                    typed_id(0x7212)?,
-                    Answer::UnprovenCall {
-                        decision: SessionCallDecision::Allow
-                    }
-                )
-                .await?,
-            DecideApprovalAsSessionReply::PersonRequired {}
-        );
-        assert_eq!(approval_state(fixture).await?, before);
-    }
-    Ok(())
 }
 
 async fn restricted_answers(fixture: &impl ApprovalLinkFixture) -> Result<()> {

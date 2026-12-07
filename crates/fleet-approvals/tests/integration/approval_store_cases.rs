@@ -548,14 +548,11 @@ async fn stored_report_kind_mismatch_and_ending_binding_are_rejected_by_the_publ
         .alter_fixture("UPDATE approval_lifecycle_requests SET delivery_state='owed'")
         .await;
 
-    // Both decision families have the same compact DecidedEarlier ending.
-    // Retain the actor and envelope so the only disagreement is the bound kind.
+    // The ending decodes as a well-formed frame; the only disagreement is the request it binds
+    // (`fixtures::request_id(2)`).
     fixture
         .alter_fixture(
-            "UPDATE approval_lifecycle_requests SET ending_json=json_set(ending_json,'$.ending',
-              json_object('kind','unprovenCall','ending',
-                         json_object('kind','decided','decision','allow',
-                          'personId',json_extract(ending_json,'$.ending.ending.by.personId'))))",
+            "UPDATE approval_lifecycle_requests SET ending_json=json_set(ending_json,'$.requestId','019ac19f-aa00-7000-8000-000000000002')",
         )
         .await;
     assert_corrupt_read(

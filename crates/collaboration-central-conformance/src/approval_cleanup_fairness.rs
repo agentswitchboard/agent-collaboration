@@ -7,7 +7,7 @@ use reqwest_websocket::CloseCode;
 use crate::{
     ConformanceResult as Result,
     approval_link_scenarios::{
-        ApprovalLinkFixture, held_start, raise, register_run, require_receipt,
+        ApprovalLinkFixture, bound_provider, provider_ask, raise, register_run, require_receipt,
     },
 };
 
@@ -98,7 +98,8 @@ pub async fn corrupt_parked_anchor_does_not_undo_the_marker_page(
         register_run(&mut socket, &target.organization_id, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    let waiting = held_start(&target.router_run, 801)?;
+    let provider = bound_provider(&mut socket, &target.organization_id).await?;
+    let waiting = provider_ask(&target.router_run, &provider, 801)?;
     require_receipt(raise(&mut socket, &target.organization_id, waiting).await?)?;
     socket.close(CloseCode::Normal, None).await?;
     apply_mark(fixture, first).await?;
@@ -162,7 +163,8 @@ async fn prepare(
         register_run(&mut socket, &target.organization_id, &target.router_run).await?,
         RegisterRunReply::Registered {}
     );
-    let waiting = held_start(&target.router_run, 800)?;
+    let provider = bound_provider(&mut socket, &target.organization_id).await?;
+    let waiting = provider_ask(&target.router_run, &provider, 800)?;
     require_receipt(raise(&mut socket, &target.organization_id, waiting.clone()).await?)?;
     socket.close(CloseCode::Normal, None).await?;
     Ok((target, waiting, waiting_mark))

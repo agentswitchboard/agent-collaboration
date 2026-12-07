@@ -245,12 +245,9 @@ impl ApprovalCollection {
         raise: &Raise,
         admitted: ProviderSessionAvailability,
     ) -> ProviderSessionAvailability {
-        let Some(session_id) = raise.requesting_session() else {
-            return ProviderSessionAvailability::SessionFree;
-        };
         let session = ApprovalSession {
             enrollment: key.run.enrollment.clone(),
-            session_id: session_id.clone(),
+            session_id: raise.requesting_session().clone(),
         };
         if self.ended_sessions.contains(&session) {
             ProviderSessionAvailability::NotAvailable
@@ -305,9 +302,7 @@ impl ApprovalCollection {
             .requests
             .iter()
             .filter_map(|(key, row)| match row {
-                ApprovalState::Waiting { saved }
-                    if saved.provider_session().as_ref() == Some(session) =>
-                {
+                ApprovalState::Waiting { saved } if &saved.provider_session() == session => {
                     Some(key.clone())
                 }
                 ApprovalState::Unraised

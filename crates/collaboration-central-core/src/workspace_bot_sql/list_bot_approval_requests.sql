@@ -21,5 +21,7 @@ LEFT JOIN workspace_bot_internal_sessions s ON s.bot_session_id = r.bot_session_
 WHERE (?1 IS NULL OR r.bot_id = ?1)
   AND (?2 IS NULL OR p.workspace_id = ?2 OR b.workspace_id = ?2 OR s.workspace_id = ?2)
   AND (?3 IS NULL OR r.approval_request_id > ?3)
+  -- A person sees only approvals of bots in their workspaces, chosen before the limit.
+  AND (?5 IS NULL OR b.workspace_id IN (SELECT value FROM json_each(?5)))
 ORDER BY r.approval_request_id ASC
 LIMIT ?4

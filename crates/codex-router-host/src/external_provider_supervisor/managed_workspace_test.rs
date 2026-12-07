@@ -11,7 +11,7 @@ use central_storage::{
     StatementBatch,
 };
 use collaboration_central_conformance::{
-    session_link_scenarios::SESSION_WORKSPACE,
+    session_link_scenarios::{SESSION_WORKSPACE, workspace_member_batch},
     signin_fixtures::{
         ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION,
         person_link::{LinkRoute, client_link_bearer},
@@ -90,6 +90,15 @@ async fn managed_workspace_withdrawal_keeps_the_provider_live_and_refuses_new_re
             (workspace_id,name,state,created_at,updated_at) VALUES (?,'Delegate workspace','active',?,?)",
         &[OVERRIDE_WORKSPACE, "2030-03-17T17:46:40.000Z", "2030-03-17T17:46:40.000Z"],
     ).await;
+    // Allowance changes need `ManageWorkspace` in the target workspace (DEL-04 D8): the
+    // Owner has joined it, as `JoinWorkspaceAsOwner` stores the membership.
+    assert!(matches!(
+        workspace_store
+            .run_batch(workspace_member_batch(OVERRIDE_WORKSPACE, OWNER))
+            .await
+            .unwrap(),
+        BatchOutcome::Applied { .. }
+    ));
     let (address, wire) = start_register_wire_tap(
         central
             .url(central.organization_id.as_str())
@@ -488,125 +497,8 @@ async fn start_created(
     target
 }
 
-#[derive(Deserialize)]
-struct ProviderReceipt {
-    sessions: Vec<ProviderLaunchReceipt>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProviderLaunchReceipt {
-    session_id: String,
-}
-
-async fn assert_refused(
-    host: &HostConversationFixture,
-    root: &Path,
-    central: &ObjectStorage,
-    authority: ProviderStartAuthority,
-    expected_message: &str,
-) {
-    let wait = submit_start(host, root, authority).await;
-    let refusal = host.supervisor.wait(wait).await.unwrap_err();
-    assert_eq!(refusal.kind, ConversationOperationFailureKind::Unavailable);
-    assert_eq!(refusal.stage, ConversationOperationFailureStage::Settlement);
-    assert_eq!(refusal.effect, ProviderOperationEffect::Applied);
-    assert_eq!(String::from(refusal.message), expected_message);
-    assert!(refusal.target.is_none());
-
-    let receipt: ProviderReceipt =
-        serde_json::from_slice(&std::fs::read(root.join("provider.json")).unwrap()).unwrap();
-    let session = &receipt.sessions.last().unwrap().session_id;
-    let target = SessionRef {
-        endpoint: host.binding.endpoint.clone(),
-        session_id: SessionId::try_from(session.clone()).unwrap(),
-    };
-    assert!(host.supervisor.owner_session_snapshot(&target).is_none());
-    let mut store = host.store.lock().await;
-    assert!(matches!(
-        store.provider_registration_state(&target).await.unwrap(),
-        Some(ProviderRegistrationState::Ended {
-            ending: ProviderSessionEnding::Unbound,
-            ..
-        })
-    ));
-    assert!(store.session_record(&target).await.unwrap().is_none());
-    drop(store);
-    assert!(central.read(Statement {
-        sql: "SELECT central_session_id FROM actor_machine_sessions WHERE current_agent_session_id=?",
-        args: vec![SqlValue::Text(session.clone())],
-    }).await.unwrap().rows.is_empty());
-}
-
-async fn assert_registered_workspace(
-    host: &HostConversationFixture,
-    target: &SessionRef,
-    workspace: &WorkspaceId,
-) -> ProviderSessionBinding {
-    let registration = host
-        .store
-        .lock()
-        .await
-        .provider_registration_state(target)
-        .await
-        .unwrap();
-    let Some(ProviderRegistrationState::Registered {
-        attachment,
-        binding,
-    }) = registration
-    else {
-        panic!("expected the registered binding for {target:?}")
-    };
-    assert_eq!(&attachment.workspace_id, workspace);
-    binding
-}
-
-async fn assert_central_workspace(
-    host: &ObjectStorage,
-    binding: &ProviderSessionBinding,
-    workspace: &WorkspaceId,
-    parent: Option<&ProviderSessionBinding>,
-) {
-    let row = host.read(Statement {
-        sql: "SELECT s.workspace_id,s.session_state,s.session_kind,d.parent_session_id
-            FROM actor_machine_sessions s LEFT JOIN actor_delegates d ON d.delegate_session_id=s.central_session_id
-            WHERE s.central_session_id=?",
-        args: vec![SqlValue::Text(binding.central_session_id.to_string())],
-    }).await.unwrap();
-    let (kind, parent) = parent.map_or(("ordinary", SqlValue::Null), |binding| {
-        (
-            "delegate",
-            SqlValue::Text(binding.central_session_id.to_string()),
-        )
-    });
-    assert_eq!(
-        row.rows,
-        vec![vec![
-            SqlValue::Text(workspace.to_string()),
-            SqlValue::Text("active".to_owned()),
-            SqlValue::Text(kind.to_owned()),
-            parent,
-        ]]
-    );
-}
-
-async fn seed_fixture_row(host: &ObjectStorage, sql: &'static str, values: &[&str]) {
-    let batch = StatementBatch {
-        statements: vec![GuardedStatement {
-            statement: Statement {
-                sql,
-                args: values
-                    .iter()
-                    .map(|value| SqlValue::Text((*value).to_owned()))
-                    .collect(),
-            },
-            expect: RowExpectation::Exactly(1),
-        }],
-        alarm: AlarmUpdate::Unchanged,
-    };
-    let outcome = host.run_batch(batch).await.unwrap();
-    assert!(
-        matches!(outcome, BatchOutcome::Applied { .. }),
-        "{outcome:?}"
-    );
-}
+#[path = "managed_workspace_assertions.rs"]
+mod assertions;
+use assertions::{
+    assert_central_workspace, assert_refused, assert_registered_workspace, seed_fixture_row,
+};

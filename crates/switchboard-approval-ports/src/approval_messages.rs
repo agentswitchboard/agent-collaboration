@@ -2,8 +2,8 @@ use approval_request_protocol::{PrivateEnding, ProviderStopCause, StopReceiptEnd
 use workspace_ids::RequestId;
 
 use crate::{
-    ApprovalScope, InvalidProviderAskEnding, ProviderAskEnding, ProviderAskOffer,
-    SessionOwnerApprovalValues, WaitingRequestId,
+    ApprovalScope, ProviderAskEnding, ProviderAskOffer, SessionOwnerApprovalValues,
+    WaitingRequestId,
 };
 
 /// A losslessly translated ask that the harness makes after identifying its exact scope.
@@ -424,13 +424,9 @@ pub struct CustodyApprovalValues {
 
 impl CustodyApprovalValues {
     /// Prepares a provider reply from a private ending before the holder starts submission.
-    ///
-    /// A held session call returns a typed error for custody to handle on the session-owner path.
-    pub fn central_reply_kind(
-        &self,
-        ending: PrivateEnding,
-    ) -> Result<ReplyKind, InvalidProviderAskEnding> {
-        ProviderAskEnding::try_from(ending).map(ReplyKind::CentralEnding)
+    #[must_use]
+    pub fn central_reply_kind(&self, ending: PrivateEnding) -> ReplyKind {
+        ReplyKind::CentralEnding(ProviderAskEnding::from(ending))
     }
 
     /// Forms the consuming request for the exact reply the holder has already started.

@@ -8,11 +8,14 @@ use super::{
     assert_count, assert_no_proof_rows, expect, expect_http_status, id, require, saved, seed, time,
 };
 use crate::ConformanceResult;
-use crate::signin_fixtures::approval_rows::seed_in_organization;
+use crate::signin_fixtures::approval_rows::{
+    FixtureMembership, FixtureWorkspace, seed_in_organization, seed_membership,
+};
 
 const FOREIGN_ORGANIZATION: &str = "019f0000-0000-7000-8000-00000000e201";
 const OTHER_PERSON: &str = "019f0000-0000-7000-8000-00000000e202";
 const OTHER_SUBJECT: &str = "019f0000-0000-7000-8000-00000000e203";
+const OTHER_MEMBERSHIP: &str = "019f0000-0000-7000-8000-00000000e204";
 
 pub enum ExpandedCase {
     SparseWaitingPage,
@@ -96,6 +99,14 @@ async fn check_other_destination(
     owner: &Person,
 ) -> ConformanceResult<()> {
     let request = seed(host, 10, AnswerClass::Question, InitialApproval::Waiting).await?;
+    seed_membership(
+        host,
+        OTHER_MEMBERSHIP,
+        FixtureWorkspace::Approver,
+        OTHER_PERSON,
+        FixtureMembership::InvitedOperator,
+    )
+    .await?;
     let mut giver = Person::owner(ORGANIZATION, NOW_SECONDS)?;
     giver.id = OTHER_PERSON.to_owned();
     giver.subject = OTHER_SUBJECT.to_owned();
@@ -169,8 +180,6 @@ async fn check_signed_in_decisions(
 ) -> ConformanceResult<()> {
     owner.second_factor_at = None;
     let examples = [
-        (10, AnswerClass::HeldStartAllow),
-        (11, AnswerClass::HeldEndDecline),
         (12, AnswerClass::KeptUntilChanged),
         (13, AnswerClass::LastingDecline),
         (14, AnswerClass::LastingAbort),
@@ -190,11 +199,11 @@ async fn check_signed_in_decisions(
     assert_count(
         host,
         "SELECT COUNT(*) FROM approval_lifecycle_requests WHERE record_state = 'ended'",
-        6,
+        4,
     )
     .await?;
     assert_no_proof_rows(host).await?;
-    assert_count(host, "SELECT COUNT(*) FROM runtime_request_log", 6).await?;
+    assert_count(host, "SELECT COUNT(*) FROM runtime_request_log", 4).await?;
     assert_count(host, "SELECT COUNT(*) FROM actor_persons", 1).await
 }
 
@@ -207,7 +216,7 @@ async fn check_stored_milliseconds(
     const DEADLINE: &str = "2030-03-17T18:46:30.123Z";
     const ENDED_AT: &str = "2030-03-17T17:46:40.456Z";
 
-    let class = AnswerClass::HeldEndDecline;
+    let class = AnswerClass::Once;
     let request = seed(
         host,
         10,
@@ -215,6 +224,10 @@ async fn check_stored_milliseconds(
         InitialApproval::WaitingAt(RAISED_AT.parse()?),
     )
     .await?;
+    let approval_request_protocol::Raise::ProviderApproval { offer, .. } = class.raise(&request)?
+    else {
+        return Err("the Once fixture is a provider approval".into());
+    };
     let answer = class.answer();
     let decide_now = decide(&request, &id(100), &answer);
     let mut socket = host.person_socket().connect(owner).await?;
@@ -240,16 +253,16 @@ async fn check_stored_milliseconds(
     expect(
         list("all", None).send(host, owner).await?,
         json!({"kind":"page","items":[{
-            "requestId":request, "kind":"unprovenCall", "state":{"kind":"ended","ending":"decided"},
+            "requestId":request, "kind":"providerApproval", "state":{"kind":"ended","ending":"decided"},
             "raisedAt":RAISED_AT, "deadline":DEADLINE
         }],"next":null}),
     )?;
     expect(
         read(&request).send(host, owner).await?,
         json!({"kind":"request", "view":{
-            "kind":"unprovenCall", "requestId":request,
-            "offer":{"operation":{"kind":"endSessionForGood","sessionId":"019f0000-0000-7000-8000-00000000c304"}},
-            "state":{"kind":"ended", "ending":{"kind":"giver","decision":"decline","personId":owner.id},
+            "kind":"providerApproval", "requestId":request, "offer":offer,
+            "state":{"kind":"ended", "ending":{"kind":"giver","decision":{
+                    "by":{"kind":"person","personId":owner.id},"answer":1}},
                 "endedAt":ENDED_AT, "delivery":{"kind":"owed"}},
             "window":{"raisedAt":RAISED_AT,"deadline":DEADLINE}
         }}),

@@ -193,7 +193,7 @@ pub(super) fn pass_on(
                 ));
             };
             if let ApprovalRouteDestination::Session(next) = to
-                && saved.raise.requesting_session() == Some(&next.session_id)
+                && saved.raise.requesting_session() == &next.session_id
             {
                 return Err(TransitionError::Domain(
                     ApprovalRefusal::InvalidInitialRoute,

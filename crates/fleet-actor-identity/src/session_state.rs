@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use subtle::ConstantTimeEq;
-use workspace_ids::{CentralSessionId, MachineId, SessionId, SessionRef, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, PersonId, SessionId, SessionRef, WorkspaceId};
 use zeroize::Zeroizing;
 
 /// The one-way hash of a session's secret; central never stores the secret.
@@ -54,10 +54,16 @@ pub enum SecretBindingState {
     Confirmed,
 }
 
+/// Who asked for a session, as stored.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RecordedSessionCreator {
+    /// The machine's Router operator.
     Operator,
+    /// A live session (a delegate's parent, or an ordinary session's creator).
     Session(CentralSessionId),
+    /// A signed-in member who asked Central to start the session on a machine
+    /// (`workspace-collaboration/DEL-04`).
+    Person(PersonId),
 }
 
 /// The facts a session is registered with. None of them ever changes.

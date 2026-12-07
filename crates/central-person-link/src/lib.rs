@@ -78,6 +78,7 @@ use central_link_protocol::{
         CreateOrganizationWorkspace, ListOrganizationMachines, ListOrganizationWorkspaces,
         LookupOrganizationWorkspace, ReadOrganizationChangeRecords,
         RevokeOrganizationMachineEnrollment, SetMachineWorkspaceAllowance,
+        UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp, WorkspaceMembershipRequest,
     },
     session_create_rpc::CreateRemoteSessionRequest,
 };
@@ -127,6 +128,18 @@ pub enum PersonFrame {
         correlation: CorrelationId,
         request:
             Envelope<OrganizationId, workspace_model::workspace_bot_wire::WorkspaceBotOperation>,
+    },
+    WorkspaceMembership {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, WorkspaceMembershipRequest>,
+    },
+    WorkspaceJoinRequest {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, WorkspaceJoinRequestOp>,
+    },
+    UpdateOrgWorkspaceSettings {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, UpdateOrgWorkspaceSettings>,
     },
     Approval {
         correlation: CorrelationId,
@@ -255,6 +268,32 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
+            // Organization permission, second factor and workspace membership
+            // are decided with the floors, so the person gets typed refusals.
+            CentralCall::WorkspaceMembership(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::WorkspaceMembership {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::WorkspaceJoinRequest(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::WorkspaceJoinRequest {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
+            CentralCall::UpdateOrgWorkspaceSettings(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::UpdateOrgWorkspaceSettings {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
             CentralCall::ListPersonApprovals(request) => approval(
                 connection,
                 correlation_id,
@@ -333,6 +372,9 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::SetMachineWorkspaceAllowance(_)
             | CentralCall::WorkspaceCollaboration(_)
             | CentralCall::WorkspaceBot(_)
+            | CentralCall::WorkspaceMembership(_)
+            | CentralCall::WorkspaceJoinRequest(_)
+            | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::AuthorizeSessionReattachment(_)
             | CentralCall::RegisterRun(_)
             | CentralCall::Raise(_)

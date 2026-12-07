@@ -33,10 +33,6 @@ where
         request: DecideApprovalAsSessionRequest,
     ) -> Result<SessionDecisionApply, ApprovalApplyFailure> {
         let (organization, session, address) = approval_session_address(admitted);
-        // Parked-call decisions require a person regardless of the submitted request id.
-        if matches!(request.value, Answer::UnprovenCall { .. }) {
-            return Ok(SessionDecisionApply::PersonRequired);
-        }
         let at = self.sample_applying_time()?;
         let record = read_parent_approval_request(
             self.transaction,
@@ -81,9 +77,6 @@ where
                     Answer::Question { answer } => ProviderAnswer::Question {
                         answer: answer.clone(),
                     },
-                    Answer::UnprovenCall { .. } => {
-                        return Err(corrupt("approval_requests.session_decision_kind").into());
-                    }
                 };
                 DecideApprovalAsSessionReply::SavedDecision {
                     decision: ApprovalDecision {
@@ -108,9 +101,6 @@ where
                     },
                     Ending::Cancelled { .. } | Ending::TimedOut {} => {
                         DecideApprovalAsSessionReply::TooLate {}
-                    }
-                    Ending::UnprovenCallDecided { .. } => {
-                        return Err(corrupt("approval_requests.session_decision_kind").into());
                     }
                 }
             }

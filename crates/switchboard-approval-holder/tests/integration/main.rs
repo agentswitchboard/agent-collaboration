@@ -13,4 +13,3 @@ mod fixtures;
 mod generated_history;
 mod raise_exposure;
 mod review_regressions;
-mod unproven_call;
