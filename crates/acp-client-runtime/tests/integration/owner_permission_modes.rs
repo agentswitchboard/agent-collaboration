@@ -8,7 +8,7 @@
 
 use crate::acp_owner_fixture::FixtureClient as AgentSessionClient;
 use acp_client_runtime::{
-    ApprovalPortOutcome, EventSinkClosed, ExternalProviderApprovalRefusalReason,
+    ApprovalPortOutcome, EventSinkClosed, ExternalProviderApprovalRefusalReason as Reason,
     ExternalProviderLaunch, ExternalProviderPromptOutcome, ExternalProviderRuntimeError,
     FastRequest, HistoryReplayFuture, InteractionFuture, InteractionPort,
     InvalidSettingSessionDisposition, ProviderPersistenceTarget, ProviderSettingRequest,
@@ -36,13 +36,13 @@ const PERMISSION_MODE_AGENT: &str = concat!(
 );
 
 #[derive(Clone)]
-struct PromptApprovalContext {
+pub(crate) struct PromptApprovalContext {
     input: InputId,
     binding_retirement: CancellationToken,
     managed_cancellation: CancellationToken,
 }
 
-struct CancellingApprovals(Option<ManagedInteractionRefusal>);
+pub(crate) struct CancellingApprovals(Option<ManagedInteractionRefusal>);
 impl InteractionPort for CancellingApprovals {
     type Context = PromptApprovalContext;
     type OperationId = InputId;
@@ -109,12 +109,12 @@ impl SessionEventSink for IgnoredEvents {
     }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     _root: tempfile::TempDir,
-    project: PathBuf,
-    scratch: PathBuf,
+    pub(crate) project: PathBuf,
+    pub(crate) scratch: PathBuf,
     receipt: PathBuf,
-    client: AgentSessionClient<CancellingApprovals>,
+    pub(crate) client: AgentSessionClient<CancellingApprovals>,
 }
 
 impl Fixture {
@@ -126,7 +126,7 @@ impl Fixture {
         Self::start_with_approval_policy(profile, behaviours, None).await
     }
 
-    async fn start_managed(profile: &str, behaviours: &[&str]) -> Self {
+    pub(crate) async fn start_managed(profile: &str, behaviours: &[&str]) -> Self {
         Self::start_with_approval_policy(
             profile,
             behaviours,
@@ -182,7 +182,7 @@ impl Fixture {
         }
     }
 
-    async fn create(
+    pub(crate) async fn create(
         &self,
         mode: &str,
     ) -> Result<acp_client_runtime::ExternalProviderCreatedSession, ExternalProviderRuntimeError>
@@ -203,7 +203,7 @@ impl Fixture {
         &self,
         session: &str,
     ) -> Result<(), ExternalProviderRuntimeError> {
-        self.prompt_edit(session, &self.scratch.join("note.txt"))
+        self.prompt_tool(session, "edit", &self.scratch.join("note.txt"))
             .await
             .map(|_| ())
     }
@@ -226,13 +226,14 @@ impl Fixture {
             .await
     }
 
-    async fn prompt_edit(
+    pub(crate) async fn prompt_tool(
         &self,
         session: &str,
+        kind: &str,
         path: &Path,
     ) -> Result<(ExternalProviderPromptOutcome, CancellationToken), ExternalProviderRuntimeError>
     {
-        let edit = json!({"kind":"edit","locations":[{"path":path}]});
+        let edit = json!({"kind":kind,"locations":[{"path":path}]});
         let input = InputId::generate();
         let managed_cancellation = CancellationToken::new();
         self.client
@@ -260,7 +261,7 @@ impl Fixture {
         serde_json::from_slice(&std::fs::read(&self.receipt).expect("receipt")).expect("JSON")
     }
 
-    fn last_permission_reply(&self, session: &str) -> Value {
+    pub(crate) fn last_permission_reply(&self, session: &str) -> Value {
         let receipt = self.receipt();
         let answer = receipt
             .get("permissionAnswers")
@@ -279,7 +280,7 @@ impl Fixture {
 
     async fn assert_managed_allowance(&self, session: &str) {
         let (outcome, cancellation) = self
-            .prompt_edit(session, &self.scratch.join("note.txt"))
+            .prompt_tool(session, "edit", &self.scratch.join("note.txt"))
             .await
             .expect("the prompt reaches its terminal response");
         assert_eq!(
@@ -297,18 +298,17 @@ impl Fixture {
 
     async fn assert_managed_refusal(&self, session: &str, path: &Path) {
         let (outcome, cancellation) = self
-            .prompt_edit(session, path)
+            .prompt_tool(session, "edit", path)
             .await
             .expect("the prompt reaches its terminal response");
         assert_eq!(
             self.last_permission_reply(session),
             json!({"outcome":{"outcome":"cancelled"}}),
         );
+        // The denial detail is pinned in `managed_permission_denial`.
         assert_eq!(
-            outcome.permission_refusal_reason,
-            Some(ExternalProviderApprovalRefusalReason::Managed(
-                ManagedInteractionRefusal::ApprovalsUnavailableOnBuild
-            )),
+            outcome.permission_refusal_reason.as_ref().map(Reason::code),
+            Some("approvalsUnavailableOnBuild")
         );
         assert!(
             cancellation.is_cancelled(),

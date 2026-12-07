@@ -851,4 +851,7 @@ pub struct ConversationOperationFailure {
     pub endpoint: Option<EndpointRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub availability: Option<crate::EndpointAvailability>,
+    /// For `permissionRejected`: why the Router did not allow the request itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_denial: Option<session_event_model::PermissionDenialDetail>,
 }

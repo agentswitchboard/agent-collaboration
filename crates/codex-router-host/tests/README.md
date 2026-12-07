@@ -25,7 +25,8 @@ supervisor-level rig is in `direct_supervisor`),
 unknown earlier outcomes refusing a send), `provider_queued_api_lifecycle` (the
 line's bound, refusals, close interrupting a turn, cancel (by the queue and,
 in `conversation_cancel_door`, by conversation cancel), provider stop,
-retention, and in
+retention, in `permission_refusal` a queued and an unqueued permission
+refusal and the `permissionDenial` and message that say why, and in
 `restart_stages` the clean-shutdown and hard-stop restart stages, the latter
 through a relaunched child), `provider_acp_busy_prompt` (the Router's ACP socket
 steering, queueing and not-sent answers), `provider_cache_warm` (Claude's
@@ -34,7 +35,8 @@ idle cache warm on the Host's injected clock), `provider_full_access_refusal`
 `provider_work_roots` (work roots reaching Claude and Cursor sessions started
 in auto) and `provider_resumed_work_roots` (a session loaded after a Host
 restart gets back the work-root layer and requested mode its create
-recorded). Each is bounded by the runner
+recorded, with its root configured through `extraWorkRoots`, and inspect
+names its effective work roots). Each is bounded by the runner
 (`.config/nextest.toml`), never by a clock in test code.
 
 `joined_remote_create_stack::interactive_admission_cases` admits directly

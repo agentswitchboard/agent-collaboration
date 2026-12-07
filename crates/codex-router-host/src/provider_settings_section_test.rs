@@ -208,3 +208,90 @@ fn cache_warm_on_the_antigravity_entry_is_refused_naming_the_field() {
     assert!(error.contains("cacheWarm"), "{error}");
     assert!(error.contains("antigravity"), "{error}");
 }
+
+/// Loads a providers section whose top level also carries `extra`, a JSON
+/// fragment such as `"extraWorkRoots":[...]`.
+fn load_providers_with_section_fields(
+    extra: &str,
+) -> Result<ProviderConfigurationEntries, crate::RouterSettingsError> {
+    let root = router_root_with_section_fields(extra);
+    load_or_create_provider_settings(root.path())
+}
+
+fn router_root_with_section_fields(extra: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("router root");
+    std::fs::write(
+        router_settings_path(root.path()),
+        format!(
+            r#"{{"providers": {{"version":1,"providers":{{"claude":{CLAUDE_WITHOUT_CACHE_WARM},"cursor":{CURSOR_WITHOUT_CACHE_WARM}}},{extra}}}}}"#
+        ),
+    )
+    .expect("settings fixture");
+    root
+}
+
+fn expanded_roots(providers: &ProviderConfigurationEntries) -> Vec<String> {
+    providers
+        .work_roots(Path::new("/Users/owner"), Path::new("/var/folders/t"))
+        .iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Oracle: design 2.4, `extraWorkRoots` appends to the default list without
+/// replacing it, expands `~/`, `$TMPDIR/` and absolute entries, and drops an
+/// entry the list already holds.
+#[test]
+fn extra_work_roots_append_to_the_defaults_once_each() {
+    // Arrange
+    let providers = load_providers_with_section_fields(
+        r#""extraWorkRoots":["~/work/extra","$TMPDIR/agent-cache","/opt/shared","~/code/projects","/opt/shared"]"#,
+    )
+    .expect("extra roots are valid");
+
+    // Act
+    let roots = expanded_roots(&providers);
+
+    // Assert
+    let defaults = expanded_roots(&ProviderConfigurationEntries::default());
+    assert_eq!(roots[..defaults.len()], defaults[..]);
+    assert_eq!(
+        roots[defaults.len()..],
+        [
+            "/Users/owner/work/extra",
+            "/var/folders/t/agent-cache",
+            "/opt/shared"
+        ]
+    );
+}
+
+/// Oracle: design 2.4, `extraWorkRoots` follows an explicit `workRoots`
+/// list too, and an entry in both appears once, where `workRoots` put it.
+#[test]
+fn extra_work_roots_follow_an_explicit_work_roots_list() {
+    // Arrange
+    let providers = load_providers_with_section_fields(
+        r#""workRoots":["/srv/a","$TMPDIR"],"extraWorkRoots":["/srv/b","/srv/a"]"#,
+    )
+    .expect("both lists are valid");
+
+    // Act
+    let roots = expanded_roots(&providers);
+
+    // Assert
+    assert_eq!(roots, ["/srv/a", "/var/folders/t", "/srv/b"]);
+}
+
+/// Oracle: design 2.4, a relative `extraWorkRoots` entry is refused with an
+/// error naming the field and the entry.
+#[test]
+fn a_relative_extra_work_root_is_refused_naming_the_field() {
+    // Act
+    let error = load_providers_with_section_fields(r#""extraWorkRoots":["/srv/ok","scratch/x"]"#)
+        .expect_err("a relative extra root is refused")
+        .to_string();
+
+    // Assert
+    assert!(error.contains("\"extraWorkRoots\""), "{error}");
+    assert!(error.contains("scratch/x"), "{error}");
+}

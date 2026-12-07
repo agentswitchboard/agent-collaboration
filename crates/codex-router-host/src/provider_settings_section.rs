@@ -71,6 +71,14 @@ pub struct ProviderConfigurationEntries {
     /// gets the defaults.
     #[serde(default = "default_work_roots", rename = "workRoots")]
     work_roots: Vec<String>,
+    /// Additional work roots appended to `workRoots` without replacing the
+    /// defaults. Same path syntax as `workRoots` (`~/`, `$TMPDIR`, or absolute).
+    #[serde(
+        default,
+        rename = "extraWorkRoots",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    extra_work_roots: Vec<String>,
 }
 
 fn default_work_roots() -> Vec<String> {
@@ -109,13 +117,21 @@ impl ProviderConfigurationEntries {
     }
 
     /// The work roots as absolute paths, with `~/` under `home` and
-    /// `$TMPDIR` as `system_temp`.
+    /// `$TMPDIR` as `system_temp`: `workRoots` then `extraWorkRoots`, once each.
     #[must_use]
     pub fn work_roots(&self, home: &Path, system_temp: &Path) -> Vec<PathBuf> {
-        self.work_roots
+        let mut roots = Vec::new();
+        for root in self
+            .work_roots
             .iter()
+            .chain(&self.extra_work_roots)
             .filter_map(|root| expand_work_root(root, home, system_temp))
-            .collect()
+        {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots
     }
 
     /// Accepts only the section version this Router understands.
@@ -147,6 +163,15 @@ impl ProviderConfigurationEntries {
         {
             return Err(format!(
                 "\"workRoots\" entry {root:?} must be an absolute path, start with \"~/\", or start with \"$TMPDIR\""
+            ));
+        }
+        if let Some(root) = self
+            .extra_work_roots
+            .iter()
+            .find(|root| expand_work_root(root, Path::new("/"), Path::new("/")).is_none())
+        {
+            return Err(format!(
+                "\"extraWorkRoots\" entry {root:?} must be an absolute path, start with \"~/\", or start with \"$TMPDIR\""
             ));
         }
         if let Some(setting) = &self.providers.claude.cache_warm {
@@ -181,6 +206,7 @@ impl Default for ProviderConfigurationEntries {
                 antigravity: None,
             },
             work_roots: default_work_roots(),
+            extra_work_roots: Vec::new(),
         }
     }
 }

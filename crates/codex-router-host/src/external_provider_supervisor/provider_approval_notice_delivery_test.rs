@@ -236,5 +236,6 @@ fn refusal(
         target: None,
         endpoint: None,
         availability: None,
+        permission_denial: None,
     }
 }

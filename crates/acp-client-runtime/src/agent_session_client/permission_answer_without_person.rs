@@ -13,29 +13,30 @@ use agent_client_protocol::schema::v1::{
 };
 use agent_client_protocol::{Error, Responder};
 use provider_session_machines::session_turn_machine::TurnId;
+use session_event_model::PermissionDenialDetail;
 
 /// The option the Router selects for `request` in the running turn `scope`
-/// on its own, or `None` to send it to a person.
+/// on its own, or why it did not, so the request goes to a person.
 pub(super) fn option_without_a_person(
     request: &RequestPermissionRequest,
     scope: (TransportRun, TurnId),
     callbacks: &OwnerCallbackRouting,
     behavior: &dyn crate::ProviderBehavior,
     router_tools: &[RouterMcpTool],
-) -> Option<PermissionOptionId> {
+) -> Result<PermissionOptionId, PermissionDenialDetail> {
     if let Some(option) = crate::router_mcp_tool_allowance::router_mcp_tool_allowance(
         &request.tool_call,
         &request.options,
         router_tools,
         behavior,
     ) {
-        return Some(option);
+        return Ok(option);
     }
     let permission = crate::in_folder_allowance::InFolderPermission::from_offer(
         &request.tool_call,
         &request.options,
         &|action, title| behavior.stated_permission_target(action, title),
-    )?;
+    );
     callbacks.select_in_folder_permission(
         request.session_id.0.as_ref(),
         request.tool_call.tool_call_id.0.as_ref(),
