@@ -1,11 +1,20 @@
-//! Prints the caller's own SessionRef so agents can pass it to MCP tools as `from`/`actor`.
+//! Prints the caller's own SessionRef so agents can pass it to MCP tools as `from`/`actor`,
+//! and the session's direct-message address (`dmAddress`) as the message system stamps it.
 use crate::current_session_identity::{
     CallerSessionIdentity, HarnessSessionIdentity, SessionIdentitySource,
     read_caller_session_identity,
 };
 use crate::endpoint_commands::{report_failure, resolve_directory, result_envelope};
 use clap::Parser;
-use collaboration_client::{ClientError, protocol::SessionRef};
+use collaboration_client::{
+    ClientError, CollaborationClient,
+    protocol::SessionRef,
+    switchboard_coordination_ports::message_tools::{
+        MessageAddressArguments, MessageToolRefusal, MessageToolResult, SessionId,
+        SessionRef as MessageAddress,
+    },
+};
+use serde::Serialize;
 use serde_json::json;
 use std::{
     ffi::OsString,
@@ -26,9 +35,62 @@ struct ResolvedCurrentSession {
     session: Option<SessionRef>,
     session_id: String,
     endpoint_registered: bool,
-    machine_id: String,
+    /// The local Router install id. It is never a message address.
+    service_id: String,
     peer_id: String,
     machine_label: String,
+    dm_address: DmAddressLookup,
+}
+
+/// What the Router answered when asked for this session's message address.
+enum DmAddressLookup {
+    Known(MessageAddress),
+    Unavailable(DmAddressUnavailable),
+}
+
+impl DmAddressLookup {
+    fn address(&self) -> Option<&MessageAddress> {
+        match self {
+            Self::Known(address) => Some(address),
+            Self::Unavailable(_) => None,
+        }
+    }
+}
+
+/// Why whoami could not print a message address; whoami still succeeds.
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum DmAddressUnavailable {
+    /// The Router's message system refused the lookup (enrollment state, unknown session, ...).
+    Refused {
+        refusal: MessageToolRefusal,
+        message: String,
+    },
+    /// The running Router predates the `message_address` tool.
+    RouterOutdated { message: String },
+    /// The lookup call itself failed.
+    Unavailable { message: String },
+}
+
+impl DmAddressUnavailable {
+    fn message(&self) -> &str {
+        match self {
+            Self::Refused { message, .. }
+            | Self::RouterOutdated { message }
+            | Self::Unavailable { message } => message,
+        }
+    }
+
+    fn refused(refusal: MessageToolRefusal) -> Self {
+        Self::Refused {
+            message: refusal.to_string(),
+            refusal,
+        }
+    }
 }
 
 /// Resolves the calling session and binds it to the running Router service.
@@ -141,14 +203,45 @@ async fn resolve_current_session(
             (None, false)
         }
     };
+    let dm_address = look_up_dm_address(&client, &caller.session_id).await;
     Ok(ResolvedCurrentSession {
         session,
         session_id: caller.session_id.clone(),
         endpoint_registered,
-        machine_id: String::from(service_id),
+        service_id: String::from(service_id),
         peer_id: installation.peer_id.as_str().to_owned(),
         machine_label,
+        dm_address,
     })
+}
+
+/// Asks the Router's message system for the caller's address; any failure is reported beside
+/// the identity rather than failing whoami.
+async fn look_up_dm_address(client: &CollaborationClient, session_id: &str) -> DmAddressLookup {
+    let Ok(caller_session_id) = session_id.parse::<SessionId>() else {
+        return DmAddressLookup::Unavailable(DmAddressUnavailable::refused(
+            MessageToolRefusal::InvalidCaller,
+        ));
+    };
+    let answer = client
+        .message_address(MessageAddressArguments {
+            caller_session_id: Some(caller_session_id),
+        })
+        .await;
+    match answer {
+        Ok(MessageToolResult::Returned(found)) => DmAddressLookup::Known(found.address),
+        Ok(MessageToolResult::Refused(refusal)) => {
+            DmAddressLookup::Unavailable(DmAddressUnavailable::refused(refusal))
+        }
+        Err(error @ ClientError::UnsupportedCapability(_)) => {
+            DmAddressLookup::Unavailable(DmAddressUnavailable::RouterOutdated {
+                message: error.to_string(),
+            })
+        }
+        Err(error) => DmAddressLookup::Unavailable(DmAddressUnavailable::Unavailable {
+            message: error.to_string(),
+        }),
+    }
 }
 
 fn print_current_session(
@@ -158,23 +251,44 @@ fn print_current_session(
 ) -> i32 {
     let mut out = io::stdout().lock();
     let source = caller.source.environment_variable();
+    let dm_address = resolved.dm_address.address();
     let printed = if machine_output {
-        writeln!(
-            out,
-            "{}",
-            result_envelope(json!({
-                "session": resolved.session,
-                "sessionId": resolved.session_id,
-                "source": source,
-                "endpointRegistered": resolved.endpoint_registered,
-                "machineId": resolved.machine_id,
-                "peerId": resolved.peer_id,
-                "machineLabel": resolved.machine_label,
-            }))
-        )
+        let mut record = json!({
+            "session": resolved.session,
+            "sessionId": resolved.session_id,
+            "source": source,
+            "endpointRegistered": resolved.endpoint_registered,
+            "machineId": dm_address.map(|address| address.machine_id.as_str()),
+            "serviceId": resolved.service_id,
+            "peerId": resolved.peer_id,
+            "machineLabel": resolved.machine_label,
+            "dmAddress": dm_address,
+        });
+        if let (DmAddressLookup::Unavailable(reason), Some(fields)) =
+            (&resolved.dm_address, record.as_object_mut())
+        {
+            fields.insert("dmAddressUnavailable".to_owned(), json!(reason));
+        }
+        writeln!(out, "{}", result_envelope(record))
     } else {
         let machine_label =
             collaboration_client::protocol::escape_push_line_field(&resolved.machine_label);
+        let machine_id = dm_address.map_or("unavailable", |address| address.machine_id.as_str());
+        let dm_line = match &resolved.dm_address {
+            DmAddressLookup::Known(address) => {
+                let Ok(address) = serde_json::to_string(address) else {
+                    return 3;
+                };
+                format!("dm address: {address}")
+            }
+            DmAddressLookup::Unavailable(reason) => {
+                format!("dm address: unavailable: {}", reason.message())
+            }
+        };
+        let header = format!(
+            "machine: {machine_id} · {machine_label}\nservice: {}\npeer: {}\n{dm_line}",
+            resolved.service_id, resolved.peer_id
+        );
         match (&resolved.session, caller.source) {
             (Some(session), SessionIdentitySource::Harness(harness)) => {
                 let Ok(session) = serde_json::to_string(session) else {
@@ -188,16 +302,12 @@ fn print_current_session(
                         harness.endpoint_id
                     )
                 };
-                writeln!(
-                    out,
-                    "machine: {} · {machine_label}\npeer: {}\n{session}\nsource: {source}{registration}",
-                    resolved.machine_id, resolved.peer_id
-                )
+                writeln!(out, "{header}\n{session}\nsource: {source}{registration}")
             }
             _ => writeln!(
                 out,
-                "machine: {} · {machine_label}\npeer: {}\nsessionId: {}\nsource: {source}\nnote: {source} identifies this session for boards and messages without binding a harness endpoint",
-                resolved.machine_id, resolved.peer_id, resolved.session_id
+                "{header}\nsessionId: {}\nsource: {source}\nnote: {source} identifies this session for boards and messages without binding a harness endpoint",
+                resolved.session_id
             ),
         }
     };

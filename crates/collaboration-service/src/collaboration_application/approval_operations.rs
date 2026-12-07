@@ -121,6 +121,7 @@ fn admission_refusal(refusal: MessageToolRefusal) -> ApprovalToolRefusal {
         | MessageToolRefusal::InboxUnavailable
         | MessageToolRefusal::ReadAnswerLost => ApprovalToolRefusal::TransportUnavailable,
         MessageToolRefusal::InvalidAddress
+        | MessageToolRefusal::RouterServiceIdAddress
         | MessageToolRefusal::InvalidBody
         | MessageToolRefusal::InvalidRequestId
         | MessageToolRefusal::InvalidArguments

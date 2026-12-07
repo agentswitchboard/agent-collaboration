@@ -2,9 +2,10 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use central_tool_port::MessageCallerRefusal;
+use collaboration_protocol::UuidIdentity;
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::message_tools::{
-    AdmittedLocalSession, DirectMessageWrite, MachineId, MessageOperationFuture,
+    AdmittedLocalSession, DirectMessageWrite, MachineId, MessageAddress, MessageOperationFuture,
     MessageSendOutcome, MessageToolRefusal, MessageUnitPort, MessageWriteStatus, PostText,
     RequestId, SessionId, SessionRef,
 };
@@ -89,7 +90,12 @@ struct MessageServices {
 
 /// The collaboration application holds one family configured by the Host's composition owner.
 #[derive(Clone, Default)]
-pub struct MessageOperations(Option<Arc<MessageServices>>);
+pub struct MessageOperations {
+    services: Option<Arc<MessageServices>>,
+    /// This Router's local serviceId, stamped by the application so a send addressed to it is
+    /// refused before the outbox. It is never a message address.
+    local_service_id: Option<String>,
+}
 
 impl MessageOperations {
     pub fn new(
@@ -97,15 +103,35 @@ impl MessageOperations {
         unit: Arc<dyn MessageUnitPort>,
         clock: Arc<dyn RuntimeClock>,
     ) -> Self {
-        Self(Some(Arc::new(MessageServices {
-            admission,
-            unit,
-            clock,
-        })))
+        Self {
+            services: Some(Arc::new(MessageServices {
+                admission,
+                unit,
+                clock,
+            })),
+            local_service_id: None,
+        }
+    }
+
+    /// The application records its own serviceId so CLI and MCP sends share one check.
+    pub(super) fn with_local_service_id(mut self, service_id: &UuidIdentity) -> Self {
+        self.local_service_id = Some(String::from(service_id.clone()));
+        self
     }
 
     fn bindings(&self) -> Result<&MessageServices, MessageToolRefusal> {
-        self.0.as_deref().ok_or(MessageToolRefusal::NoMessageLink)
+        self.services
+            .as_deref()
+            .ok_or(MessageToolRefusal::NoMessageLink)
+    }
+
+    /// The address the message system stamps as this caller's sender. The caller has already
+    /// passed [`Self::admit_caller`], so this is the same address a send carries.
+    #[must_use]
+    pub fn address(&self, caller: &AdmittedLocalSession) -> MessageAddress {
+        MessageAddress {
+            address: caller.address().clone(),
+        }
     }
 
     /// Checks the v0 transport report before either message operation can reach the outbox.
@@ -126,6 +152,13 @@ impl MessageOperations {
         requested_id: Option<RequestId>,
     ) -> Result<MessageSendOutcome, MessageToolRefusal> {
         let bindings = self.bindings()?;
+        if self
+            .local_service_id
+            .as_deref()
+            .is_some_and(|service_id| service_id == to.machine_id.as_str())
+        {
+            return Err(MessageToolRefusal::RouterServiceIdAddress);
+        }
         let request_id = match requested_id {
             Some(id) => id,
             None => mint_request_id(bindings.clock.as_ref())?,
