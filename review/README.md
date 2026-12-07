@@ -16,9 +16,9 @@ files the `sunstack` CLI reads:
 | `evidence/`               | The ast-grep project each evidence kind selects its pieces with.                     |
 
 Every checked file is a Rust file under `crates/`. The Host crate rule (R004)
-reads only the top-level `crates/codex-router-host/src/`, without test files or
-`lib.rs`; that scope sits in `evidence/rules/source-file.yml`, because the
-configuration has no per-kind file list.
+reads Rust files recursively under `crates/codex-router-host/src/`.
+`evidence/rules/source-file.yml` excludes `*_test.rs`, `*_tests.rs`, files in
+`*_tests/` and `test_support/` directories, and `lib.rs`.
 
 ## Running
 

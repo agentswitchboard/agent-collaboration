@@ -7,10 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { z } from 'zod';
-
 import { isMain, reportCliFailure } from '../cli/cli-arguments.ts';
-import { createTerminalCore, ghosttyWasmBytes, gridCell, snapshotGrid } from './terminal-grid.ts';
 import type { TerminalGrid } from './terminal-grid.ts';
 
 export interface EmulatorQualification {
@@ -25,12 +22,15 @@ export interface EmulatorQualification {
 }
 
 export async function qualifyTerminal(): Promise<EmulatorQualification> {
+	const { z: zod } = await import('zod');
+	const { createTerminalCore, ghosttyWasmBytes, gridCell, snapshotGrid } =
+		await import('./terminal-grid.ts');
 	const checks: string[] = [];
 	const versions = Object.fromEntries(
 		['core', 'ghostty', 'dom'].map((name) => {
 			const root = dirname(dirname(fileURLToPath(import.meta.resolve(`@wterm/${name}`))));
-			const metadata = z
-				.object({ version: z.literal('0.5.7') })
+			const metadata = zod
+				.object({ version: zod.literal('0.5.7') })
 				.parse(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')));
 			return [`@wterm/${name}`, metadata.version];
 		}),
@@ -126,11 +126,16 @@ export async function qualifyTerminal(): Promise<EmulatorQualification> {
 
 if (isMain(import.meta.url)) {
 	const output = process.argv[2];
-	if (output === undefined) throw new Error('usage: terminal-qualification.ts OUTPUT.json');
-	await qualifyTerminal()
-		.then((receipt) => {
-			writeFileSync(output, `${JSON.stringify(receipt, null, 2)}\n`);
-			process.stdout.write(`qualified ${receipt.checks.length} checks; ${output}\n`);
-		})
-		.catch(reportCliFailure);
+	const usage = 'usage: terminal-qualification.ts OUTPUT.json';
+	if (output === '--help' || output === '-h') {
+		process.stdout.write(`${usage}\n`);
+	} else {
+		if (output === undefined) throw new Error(usage);
+		await qualifyTerminal()
+			.then((receipt) => {
+				writeFileSync(output, `${JSON.stringify(receipt, null, 2)}\n`);
+				process.stdout.write(`qualified ${receipt.checks.length} checks; ${output}\n`);
+			})
+			.catch(reportCliFailure);
+	}
 }

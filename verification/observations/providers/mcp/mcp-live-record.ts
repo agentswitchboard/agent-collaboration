@@ -213,10 +213,12 @@ export async function recordLiveMcp(
 
 if (import.meta.main) {
   const [planPath] = process.argv.slice(2);
-  if (planPath === undefined) {
-    console.error(
-      "usage: node verification/observations/providers/mcp/mcp-live-record.ts <plan.json>",
-    );
+  const usage =
+    "usage: node verification/observations/providers/mcp/mcp-live-record.ts <plan.json>\n";
+  if (planPath === "--help" || planPath === "-h") {
+    process.stdout.write(usage);
+  } else if (planPath === undefined) {
+    process.stderr.write(usage);
     process.exitCode = 2;
   } else {
     const plan = parsePlan(JSON.parse(readFileSync(planPath, "utf8")));

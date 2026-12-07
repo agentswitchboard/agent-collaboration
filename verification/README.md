@@ -30,21 +30,25 @@ observations, `callbacks/` for typed interactions, `configuration/` for config
 section comparisons, and `harness/` for evidence reports. `shared/` holds common
 observation contracts. Tests and their original baselines live with each family.
 
-The wrappers retired in 0.1.102 have these retained entries:
+Current entries for local Central and Host verification:
 
-| Surface                               | Current source and entry                                                                                     |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Local mail replay and custody         | `crates/agent-collaboration/tests/e2e/local_mail_e2e.rs` with `board-debug-runtime`                          |
-| Native central conformance            | `crates/collaboration-central-tokio/tests/`, with explicit targets and `conformance` where required          |
-| Local Worker conformance              | `composed_scope_workerd` and `session_scope_workerd` examples; use CI's pinned tools and scenario selections |
-| Two-machine Tokio, workerd or staging | `node verification/run.ts` exits 2. The Mac core and message tools must land before the two-Mac proof.       |
+| Surface                               | Current source and entry                                                                                                                                                                     |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Owned local debug Host startup        | [agent-collaboration e2e target](../crates/agent-collaboration/tests/README.md) with `board-debug-runtime`                                                                                   |
+| Native Central storage and alarms     | [Tokio test targets](../crates/collaboration-central-tokio/tests/README.md), with `conformance` where required                                                                               |
+| Local Worker storage and link         | `targets/workerd-central-storage.test.ts` for storage O1 and the [Cloudflare integration target](../crates/collaboration-central-cloudflare/tests/README.md) for compiled machine-link cases |
+| Two-machine Tokio, workerd or staging | `node verification/run.ts` exits 2. The Mac core and message tools must land before the two-Mac proof.                                                                                       |
 
 The Rust local process suites require the CI local-end-to-end job's prebuilt
 entry points and owned runtime roots. The TypeScript runtime entries require
 private declarations, qualified artifacts and an explicit execution commission.
 Do not run them against production or infer authorization from this README.
 Mapped cases determine coverage. Missing mappings remain open; a replacement
-entry does not establish every historical obligation.
+entry does not establish every historical obligation. Full Fleet cost, mail
+replay and custody, and Host registration remain open. Board obligations still
+open include public records, role and subject behavior, owning-store reopen,
+BC01–BC04/BC06 replication, holder, archive, forwarding and lease behavior,
+public unanswered records, and OB2/OB3.
 `targets/` runs worker-build bundles under the pinned Miniflare and workerd with real
 SQLite-backed Durable Objects (`workerd-storage.ts`). Its cases are permanent
 integration tests, run with `pnpm --dir verification run test:workerd` after building

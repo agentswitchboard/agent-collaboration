@@ -4,6 +4,7 @@
     reason = "fixture inputs and setup failures must fail the calling test"
 )]
 
+pub mod reach;
 pub mod timer;
 
 #[cfg(feature = "sqlite-fixtures")]
