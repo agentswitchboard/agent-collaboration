@@ -145,15 +145,41 @@ pub(super) async fn membership(
         .unwrap()
 }
 
+/// One Ask-to-Join call; a store failure is returned as the runtime gave it.
+pub(super) async fn execute_join(
+    runtime: &Runtime,
+    caller: &GovernanceCaller,
+    op: WorkspaceJoinRequestOp,
+) -> Result<WorkspaceJoinRequestReply, central_storage::StoreFailure> {
+    runtime.execute_workspace_join_request(caller, op).await
+}
+
 pub(super) async fn join(
     runtime: &Runtime,
     caller: &GovernanceCaller,
     op: WorkspaceJoinRequestOp,
 ) -> WorkspaceJoinRequestReply {
-    runtime
-        .execute_workspace_join_request(caller, op)
+    execute_join(runtime, caller, op).await.unwrap()
+}
+
+/// A fixture write to the owning store that must touch exactly one row.
+pub(super) async fn apply_exact(runtime: &Runtime, sql: &'static str, args: Vec<SqlValue>) {
+    let outcome = runtime
+        .runtime()
+        .statement_host()
+        .run_batch(central_storage::StatementBatch {
+            statements: vec![central_storage::GuardedStatement {
+                statement: Statement { sql, args },
+                expect: central_storage::RowExpectation::Exactly(1),
+            }],
+            alarm: central_storage::AlarmUpdate::Unchanged,
+        })
         .await
-        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(outcome, central_storage::BatchOutcome::Applied { .. }),
+        "{outcome:?}"
+    );
 }
 
 pub(super) async fn org_settings(

@@ -10,6 +10,7 @@
 mod join_request_values;
 mod membership_generation;
 mod stored_codes;
+mod stored_membership;
 mod workspace_role;
 
 pub use join_request_values::{
@@ -21,4 +22,5 @@ pub use stored_codes::{
     DurableActionKind, GovernanceActorKind, GovernanceEventAction, GovernanceSubjectKind,
     MemberEventAction, MemberEventOrigin, MembershipAddedVia, MembershipState, UnknownStoredCode,
 };
+pub use stored_membership::{MembershipColumn, StoredMembershipColumns, ValidatedMembership};
 pub use workspace_role::{WorkspacePermission, WorkspacePermissionSet, WorkspaceRole};

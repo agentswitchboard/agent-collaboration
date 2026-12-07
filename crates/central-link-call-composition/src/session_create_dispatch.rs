@@ -21,7 +21,7 @@ use central_link_protocol::{
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::{
-    CentralCallWork, PersonCreateSessionOutcome, RemoteCreateTransportError,
+    CentralCallWork, PersonCreateSessionOutcome, PersonCreatedSession, RemoteCreateTransportError,
     ValidatedMachineConnection, recheck_lent_link_authority,
 };
 use fleet_actor_identity::{
@@ -238,11 +238,7 @@ where
     ) -> Pin<
         Box<dyn Future<Output = Result<PersonCreateSessionOutcome, StoreFailure>> + Send + 'call>,
     > {
-        let refused = |reason| {
-            Ok(PersonCreateSessionOutcome::Answered(
-                CreateRemoteSessionReply::Refused { reason },
-            ))
-        };
+        let refused = |reason| Ok(PersonCreateSessionOutcome::Refused(reason));
         Box::pin(async move {
             if request.delegate || request.caller_session.is_some() {
                 return refused(CreateRemoteSessionRefusal::CallerMismatch {});
@@ -320,17 +316,38 @@ where
                 OwnerPrecheckOutcome::Refused(reason) => return refused(reason),
             };
 
-            // Step 2 (no transaction / no turn held): mint Owner grant & CallMac.
-            self.mint_and_execute_remote_create(
-                organization,
-                request,
-                workspace_id,
-                CentralCreateGrantAuthority::Owner(witness),
-                RemoteCreateCreator::Owner {},
-                now,
-            )
-            .await
-            .map(PersonCreateSessionOutcome::Answered)
+            // Step 2 (no transaction / no turn held): mint Owner grant & CallMac. The
+            // target records the verified Person, never its own Owner (DA-R5).
+            let membership_generation = witness.membership_generation;
+            let creator = RemoteCreateCreator::Person {
+                person_id: witness.person_id.clone(),
+            };
+            let reply = self
+                .mint_and_execute_remote_create(
+                    organization,
+                    request,
+                    workspace_id.clone(),
+                    CentralCreateGrantAuthority::Owner(witness),
+                    creator,
+                    now,
+                )
+                .await?;
+            Ok(match reply {
+                CreateRemoteSessionReply::Created {
+                    target,
+                    central_session_id,
+                    provider_endpoint,
+                } => PersonCreateSessionOutcome::Created(PersonCreatedSession {
+                    target,
+                    central_session_id,
+                    provider_endpoint,
+                    workspace_id,
+                    membership_generation,
+                }),
+                CreateRemoteSessionReply::Refused { reason } => {
+                    PersonCreateSessionOutcome::Refused(reason)
+                }
+            })
         })
     }
 

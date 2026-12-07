@@ -127,9 +127,36 @@ pub struct OwnerCreateAuthority {
 /// How Central answered a signed-in Owner's `CreateSession`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PersonCreateSessionOutcome {
-    Answered(central_link_protocol::session_create_rpc::CreateRemoteSessionReply),
+    /// The target registered a session under the grant. The Person link
+    /// discloses it only after re-checking the caller (DA-R5 final handoff).
+    Created(PersonCreatedSession),
+    Refused(central_link_protocol::session_create_rpc::CreateRemoteSessionRefusal),
     /// The Owner is not an active member of the workspace with `UseMachines`.
     NotPermitted,
+}
+
+/// A session registered for a signed-in Owner, and the membership
+/// incarnation its grant was minted under (`data-and-access-spec` DA-R5).
+/// The session stays committed whatever the final handoff decides.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PersonCreatedSession {
+    pub target: workspace_ids::SessionRef,
+    pub central_session_id: workspace_ids::CentralSessionId,
+    pub provider_endpoint: central_link_protocol::session_create_rpc::RemoteProviderEndpoint,
+    pub workspace_id: workspace_ids::WorkspaceId,
+    pub membership_generation: workspace_model::workspace_membership::MembershipGeneration,
+}
+
+impl PersonCreatedSession {
+    /// The reply that discloses the session to its caller.
+    #[must_use]
+    pub fn into_reply(self) -> central_link_protocol::session_create_rpc::CreateRemoteSessionReply {
+        central_link_protocol::session_create_rpc::CreateRemoteSessionReply::Created {
+            target: self.target,
+            central_session_id: self.central_session_id,
+            provider_endpoint: self.provider_endpoint,
+        }
+    }
 }
 
 /// Dispatches a registered call using the machine identity verified on this connection.

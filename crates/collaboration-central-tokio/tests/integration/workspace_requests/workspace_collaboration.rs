@@ -2,186 +2,18 @@
 //! (proposer & accepter revocation, outsider refusal on accept & revoke, non-person refusal),
 //! idempotent replay & `RequestIdReused` across all 5 mutating ops, and store reopen persistence.
 use super::support::*;
-use central_storage::{
-    AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, Statement,
-    StatementBatch,
-};
 use collaboration_central_tokio::TokioWorkspaceHost;
-use fleet_identity_protocol::OrganizationId;
-use workspace_ids::{MachineId, PersonId, ThreadId, WorkspaceId};
-use workspace_model as m;
+use workspace_ids::{ThreadId, WorkspaceId};
 use workspace_model::workspace_collaboration_wire::{
     CollaborationCaller, CollaborationPageLimit, WorkspaceCollaborationAnswer,
     WorkspaceCollaborationCommand, WorkspaceCollaborationOperation, WorkspaceCollaborationRefusal,
     WorkspaceCollaborationResult, WorkspaceCollaborationState,
 };
 
-pub(super) fn person_caller(person: &str) -> CollaborationCaller {
-    CollaborationCaller::Person {
-        person_id: person.parse::<PersonId>().unwrap(),
-    }
-}
-
-pub(super) async fn create_named_workspace(
-    host: &TokioWorkspaceHost,
-    caller: &collaboration_central_core::WorkspaceCaller,
-    request_num: u32,
-    label: &str,
-) -> WorkspaceId {
-    let reply = call(
-        host,
-        caller,
-        None,
-        request_num,
-        m::WorkspaceOperation::CreateWorkspace { name: name(label) },
-    )
-    .await;
-    match reply.result {
-        m::WorkspaceResult::Done(m::WorkspaceAnswer::WorkspaceCreated { workspace }) => {
-            workspace.workspace_id
-        }
-        other => panic!("create workspace failed: {other:?}"),
-    }
-}
-
-pub(super) struct SessionSeed<'a> {
-    pub organization: &'a OrganizationId,
-    pub machine_id: &'a MachineId,
-    pub enrollment_id: &'a str,
-    pub session_id: &'a str,
-    pub workspace_id: &'a WorkspaceId,
-    pub allowance_id_num: u32,
-    pub central_session_num: u32,
-    pub now: i64,
-}
-
-pub(super) async fn seed_allowance_and_session(host: &TokioWorkspaceHost, seed: SessionSeed<'_>) {
-    let runtime = host.central(seed.organization).await.unwrap();
-    let at = chrono::DateTime::from_timestamp(seed.now, 0)
-        .unwrap()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let central_session_id = id::<workspace_ids::CentralSessionId>(seed.central_session_num);
-    let _enrollment: fleet_identity_protocol::EnrollmentId =
-        seed.enrollment_id.to_owned().try_into().unwrap();
-    let _session: workspace_ids::SessionId = seed.session_id.parse().unwrap();
-    let allowance_id = id::<WorkspaceId>(seed.allowance_id_num);
-    let change_req_id = id::<WorkspaceId>(seed.allowance_id_num + 1);
-    let statements = vec![
-        GuardedStatement {
-            statement: Statement {
-                sql: "INSERT INTO login_machine_allowances (allowance_id, machine_id, workspace_id, state, change_request_id, change_origin, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, 'person', ?, ?)",
-                args: vec![
-                    text(&allowance_id),
-                    text(seed.machine_id),
-                    text(seed.workspace_id),
-                    text(&change_req_id),
-                    text(&at),
-                    text(&at),
-                ],
-            },
-            expect: RowExpectation::Exactly(1),
-        },
-        GuardedStatement {
-            statement: Statement {
-                sql: "INSERT INTO actor_identities (actor_id, actor_kind, notice_cadence, created_at, updated_at) VALUES (?, 'session', 'm15', ?, ?)",
-                args: vec![text(&central_session_id), text(&at), text(&at)],
-            },
-            expect: RowExpectation::Exactly(1),
-        },
-        GuardedStatement {
-            statement: Statement {
-                sql: "INSERT INTO actor_machine_sessions (central_session_id, launch_machine_id, launch_enrollment_id, launch_agent_session_id, current_machine_id, current_enrollment_id, current_agent_session_id, attachment_generation, workspace_id, agent_program, session_kind, creator_kind, creator_actor_id, secret_hash, secret_binding_state, session_state, registered_at, settled_cause, settled_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?2, ?3, ?4, 1, ?5, 'codex', 'ordinary', 'operator', NULL, 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI', 'confirmed', 'active', ?6, NULL, NULL, ?7, ?8)",
-                args: vec![
-                    text(&central_session_id),
-                    text(seed.machine_id),
-                    text(seed.enrollment_id),
-                    text(seed.session_id),
-                    text(seed.workspace_id),
-                    text(&at),
-                    text(&at),
-                    text(&at),
-                ],
-            },
-            expect: RowExpectation::Exactly(1),
-        },
-    ];
-    assert!(matches!(
-        runtime
-            .runtime()
-            .statement_host()
-            .run_batch(StatementBatch {
-                statements,
-                alarm: AlarmUpdate::Unchanged,
-            })
-            .await
-            .unwrap(),
-        BatchOutcome::Applied { .. }
-    ));
-}
-
-pub(super) async fn set_allowance_state(
-    host: &TokioWorkspaceHost,
-    organization: &OrganizationId,
-    machine_id: &MachineId,
-    workspace_id: &WorkspaceId,
-    state: &str,
-    now: i64,
-) {
-    let runtime = host.central(organization).await.unwrap();
-    let at = chrono::DateTime::from_timestamp(now, 0)
-        .unwrap()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let batch = StatementBatch {
-        statements: vec![GuardedStatement {
-            statement: Statement {
-                sql: "UPDATE login_machine_allowances SET state = ?, updated_at = ? WHERE machine_id = ? AND workspace_id = ?",
-                args: vec![text(state), text(&at), text(machine_id), text(workspace_id)],
-            },
-            expect: RowExpectation::Exactly(1),
-        }],
-        alarm: AlarmUpdate::Unchanged,
-    };
-    assert!(matches!(
-        runtime
-            .runtime()
-            .statement_host()
-            .run_batch(batch)
-            .await
-            .unwrap(),
-        BatchOutcome::Applied { .. }
-    ));
-}
-
-pub(super) async fn resolve_session_actor_id(
-    host: &TokioWorkspaceHost,
-    organization: &OrganizationId,
-    session_name: &str,
-) -> m::ActorIdentityId {
-    let runtime = host.central(organization).await.unwrap();
-    let actors = runtime
-        .runtime()
-        .statement_host()
-        .read(Statement {
-            sql: collaboration_central_conformance::canonical_actor_readback!(
-                "SELECT actor_identity_id, identity FROM canonical_actors"
-            ),
-            args: vec![],
-        })
-        .await
-        .unwrap();
-    actors
-        .rows
-        .iter()
-        .find_map(|row| match (&row[0], &row[1]) {
-            (SqlValue::Text(actor_id), SqlValue::Text(identity))
-                if identity.contains(session_name) =>
-            {
-                Some(actor_id.parse().unwrap())
-            }
-            _ => None,
-        })
-        .expect("session must have a canonical actor")
-}
+pub(super) use super::workspace_collaboration_support::{
+    PairCall, SessionSeed, assert_collaboration_hidden_from, create_named_workspace, person_caller,
+    resolve_session_actor_id, seed_allowance_and_session, set_allowance_state,
+};
 
 #[tokio::test]
 async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
@@ -323,42 +155,11 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
             },
         }
     );
-    assert_eq!(
-        runtime
-            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-                caller: owner.clone(),
-                operation: WorkspaceCollaborationOperation::Accept {
-                    request_id: id(3105),
-                    collaboration_id: collab.collaboration_id().clone(),
-                    accepting_workspace_id: ws_c.clone(),
-                },
-            })
-            .await
-            .unwrap(),
-        WorkspaceCollaborationResult::Refused {
-            refusal: WorkspaceCollaborationRefusal::WorkspaceNotInPair {
-                workspace_id: ws_c.clone(),
-            },
-        }
-    );
-    assert_eq!(
-        runtime
-            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-                caller: owner.clone(),
-                operation: WorkspaceCollaborationOperation::Revoke {
-                    request_id: id(3120),
-                    collaboration_id: collab.collaboration_id().clone(),
-                    revoking_workspace_id: ws_c.clone(),
-                },
-            })
-            .await
-            .unwrap(),
-        WorkspaceCollaborationResult::Refused {
-            refusal: WorkspaceCollaborationRefusal::WorkspaceNotInPair {
-                workspace_id: ws_c.clone(),
-            },
-        }
-    );
+    // DA-R2: the outsider sees the pair's record exactly like a missing ID.
+    let hidden_id = collab.collaboration_id().clone();
+    for (call, request) in [(PairCall::Accept, 3105), (PairCall::Revoke, 3120)] {
+        assert_collaboration_hidden_from(&runtime, &owner, call, &hidden_id, &ws_c, request).await;
+    }
 
     // 5. Premature thread invite while Proposed refused.
     let area_a = fixture.area(3106).await;
@@ -635,24 +436,15 @@ async fn bilateral_lifecycle_governance_idempotency_non_person_and_reopen() {
 
     // 9. Third-workspace Revoke on Active collaboration is refused; ACCEPTING workspace (ws_a)
     //    revokes -> terminal Revoked + Revoke idempotent replay & RequestIdReused.
-    assert_eq!(
-        reopened_runtime
-            .execute_workspace_collaboration(WorkspaceCollaborationCommand {
-                caller: owner.clone(),
-                operation: WorkspaceCollaborationOperation::Revoke {
-                    request_id: id(3124),
-                    collaboration_id: collab.collaboration_id().clone(),
-                    revoking_workspace_id: ws_c.clone(),
-                },
-            })
-            .await
-            .unwrap(),
-        WorkspaceCollaborationResult::Refused {
-            refusal: WorkspaceCollaborationRefusal::WorkspaceNotInPair {
-                workspace_id: ws_c.clone(),
-            },
-        }
-    );
+    assert_collaboration_hidden_from(
+        &reopened_runtime,
+        &owner,
+        PairCall::Revoke,
+        collab.collaboration_id(),
+        &ws_c,
+        3124,
+    )
+    .await;
     let revoke_op = WorkspaceCollaborationOperation::Revoke {
         request_id: id(3112),
         collaboration_id: collab.collaboration_id().clone(),

@@ -19,7 +19,7 @@ use crate::{
     person_approval_application::PersonApprovalApplication,
 };
 use central_link_protocol::{
-    CentralLinkRpc, LinkCallRefusal, LinkFrame, TypedCallResult,
+    LinkCallRefusal, LinkFrame, TypedCallResult,
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc,
         LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
@@ -29,7 +29,6 @@ use central_link_protocol::{
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment, dispatch};
 use central_storage::{AlarmUpdate, BatchOutcome, StatementBatch, StoreFailure};
-use fleet_rpc::Envelope;
 use fleet_runtime_ports::{CentralStore, WorkspaceStores};
 use fleet_signin::{
     authorization_floor_store::{read_organization_floor, read_person_floor},
@@ -264,18 +263,13 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     .await;
                 drop(turn);
                 let _ = self.after_event().await;
-                let result = match answer {
-                    Ok(answer) => TypedCallResult::Answered {
-                        reply: CreateOrganizationWorkspaceRpc::reply(Envelope {
-                            target: request.target,
-                            body: answer,
-                        }),
-                    },
-                    Err(_) => TypedCallResult::Refused {
-                        reason: LinkCallRefusal::CentralFault,
-                    },
-                };
-                person_call_reply(correlation, result)
+                // A create whose batch committed before its answer was lost is
+                // not refused: the same operation reads the stored outcome.
+                committed_write_reply::<CreateOrganizationWorkspaceRpc>(
+                    correlation,
+                    request.target,
+                    answer,
+                )?
             }
             PersonFrame::RevokeMachineEnrollment {
                 correlation,

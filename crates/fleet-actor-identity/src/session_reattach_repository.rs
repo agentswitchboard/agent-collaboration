@@ -12,7 +12,9 @@ use sqlx_core::{
     encode::Encode, query::query, query_as::query_as, types::Type,
 };
 use workspace_ids::{CentralSessionId, MachineId, PersonId, RequestId, SessionId, WorkspaceId};
-use workspace_model::workspace_membership::{MembershipGeneration, MembershipState, WorkspaceRole};
+use workspace_model::workspace_membership::{
+    MembershipGeneration, StoredMembershipColumns, WorkspaceRole,
+};
 
 use super::{SessionRepository, require_one, store_error};
 use crate::session_row::{decode_time, parse};
@@ -139,6 +141,9 @@ struct MembershipRow {
     state: String,
     role: String,
     membership_generation: i64,
+    added_via: String,
+    removed_at: Option<String>,
+    removed_by_person_id: Option<String>,
 }
 
 /// One person's live membership in one workspace.
@@ -363,16 +368,21 @@ where
         let Some(row) = row else {
             return Ok(None);
         };
-        let generation = MembershipGeneration::from_stored(row.membership_generation)
-            .map_err(|_| corrupt("workspace_members.membership_generation"))?;
-        let role =
-            WorkspaceRole::from_stored(&row.role).map_err(|_| corrupt("workspace_members.role"))?;
-        match MembershipState::from_stored(&row.state)
-            .map_err(|_| corrupt("workspace_members.state"))?
-        {
-            MembershipState::Active => Ok(Some(ActiveMembership { generation, role })),
-            MembershipState::Removed => Ok(None),
+        // Every validated value, before any eligibility (DA-R11).
+        let membership = StoredMembershipColumns {
+            role: &row.role,
+            state: &row.state,
+            membership_generation: Some(row.membership_generation),
+            added_via: &row.added_via,
+            removed_at: row.removed_at.as_deref(),
+            removed_by_person_id: row.removed_by_person_id.as_deref(),
         }
+        .decode()
+        .map_err(|column| corrupt(column.stored_name()))?;
+        Ok(membership.active_role().map(|role| ActiveMembership {
+            generation: membership.generation,
+            role,
+        }))
     }
 
     /// The person's membership incarnation in the workspace while active.

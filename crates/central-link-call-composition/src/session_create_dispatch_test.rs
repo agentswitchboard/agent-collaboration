@@ -11,8 +11,8 @@ use central_link_protocol::{
     CentralCallReply, CentralLinkRpc, MacCallAddress, MacCallDeliveryKey, TypedCallResult,
     approval_rpc::ApprovalHolderTarget,
     session_create_rpc::{
-        CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateRemoteSessionRequest,
-        CreateSessionTarget, ExecuteCreateSession, ExecuteCreateSessionReply,
+        CreateRemoteSessionRefusal, CreateRemoteSessionRequest, CreateSessionTarget,
+        ExecuteCreateSession, ExecuteCreateSessionReply, RemoteCreateCreator,
         RemoteProviderEndpoint, RemoteSessionAccess,
     },
     session_lifecycle_rpc::RegisterFleetSessionRpc,
@@ -300,9 +300,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     assert!(
         matches!(
             unconsumed,
-            PersonCreateSessionOutcome::Answered(CreateRemoteSessionReply::Refused {
-                reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
-            })
+            PersonCreateSessionOutcome::Refused(CreateRemoteSessionRefusal::ExecutionFailed { .. })
         ),
         "unconsumed grant returning prior session must be hard refused: {unconsumed:?}"
     );
@@ -340,9 +338,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     assert!(
         matches!(
             wrong_cid,
-            PersonCreateSessionOutcome::Answered(CreateRemoteSessionReply::Refused {
-                reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
-            })
+            PersonCreateSessionOutcome::Refused(CreateRemoteSessionRefusal::ExecutionFailed { .. })
         ),
         "mismatched central_session_id must be hard refused: {wrong_cid:?}"
     );
@@ -380,9 +376,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     assert!(
         matches!(
             wrong_sid,
-            PersonCreateSessionOutcome::Answered(CreateRemoteSessionReply::Refused {
-                reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
-            })
+            PersonCreateSessionOutcome::Refused(CreateRemoteSessionRefusal::ExecutionFailed { .. })
         ),
         "mismatched agent session_id must be hard refused: {wrong_sid:?}"
     );
@@ -393,6 +387,13 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     *transport.on_execute.lock().unwrap() = Some(Box::new(move |_target, req| {
         let disp = Arc::clone(&disp_for_cb);
         let mac = mac_for_cb.clone();
+        // DA-R5: the target is told who the verified Person is.
+        assert_eq!(
+            req.creator,
+            RemoteCreateCreator::Person {
+                person_id: OWNER.parse().unwrap()
+            }
+        );
         Box::pin(async move {
             let (real_central_id, address) =
                 register_via_grant(&disp, &mac, "committed-exact-ok", &req).await;
@@ -417,8 +418,9 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     assert!(
         matches!(
             exact,
-            PersonCreateSessionOutcome::Answered(CreateRemoteSessionReply::Created { ref target, .. })
-                if target.session_id.as_str() == "committed-exact-ok"
+            PersonCreateSessionOutcome::Created(ref created)
+                if created.target.session_id.as_str() == "committed-exact-ok"
+                    && created.membership_generation.get() == 1
         ),
         "exact committed grant settlement must succeed: {exact:?}"
     );

@@ -5,13 +5,13 @@
 //! membership rows are read inside the approval's own organization transaction, so a removal
 //! that commits first hides the request from every later read, decide and replay.
 
-use central_storage::StoreFailure;
+use central_storage::{SqlValue, StoreFailure};
 #[cfg(test)]
 use fleet_engine::owner_sql::CheckedStorage;
 use fleet_engine::{checked_engine_statement, checked_subject_projection};
 use fleet_runtime_ports::workspace_decode_error::corrupt;
 use workspace_ids::{PersonId, WorkspaceId};
-use workspace_model::workspace_membership::{MembershipState, WorkspacePermission, WorkspaceRole};
+use workspace_model::workspace_membership::{StoredMembershipColumns, WorkspacePermission};
 
 use crate::approval_store_transaction::ApprovalStoreTransaction;
 
@@ -19,6 +19,10 @@ checked_subject_projection!(StoredApprovalMembership {
     workspace_id: String,
     role: String,
     state: String,
+    membership_generation: i64,
+    added_via: String,
+    removed_at: Option<String>,
+    removed_by_person_id: Option<String>,
 });
 
 #[cfg(feature = "test-support")]
@@ -56,15 +60,24 @@ impl ApprovalWorkspaceScope {
         for cells in &outcome.rows {
             let row = StoredApprovalMembership::read_named(&outcome, cells)?;
             let workspace = parse_workspace(row.workspace_id.stored_text()?)?;
-            let role = WorkspaceRole::from_stored(row.role.stored_text()?)
-                .map_err(|_| corrupt("workspace_members.role"))?;
-            let state = MembershipState::from_stored(row.state.stored_text()?)
-                .map_err(|_| corrupt("workspace_members.state"))?;
-            if state == MembershipState::Active
-                && role
-                    .permissions()
+            // Every validated value, before any eligibility (DA-R11).
+            let membership = StoredMembershipColumns {
+                role: row.role.stored_text()?,
+                state: row.state.stored_text()?,
+                membership_generation: match row.membership_generation.raw() {
+                    SqlValue::Integer(value) => Some(value.get()),
+                    SqlValue::Null | SqlValue::Text(_) | SqlValue::Blob(_) => None,
+                },
+                added_via: row.added_via.stored_text()?,
+                removed_at: row.removed_at.stored_optional_text()?,
+                removed_by_person_id: row.removed_by_person_id.stored_optional_text()?,
+            }
+            .decode()
+            .map_err(|column| corrupt(column.stored_name()))?;
+            if membership.active_role().is_some_and(|role| {
+                role.permissions()
                     .contains(WorkspacePermission::ApproveToolCalls)
-            {
+            }) {
                 workspaces.push(workspace);
             }
         }

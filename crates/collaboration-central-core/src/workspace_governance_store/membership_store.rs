@@ -14,7 +14,8 @@ use fleet_runtime_ports::{
 use workspace_ids::{MembershipId, PersonId, WorkspaceId};
 use workspace_model::Timestamp;
 use workspace_model::workspace_membership::{
-    MembershipAddedVia, MembershipGeneration, MembershipState, WorkspaceRole,
+    MembershipAddedVia, MembershipGeneration, MembershipState, StoredMembershipColumns,
+    WorkspaceRole,
 };
 use workspace_rules::workspace_membership_machine::{MemberChangeRecord, MembershipCell};
 
@@ -187,31 +188,25 @@ fn timestamp(value: &str, field: &'static str) -> Result<Timestamp, StoreFailure
 
 fn decode_row(rows: &ReadOutcome, row: &[SqlValue]) -> Result<MemberRow, StoreFailure> {
     let code = |name: &str| string(rows, row, name);
-    let state = MembershipState::from_stored(code("state")?)
-        .map_err(|_| corrupt("workspace_members.state"))?;
-    let generation = match column(rows, row, "membership_generation")? {
-        SqlValue::Integer(value) => MembershipGeneration::from_stored(value.get())
-            .map_err(|_| corrupt("workspace_members.membership_generation"))?,
-        SqlValue::Null | SqlValue::Text(_) | SqlValue::Blob(_) => {
-            return Err(corrupt("workspace_members.membership_generation"));
-        }
-    };
-    let removed_at = optional_text(rows, row, "removed_at", "workspace_members.removed_at")?;
-    let removed_by = optional_text(
-        rows,
-        row,
-        "removed_by_person_id",
-        "workspace_members.removed_by_person_id",
-    )?;
-    // The removal pair is present exactly when the row is removed.
-    let removed = match (state, removed_at, removed_by) {
-        (MembershipState::Active, None, None) => None,
-        (MembershipState::Removed, Some(at), Some(by)) => Some((
-            timestamp(at, "workspace_members.removed_at")?,
-            parse(by, "workspace_members.removed_by_person_id")?,
-        )),
-        _ => return Err(corrupt("workspace_members.removal_pair")),
-    };
+    // The one validated interpretation every membership reader shares.
+    let membership = StoredMembershipColumns {
+        role: code("role")?,
+        state: code("state")?,
+        membership_generation: match column(rows, row, "membership_generation")? {
+            SqlValue::Integer(value) => Some(value.get()),
+            SqlValue::Null | SqlValue::Text(_) | SqlValue::Blob(_) => None,
+        },
+        added_via: code("added_via")?,
+        removed_at: optional_text(rows, row, "removed_at", "workspace_members.removed_at")?,
+        removed_by_person_id: optional_text(
+            rows,
+            row,
+            "removed_by_person_id",
+            "workspace_members.removed_by_person_id",
+        )?,
+    }
+    .decode()
+    .map_err(|column| corrupt(column.stored_name()))?;
     let org_active = match optional_text(
         rows,
         row,
@@ -226,17 +221,15 @@ fn decode_row(rows: &ReadOutcome, row: &[SqlValue]) -> Result<MemberRow, StoreFa
         membership_id: parse(code("membership_id")?, "workspace_members.membership_id")?,
         workspace_id: parse(code("workspace_id")?, "workspace_members.workspace_id")?,
         person_id: parse(code("person_id")?, "workspace_members.person_id")?,
-        role: WorkspaceRole::from_stored(code("role")?)
-            .map_err(|_| corrupt("workspace_members.role"))?,
-        state,
-        generation,
-        added_via: MembershipAddedVia::from_stored(code("added_via")?)
-            .map_err(|_| corrupt("workspace_members.added_via"))?,
+        role: membership.role,
+        state: membership.state,
+        generation: membership.generation,
+        added_via: membership.added_via,
         added_by: parse(
             code("added_by_person_id")?,
             "workspace_members.added_by_person_id",
         )?,
-        removed,
+        removed: membership.removed,
         created_at: timestamp(code("created_at")?, "workspace_members.created_at")?,
         updated_at: timestamp(code("updated_at")?, "workspace_members.updated_at")?,
         org_active,

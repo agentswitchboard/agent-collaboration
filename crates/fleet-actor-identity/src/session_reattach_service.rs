@@ -113,8 +113,10 @@ where
                 .repository
                 .active_membership_generation(&workspace, &owner.person_id)
                 .await?;
+            // A caller outside the session's workspace learns nothing,
+            // not even that this operation was used.
             if current.is_none() {
-                return refuse(Refusal::NotPermitted {});
+                return refuse(Refusal::SessionNotFound {});
             }
             if existing.authorized_by_person_id == owner.person_id
                 && existing.authorized_membership_generation != current
@@ -145,19 +147,27 @@ where
             .repository
             .for_approval_chain(&request.central_session_id)
             .await?;
-        let session = match stored {
+        let workspace = match &stored {
             SessionState::Missing => return refuse(Refusal::SessionNotFound {}),
-            SessionState::Ended { .. } => return refuse(Refusal::SessionEnded {}),
-            SessionState::Active(session) | SessionState::Detached { session, .. } => session,
+            SessionState::Active(session)
+            | SessionState::Detached { session, .. }
+            | SessionState::Ended { session, .. } => session.launch.workspace_id.clone(),
         };
-        // The Owner witnesses only inside a workspace they are an active
-        // member of; the authorization pins that incarnation.
+        // Visibility comes before any session state (DA-R2, R5): the Owner
+        // witnesses only inside a workspace they are an active member of,
+        // and anyone else sees a hidden session exactly like a missing one,
+        // ended or not. The authorization pins that membership incarnation.
         let Some(membership_generation) = self
             .repository
-            .active_membership_generation(&session.launch.workspace_id, &owner.person_id)
+            .active_membership_generation(&workspace, &owner.person_id)
             .await?
         else {
-            return refuse(Refusal::NotPermitted {});
+            return refuse(Refusal::SessionNotFound {});
+        };
+        let session = match stored {
+            SessionState::Ended { .. } => return refuse(Refusal::SessionEnded {}),
+            SessionState::Active(session) | SessionState::Detached { session, .. } => session,
+            SessionState::Missing => return refuse(Refusal::SessionNotFound {}),
         };
         if session.attachment.generation != request.expected_attachment_generation {
             return refuse(Refusal::StaleAttachmentGeneration {

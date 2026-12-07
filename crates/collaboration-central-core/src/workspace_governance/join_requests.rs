@@ -31,7 +31,8 @@ use workspace_rules::workspace_join_request_machine::{
     JoinDecision, JoinRequestEvent, JoinRequestRefusal, JoinRequestStatus,
 };
 use workspace_rules::workspace_membership_machine::{
-    MembershipCell, MembershipEffect, MembershipEvent, WorkspaceMembershipMachine,
+    MembershipCell, MembershipEffect, MembershipEvent, MembershipRefusal,
+    WorkspaceMembershipMachine,
 };
 
 fn refused(reason: Refusal) -> Reply {
@@ -103,6 +104,15 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             } => {
                 if !caller.permits(FleetPermission::DiscoverWorkspaces) {
                     return Ok(refused(Refusal::NotPermitted {}));
+                }
+                // Ownership is the pre-replay guard (DA-R3, DA-R7): another
+                // person's request answers exactly like a missing one, fresh
+                // or retained, before the 24-hour log is consulted.
+                let owned = read_join_request(self.execution.statement_host(), &join_request_id)
+                    .await?
+                    .is_some_and(|row| &row.requester == caller.person());
+                if !owned {
+                    return Ok(refused(Refusal::JoinRequestNotFound {}));
                 }
                 let request = Op::WithdrawJoinRequest {
                     operation_id: operation_id.clone(),
@@ -476,10 +486,16 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             let event = MembershipEvent::ApproveJoin {
                 role: row.requested_role,
             };
-            let Ok((next, MembershipEffect::Changed(change))) =
-                WorkspaceMembershipMachine::apply(&cell, event)
-            else {
-                return Ok((refused(Refusal::AlreadyMember {}), statements));
+            let (next, change) = match WorkspaceMembershipMachine::apply(&cell, event) {
+                Ok((next, MembershipEffect::Changed(change))) => (next, change),
+                // 2^53 reactivations: fail closed like a direct add, rather
+                // than report a membership the requester does not hold.
+                Err(MembershipRefusal::GenerationExhausted) => {
+                    return Err(corrupt("workspace_members.membership_generation"));
+                }
+                Ok((_, MembershipEffect::Unchanged)) | Err(_) => {
+                    return Ok((refused(Refusal::AlreadyMember {}), statements));
+                }
             };
             let planned = plan_member(
                 existing,

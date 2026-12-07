@@ -326,6 +326,32 @@ impl Fixture {
             .ok_or_else(|| format!("{call} reply without a result: {reply}").into())
     }
 
+    /// One typed call on a fresh person link that must get no answer: the
+    /// close code Central ends the link with instead.
+    pub async fn person_call_closed(
+        &self,
+        person: &Person,
+        call: &str,
+        body: Value,
+    ) -> collaboration_central_conformance::ConformanceResult<u16> {
+        use futures_util::SinkExt;
+        use reqwest_websocket::Message;
+        let bearer = fixture::person_link::person_link_bearer(person, self.clock_time(), 100, 140)?;
+        let mut socket = fixture::person_link::dial(
+            &self.client,
+            &self.person_url(&person.organization),
+            &bearer,
+        )
+        .await?;
+        let frame = json!({"kind":"callCentral","correlationId":"019f0000-0000-7000-8000-00000000cfa1",
+            "request":{"call":call,"envelope":{"target":person.organization,"body":body}}});
+        socket.send(Message::Text(frame.to_string())).await?;
+        match fixture::person_link::read(&mut socket, "unanswered person call").await? {
+            Message::Close { code, .. } => Ok(u16::from(code)),
+            other => Err(format!("{call} was answered instead of closed: {other:?}").into()),
+        }
+    }
+
     /// The answered body of one typed call; a link refusal is an error.
     pub async fn person_answer(
         &self,

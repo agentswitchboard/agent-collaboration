@@ -196,13 +196,22 @@ pub(super) async fn membership(
     execute_membership(runtime, caller, request).await.unwrap()
 }
 
+/// One Ask-to-Join call; a store failure is returned as the runtime gave it.
+pub(super) async fn execute_join(
+    runtime: &Runtime,
+    caller: &GovernanceCaller,
+    op: WorkspaceJoinRequestOp,
+) -> Result<WorkspaceJoinRequestReply, StoreFailure> {
+    let call = json!({"kind": "joinRequest", "caller": caller.wire(), "op": op});
+    governance_call(runtime, call).await
+}
+
 pub(super) async fn join(
     runtime: &Runtime,
     caller: &GovernanceCaller,
     op: WorkspaceJoinRequestOp,
 ) -> WorkspaceJoinRequestReply {
-    let call = json!({"kind": "joinRequest", "caller": caller.wire(), "op": op});
-    governance_call(runtime, call).await.unwrap()
+    execute_join(runtime, caller, op).await.unwrap()
 }
 
 pub(super) async fn org_settings(

@@ -1,8 +1,10 @@
 //! The Owner's reattachment authorization is witnessed by the Owner-only
 //! `workspace:joinAny` (never `approval:decide`) and pinned to the membership
 //! it was issued under (`workspace-collaboration/DEL-04`):
-//! 1. After the Owner leaves the session's workspace, a replay of the issuing
-//!    operation is refused `NotPermitted` and the claim `OwnerStandingChanged`.
+//! 1. After the Owner leaves the session's workspace, its sessions are hidden:
+//!    the issuing operation's replay and a fresh authorization of an active,
+//!    an ended or a missing session all answer `SessionNotFound`, and the
+//!    claim is refused `OwnerStandingChanged`.
 //! 2. After the Owner rejoins at a new incarnation, the same replay and claim
 //!    are still refused: removal retired the authorization for good.
 //! 3. An authorization with no recorded incarnation (a row from before
@@ -17,12 +19,13 @@ use central_link_protocol::{
 use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, Statement, StatementBatch};
 use fleet_identity_protocol::{
     AuthorizeSessionReattachment, AuthorizeSessionReattachmentRefusal,
-    AuthorizeSessionReattachmentReply, ReattachSessionRefusal, ReattachSessionReply,
+    AuthorizeSessionReattachmentReply, EndFleetSessionReply, EndSessionTarget,
+    ReattachSessionRefusal, ReattachSessionReply,
 };
 use workspace_model::workspace_membership::WorkspaceRole;
 
 use super::{
-    MACHINE_B, PortableSessionFixture, authorize_reattach, call_person_reattach_auth,
+    MACHINE_B, PortableSessionFixture, authorize_reattach, call_person_reattach_auth, end_session,
     install_owner_and_member_floors, owner_with_fresh_2fa,
     owner_witness::{join_as_owner, leave_workspace, membership_call},
     reattach_raw, reattach_storage_snapshot, register_ordinary, text, unwrap_auth_reply, uuid_key,
@@ -49,6 +52,20 @@ pub async fn run_owner_membership_fencing(fixture: &mut impl PortableSessionFixt
     add_second_manager(fixture, &mut owner_sock, 0xe702, 0xe703).await?;
 
     let session = register_ordinary(&mut sock_a, &org, &ws, &machine_a, "fenced-s", 0xe710).await?;
+    let ended = register_ordinary(&mut sock_a, &org, &ws, &machine_a, "fenced-end", 0xe714).await?;
+    let ending = end_session(
+        &mut sock_a,
+        &org,
+        EndSessionTarget::CentralId {
+            session_id: ended.central_session_id.clone(),
+            attachment_generation: AttachmentGeneration::INITIAL,
+        },
+        0xe716,
+    )
+    .await?;
+    if !matches!(ending, EndFleetSessionReply::Settled { .. }) {
+        return Err(format!("expected the second session to end, got {ending:?}").into());
+    }
     let issue = AuthorizeSessionReattachment {
         operation_id: uuid_key(0xe712).parse()?,
         central_session_id: session.central_session_id.clone(),
@@ -88,11 +105,32 @@ pub async fn run_owner_membership_fencing(fixture: &mut impl PortableSessionFixt
         reason: ReattachSessionRefusal::OwnerStandingChanged {},
     };
 
-    // 1. The Owner leaves: no replay, no claim.
+    // 1. The Owner leaves: no replay, no claim. Outside the workspace the
+    //    session is hidden, so the replay answers like a missing session.
     leave_workspace(&mut owner_sock, &org, ws.clone(), 0xe720, 0xe721).await?;
     let before_left = reattach_storage_snapshot(fixture).await?;
+    let hidden = AuthorizeSessionReattachmentReply::Refused {
+        reason: AuthorizeSessionReattachmentRefusal::SessionNotFound {},
+    };
     let replay = call_person_reattach_auth(&mut owner_sock, &org, issue.clone(), 0xe722).await?;
-    assert_eq!(unwrap_auth_reply(replay, &org)?, not_permitted);
+    assert_eq!(unwrap_auth_reply(replay, &org)?, hidden);
+    // A fresh authorization learns nothing either (DA-R2, R5): an active and
+    // an ended session in the unjoined workspace answer exactly like a
+    // session that does not exist.
+    for (target, op_key, corr_key) in [
+        (session.central_session_id.clone(), 0xe725, 0xe726),
+        (ended.central_session_id.clone(), 0xe727, 0xe728),
+        (uuid_key(0xe7ff).parse()?, 0xe729, 0xe72a),
+    ] {
+        let fresh = AuthorizeSessionReattachment {
+            operation_id: uuid_key(op_key).parse()?,
+            central_session_id: target,
+            ..issue.clone()
+        };
+        let reply = call_person_reattach_auth(&mut owner_sock, &org, fresh, corr_key).await?;
+        assert_eq!(unwrap_auth_reply(reply, &org)?, hidden);
+    }
+    assert_eq!(reattach_storage_snapshot(fixture).await?, before_left);
     let claim = reattach_raw(
         &mut sock_b,
         &org,

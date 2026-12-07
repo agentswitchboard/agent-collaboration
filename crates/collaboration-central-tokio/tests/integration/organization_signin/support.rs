@@ -443,6 +443,40 @@ impl Fixture {
     }
 }
 
+/// One typed call on a fresh person link that must get no answer: the close
+/// code Central ends the link with instead.
+impl Fixture {
+    pub async fn person_call_closed(
+        &self,
+        person: &signed::Person,
+        call: &str,
+        body: Value,
+    ) -> Result<u16> {
+        use futures_util::{SinkExt, StreamExt};
+        use reqwest_websocket::Message;
+        let bearer = signed::person_link::person_link_bearer(person, self.clock_time(), 100, 140)?;
+        let public = PublicLink::start(&self.host).await?;
+        let closed = async {
+            let mut socket = signed::person_link::dial(
+                &reqwest::Client::builder().no_proxy().build()?,
+                &public.person_url(&person.organization),
+                &bearer,
+            )
+            .await?;
+            let frame = json!({"kind":"callCentral","correlationId":"019f0000-0000-7000-8000-00000000cfa1",
+                "request":{"call":call,"envelope":{"target":person.organization,"body":body}}});
+            socket.send(Message::Text(frame.to_string())).await?;
+            match socket.next().await {
+                Some(Ok(Message::Close { code, .. })) => Ok(u16::from(code)),
+                other => Err(format!("{call} was answered instead of closed: {other:?}").into()),
+            }
+        }
+        .await;
+        public.close().await?;
+        closed
+    }
+}
+
 /// The answered body of a person-link call `result`.
 pub(super) fn answered_body(call: &str, result: &Value) -> Result<Value> {
     result

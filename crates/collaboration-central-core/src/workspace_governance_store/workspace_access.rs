@@ -9,7 +9,9 @@ use fleet_runtime_ports::CentralStore;
 use fleet_signin::FleetPermission;
 use std::collections::{BTreeMap, BTreeSet};
 use workspace_ids::{PersonId, WorkspaceId};
-use workspace_model::workspace_membership::{WorkspacePermission, WorkspaceRole};
+use workspace_model::workspace_membership::{
+    MembershipGeneration, WorkspacePermission, WorkspaceRole,
+};
 
 /// Organization permissions that show every workspace's directory entry and
 /// every machine allowance, joined or not. Neither grants anything inside an
@@ -109,4 +111,20 @@ pub(crate) async fn holds_workspace_permission(
     Ok(active_role(host, organization, workspace, person)
         .await?
         .is_some_and(|role| role.permissions().contains(permission)))
+}
+
+/// The generation of the person's active membership in `workspace` when its
+/// role grants `permission`; a removed, re-added or demoted membership answers
+/// with a different generation or none.
+pub(crate) async fn active_generation_granting(
+    host: &impl CentralStore,
+    organization: &str,
+    workspace: &WorkspaceId,
+    person: &PersonId,
+    permission: WorkspacePermission,
+) -> Result<Option<MembershipGeneration>, StoreFailure> {
+    Ok(read_membership(host, organization, workspace, person)
+        .await?
+        .filter(|row| row.is_active() && row.role.permissions().contains(permission))
+        .map(|row| row.generation))
 }
