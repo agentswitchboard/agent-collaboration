@@ -49,6 +49,17 @@ window is validated on the `switchboard-public` side. The rig records every link
 status the driver publishes through a witness the status channel wakes inside
 each send, so a fault overwritten within one driver turn is still seen.
 
+The `simulated_link::transient_status_cases` cases run the same rig against
+Sign-in answering 429, 500, 502, 503 or 504 with an empty, HTML or 70 KiB page
+(R46). The dial loop waits the named `Retry-After` (at least one second) or 30
+seconds and never faults; a welcomed socket whose renewal meets one keeps
+serving until its existing deadline and asks again only once both the deadline
+and the named retry have passed. A rotation whose answer was lost converges on
+the same successor when the backed-off retry lands inside a 300-second replay
+window and retires the enrollment past it. `400 invalid_client` retires the
+enrollment; `501`, a malformed `200` and an oversized `200` fault the link
+without another request.
+
 The `custody_cases::recovery_cases::eviction_simulation_cases` cases evict the
 socket repeatedly while a status call's answer or a delivery offer is in flight,
 and check one settlement per call, the evicted connection's fence, a stale answer

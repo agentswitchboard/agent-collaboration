@@ -206,6 +206,17 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 filter = "package(=collaboration-runtime) & test(/^provider_acp_session_route::tests::/)"
 slow-timeout = { period = "30s", terminate-after = 2 }
 
+# The header-first sign-in cases withhold every body byte on an open socket and
+# never move the injected clock; a client that waited for that body would never
+# answer. The runner bounds each case instead (AGENTS.md "Time").
+[[profile.default.overrides]]
+filter = "package(=switchboard-machine-enrollment) & test(/^sign_in_client::tests::/)"
+slow-timeout = { period = "30s", terminate-after = 2 }
+
+[[profile.ci.overrides]]
+filter = "package(=switchboard-machine-enrollment) & test(/^sign_in_client::tests::/)"
+slow-timeout = { period = "30s", terminate-after = 2 }
+
 # Only the Worker CI step relaxes the broad Worker serial reservation, using
 # reviewed isolation: per-child mkdtemp state and port 0 (workerd-storage.ts:199),
 # per-fixture plans/JWKS listeners, and read-only bundles built before the suite.

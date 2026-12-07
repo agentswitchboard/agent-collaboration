@@ -149,6 +149,154 @@ fn refresh_and_start_classify_their_own_failures() {
     );
 }
 
+/// The R46 transient set, written out independently of the decoder's own.
+const TRANSIENT: [u16; 5] = [429, 500, 502, 503, 504];
+
+fn transient_bodies() -> Vec<Vec<u8>> {
+    vec![
+        Vec::new(),
+        b"<html><body><h1>502 Bad Gateway</h1></body></html>".to_vec(),
+        b"upstream connect error or disconnect/reset before headers".to_vec(),
+        br#"{"error":"temporarily_unavailable"}"#.to_vec(),
+        // A JSON refusal that would retire the enrollment under a 400.
+        br#"{"error":"invalid_grant"}"#.to_vec(),
+        br#"{"error":"temporarily_unavailable","extra":"field"}"#.to_vec(),
+        "<p>busy</p>".repeat(7 * 1024).into_bytes(),
+    ]
+}
+
+#[test]
+fn transient_statuses_are_unavailable_whatever_the_body_carries() {
+    for status in TRANSIENT {
+        for body in transient_bodies() {
+            for retry in [None, Some(Duration::from_secs(17))] {
+                assert!(
+                    matches!(
+                        decode_poll(status, retry, &body),
+                        PollAnswer::Unavailable { retry_after } if retry_after == retry
+                    ),
+                    "poll {status} {retry:?} body of {} bytes",
+                    body.len()
+                );
+                assert!(
+                    matches!(
+                        decode_refresh(status, retry, &body),
+                        RefreshAnswer::Unavailable { retry_after } if retry_after == retry
+                    ),
+                    "refresh {status} {retry:?}"
+                );
+                assert_eq!(
+                    decode_start_failure(status, retry, &body),
+                    SignInFailure::Unavailable { retry_after: retry },
+                    "start {status} {retry:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn refusals_malformed_grants_and_excluded_statuses_stay_terminal() {
+    let retry = Some(Duration::from_secs(5));
+    for (body, reason) in [
+        (r#"{"error":"invalid_grant"}"#, InvalidReason::GrantRefused),
+        (
+            r#"{"error":"invalid_client"}"#,
+            InvalidReason::InvalidClient,
+        ),
+    ] {
+        assert!(matches!(
+            decode_poll(400, retry, body.as_bytes()),
+            PollAnswer::Invalid { reason: found } if found == reason
+        ));
+        assert!(matches!(
+            decode_refresh(400, retry, body.as_bytes()),
+            RefreshAnswer::Refused { reason: found } if found == reason
+        ));
+        assert_eq!(
+            decode_start_failure(400, retry, body.as_bytes()),
+            SignInFailure::Invalid { reason }
+        );
+    }
+    assert!(matches!(
+        decode_refresh(200, retry, b"<html>not a grant</html>"),
+        RefreshAnswer::Refused {
+            reason: InvalidReason::MalformedAnswer
+        }
+    ));
+    for status in [501, 505, 511, 401, 403, 404, 408, 302] {
+        for body in [
+            &br#"{"error":"temporarily_unavailable"}"#[..],
+            b"<html>gateway</html>",
+            b"",
+        ] {
+            assert!(
+                matches!(
+                    decode_poll(status, retry, body),
+                    PollAnswer::Invalid {
+                        reason: InvalidReason::UnexpectedStatus
+                    }
+                ),
+                "poll {status}"
+            );
+            assert!(
+                matches!(
+                    decode_refresh(status, retry, body),
+                    RefreshAnswer::Refused {
+                        reason: InvalidReason::UnexpectedStatus
+                    }
+                ),
+                "refresh {status}"
+            );
+            assert_eq!(
+                decode_start_failure(status, retry, body),
+                SignInFailure::Invalid {
+                    reason: InvalidReason::UnexpectedStatus
+                },
+                "start {status}"
+            );
+        }
+    }
+}
+
+#[hegel::test(test_cases = 200)]
+fn generated_statuses_are_unavailable_exactly_for_the_transient_set(case: hegel::TestCase) {
+    use hegel::generators as gs;
+
+    let status = if case.draw(gs::booleans()) {
+        case.draw(gs::sampled_from(TRANSIENT.to_vec()))
+    } else {
+        case.draw(gs::integers::<u16>().min_value(100).max_value(599))
+    };
+    let body = case.draw(gs::vecs(gs::integers::<u8>()).max_size(512));
+    let retry = case
+        .draw(gs::booleans())
+        .then(|| Duration::from_secs(case.draw(gs::integers::<u64>().max_value(86_400))));
+    let expected = TRANSIENT.contains(&status);
+
+    let poll = decode_poll(status, retry, &body);
+    assert_eq!(
+        matches!(poll, PollAnswer::Unavailable { retry_after } if retry_after == retry),
+        expected,
+        "poll {status}: {poll:?}"
+    );
+    if !expected {
+        assert!(!matches!(poll, PollAnswer::Unavailable { .. }), "{status}");
+    }
+    let refresh = decode_refresh(status, retry, &body);
+    assert_eq!(
+        matches!(refresh, RefreshAnswer::Unavailable { retry_after } if retry_after == retry),
+        expected,
+        "refresh {status}: {refresh:?}"
+    );
+    assert_eq!(
+        decode_start_failure(status, retry, &body)
+            == (SignInFailure::Unavailable { retry_after: retry }),
+        expected,
+        "start {status}"
+    );
+}
+
 #[test]
 fn positional_arrays_are_rejected_at_every_response_object() {
     let discovery = br#"["019a0000-0000-7000-8000-000000000001","https://central.example/{organization_id}/link"]"#;
