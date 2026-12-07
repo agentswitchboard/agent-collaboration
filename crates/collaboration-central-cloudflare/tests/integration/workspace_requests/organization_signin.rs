@@ -7,6 +7,7 @@ mod issuer_order;
 mod launcher_controls;
 mod linearization;
 mod machine_login;
+mod membership_upgrade;
 mod observations;
 mod person_approval_routes;
 mod person_link_edges;

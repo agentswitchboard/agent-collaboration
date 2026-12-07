@@ -10,6 +10,7 @@ use fleet_runtime_ports::{
     stored_values::{json, string},
     workspace_decode_error::corrupt,
 };
+use std::collections::BTreeSet;
 use workspace_ids::{
     ApprovalRequestId, BotSessionId, PersonId, RequestId, WorkspaceBotId, WorkspaceId,
 };
@@ -33,18 +34,22 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     ) -> Result<WorkspaceBotResult, StoreFailure> {
         let _turn = self.execution.take_central_turn().await;
         let now = self.execution.now()?;
-        self.execute_workspace_bot_held(command, Vec::new(), now)
+        self.execute_workspace_bot_held(command, Vec::new(), now, None)
             .await
     }
 
     /// Execute one Workspace bot command while already holding the central turn,
     /// prepending optional person/organization floor guards to any atomic commit.
+    /// With `visible`, reads see only bots in those workspaces: a bot elsewhere
+    /// answers like a missing one and lists skip it before their page is cut.
     pub(crate) async fn execute_workspace_bot_held(
         &self,
         command: WorkspaceBotCommand,
         floor_guards: Vec<GuardedStatement>,
         now: Timestamp,
+        visible: Option<&BTreeSet<WorkspaceId>>,
     ) -> Result<WorkspaceBotResult, StoreFailure> {
+        let sees = |workspace: &WorkspaceId| visible.is_none_or(|set| set.contains(workspace));
         let person_id = match &command.caller {
             CollaborationCaller::Person { person_id } => person_id.clone(),
             CollaborationCaller::Session { .. } => {
@@ -59,6 +64,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 let Some(bot) =
                     bot_store::read_workspace_bot_by_id(self.execution.statement_host(), bot_id)
                         .await?
+                        .filter(|bot| sees(bot.workspace_id()))
                 else {
                     return Ok(WorkspaceBotResult::Refused {
                         refusal: WorkspaceBotRefusal::BotNotFound {
@@ -82,6 +88,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     *state,
                     after_bot_id.as_ref(),
                     limit.get().saturating_add(1),
+                    sees,
                 )
                 .await?;
                 let has_more = bots.len() > usize::from(limit.get());
@@ -107,6 +114,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             } => {
                 if bot_store::read_workspace_bot_by_id(self.execution.statement_host(), bot_id)
                     .await?
+                    .filter(|bot| sees(bot.workspace_id()))
                     .is_none()
                 {
                     return Ok(WorkspaceBotResult::Refused {
@@ -150,6 +158,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     workspace_id.as_ref(),
                     after_approval_request_id.as_ref(),
                     limit.get().saturating_add(1),
+                    visible,
                 )
                 .await?;
                 let has_more = approvals.len() > usize::from(limit.get());

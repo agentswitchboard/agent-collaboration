@@ -270,8 +270,8 @@ async fn joined_hold(first: SimulatedLink, trace: SocketFrameTrace, mark: Releas
         .filter_map(application_frame)
         .collect();
     assert!(
+        // No capabilities before the registration is acknowledged.
         matches!(held_frames.as_slice(), [
-        LinkFrame::Data(DataFrame::MacCapabilities(_)),
         LinkFrame::Data(DataFrame::CallCentral { request, .. }),
         LinkFrame::Ping,
         LinkFrame::Data(DataFrame::RenewMachineToken { .. }),

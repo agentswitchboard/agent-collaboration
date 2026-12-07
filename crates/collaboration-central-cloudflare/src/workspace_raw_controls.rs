@@ -6,6 +6,8 @@ use crate::workspace_central_object::{
 use crate::{store_wire::OwnedStatement, workspace_rpc_fixture};
 use serde::{Deserialize, Serialize};
 use worker::{Request, Response, Result};
+#[path = "workspace_governance_fixture.rs"]
+mod governance_fixture;
 const CLOCK_KEY: &str = "_workspace_test_clock_ms";
 const RECEIPT_KEY: &str = "_workspace_test_alarm_receipt";
 const ALARM_COUNT_KEY: &str = "_workspace_test_alarm_count";
@@ -66,6 +68,23 @@ pub(in crate::workspace_central_object) async fn raw_control(
             Response::from_json(
                 &engine_due_migration_fixture::run(&object.connection, command).await,
             )
+        }
+        "/test/raw-active-workspace-roles" => {
+            let (organization, person): (OrganizationId, workspace_ids::PersonId) =
+                request.json().await?;
+            Response::from_json(
+                &collaboration_central_core::read_active_workspace_roles(
+                    object.statement_host().as_ref(),
+                    organization.as_str(),
+                    &person,
+                )
+                .await,
+            )
+        }
+        "/test/raw-workspace-governance" => {
+            let (organization, call): (OrganizationId, governance_fixture::GovernanceFixtureCall) =
+                request.json().await?;
+            Response::from_json(&governance_fixture::run(object, organization, call).await?)
         }
         "/test/raw-legacy-workspace-call-count" => Response::from_json(
             &object

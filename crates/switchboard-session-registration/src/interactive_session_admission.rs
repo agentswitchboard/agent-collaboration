@@ -27,7 +27,7 @@ use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, sync::OnceLock};
 use collaboration_protocol::{EndpointId, EndpointRef, SessionId, SessionRef, UuidIdentity};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use workspace_ids::{CentralSessionId, WorkspaceId};
+use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
 
 use crate::{
     InteractiveAdmissionDisposition, InteractiveAdmissionFailure, InteractiveAdmissionRequest,
@@ -102,6 +102,8 @@ pub struct InteractiveAdmissionInput {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InteractiveAdmission {
     pub session: SessionRef,
+    /// The enrolled machine id the session was admitted under.
+    pub machine_id: MachineId,
     pub central_session_id: CentralSessionId,
     pub workspace_id: WorkspaceId,
     pub harness: InteractiveHarness,
@@ -121,11 +123,29 @@ pub struct AdmittedSessionSummary {
     pub endpoint_id: String,
     pub token_file_path: PathBuf,
     pub already_admitted: bool,
+    /// The enrolled machine id. Optional because a CLI can read the answer of a running Host
+    /// that predates this field; that admission still succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    /// The session's message address: the enrolled machine id and the session id. Optional
+    /// for the same reason as `machine_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dm_address: Option<workspace_ids::SessionRef>,
 }
 
 impl From<InteractiveAdmission> for AdmittedSessionSummary {
     fn from(admitted: InteractiveAdmission) -> Self {
+        // The session id was validated as a Fleet session id before admission.
+        let dm_address =
+            workspace_ids::SessionId::try_from(String::from(admitted.session.session_id.clone()))
+                .ok()
+                .map(|session_id| workspace_ids::SessionRef {
+                    machine_id: admitted.machine_id.clone(),
+                    session_id,
+                });
         Self {
+            machine_id: Some(admitted.machine_id.as_str().to_owned()),
+            dm_address,
             session_id: String::from(admitted.session.session_id),
             central_session_id: admitted.central_session_id.as_str().to_owned(),
             workspace_id: admitted.workspace_id.as_str().to_owned(),
@@ -298,6 +318,7 @@ impl InteractiveSessionAdmissionService {
             .map_err(InteractiveAdmissionRefusal::BearerFile)?;
         Ok(InteractiveAdmission {
             session,
+            machine_id: admitted.machine_id,
             central_session_id: admitted.central_session_id,
             workspace_id: admitted.workspace_id,
             harness: admitted.harness,

@@ -8,9 +8,19 @@
 
 #[path = "peer.rs"]
 mod peer;
-pub(super) use peer::{captured_token_for, post_mcp_http};
+pub(super) use peer::{captured_token_for, captured_tokens_for, post_mcp_http};
+#[path = "fixture_approvals.rs"]
+mod approvals;
 #[path = "fixture_controls.rs"]
 mod controls;
+#[path = "fixture_link_kinds.rs"]
+mod link_kinds;
+#[path = "ws_wire_tap.rs"]
+mod wire_tap;
+use approvals::{CountedProofs, NoticeHold, NoticePauses, PromptTap};
+use link_kinds::LinkKinds;
+pub(super) use wire_tap::WireLog;
+use wire_tap::WireTap;
 
 use std::{net::SocketAddr, path::Path, sync::Arc};
 
@@ -21,13 +31,12 @@ use central_link_protocol::session_create_rpc::{
 use central_person_link_client::test_support::{
     fixture_authority::FixturePerson, fixture_signin::ApprovalSignIn,
 };
-use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement};
 use codex_router_host::{
     ExternalProviderRuntime, ExternalProviderSupervisor, HostInteractiveSessionBearers,
 };
 use codex_router_secret_store::data_key_custody::KeychainDataKeyCustody;
 use collaboration_central_conformance::{
-    session_link_scenarios::SESSION_WORKSPACE,
+    session_link_scenarios::{SESSION_WORKSPACE, session_workspace_member_batch},
     signin_fixtures::{
         ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION,
         person_link::{LinkRoute, client_link_bearer},
@@ -84,12 +93,27 @@ pub(super) struct MacNode {
     application: collaboration_service::CollaborationApplication,
     pub(super) mcp_addr: SocketAddr,
     /// A CLI service directory served on its owner socket with the same Hop 1
-    /// authenticator. It lives under a short `/tmp` root, apart from `router_root`,
+    /// authenticator. It lives under a short per-user temp root, apart from `router_root`,
     /// because a Unix socket path is limited to `SUN_LEN`.
     pub(super) service_directory: std::path::PathBuf,
     served_api: ServedCollaborationApi,
     _service_root: tempfile::TempDir,
     pub(super) capture_path: std::path::PathBuf,
+    /// Where the scripted peer reports each prompt; nothing listens until a case asks.
+    prompt_tap_path: std::path::PathBuf,
+    /// A hold in front of the Host's approval-notice port; open unless a case closes it.
+    pub(super) notice_hold: Arc<NoticeHold>,
+    /// The pause points inside the Host's notice port behind the hold; open unless armed.
+    pub(super) notice_pauses: Arc<NoticePauses>,
+    /// The same notice port the link delivers to, so a case can offer it a notice again.
+    pub(super) notice_port:
+        Arc<dyn switchboard_message_system::approval_notice_driver::ApprovalNoticeDeliveryPort>,
+    /// Every session-proof lookup the approval unit made.
+    pub(super) proof_lookups: Arc<CountedProofs>,
+    /// The tap this Mac dials Central through: every frame of its one shared link.
+    pub(super) wire: WireTap,
+    /// The create hold, ending bridge and schedule starts beside the notice lane.
+    pub(super) kinds: LinkKinds,
     pub(super) root: tempfile::TempDir,
     api_shutdown: CancellationToken,
     api_task: tokio::task::JoinHandle<std::io::Result<()>>,
@@ -134,6 +158,7 @@ impl MacNode {
         );
         let root = tempfile::tempdir().unwrap();
         let capture_path = root.path().join("acp-capture.jsonl");
+        let prompt_tap_path = root.path().join("prompts.sock");
         assert_ne!(
             service_uuid,
             machine_id.as_str(),
@@ -154,7 +179,7 @@ impl MacNode {
         let mcp_addr = tcp_listener.local_addr().unwrap();
         let mcp_session_url = format!("http://{mcp_addr}/mcp/session");
         let runtime = ExternalProviderRuntime::initialize_with_mcp_http(
-            peer_launch(&capture_path),
+            peer_launch(&capture_path, &prompt_tap_path),
             ProviderModelPicker::Standard,
             vec![McpHttpServer::new("router-session", mcp_session_url)],
             Arc::new(acp_provider_adapters::ClaudeAcpBehavior::new(
@@ -177,19 +202,36 @@ impl MacNode {
             .unwrap(),
         );
 
+        let wire = WireTap::start(&central.origin()).await;
         let dial = DialAddress::test_loopback(
-            &central
-                .url(central.organization_id.as_str())
-                .replacen("http://", "ws://", 1),
+            &wire.dial_url(&central.url(central.organization_id.as_str())),
         )
         .unwrap();
-        let remote_executor = supervisor.remote_create_executor();
+        let (kinds, executors) =
+            LinkKinds::compose(supervisor.remote_create_executor(), clock.clone());
+        let approval_link = kinds.approval_link.clone();
+        // As the Host composes it: the notice port reads `credentials.sqlite` once it opens.
+        let notice_credentials = Arc::new(std::sync::OnceLock::new());
+        let notice_pauses = NoticePauses::open();
+        let (notice_port, notice_hold) = approvals::held_notice_port(
+            supervisor.approval_notice_delivery_port_with_pauses_for_test(
+                notice_credentials.clone(),
+                notice_pauses.clone(),
+            ),
+        );
+        let notice_port_for_cases = Arc::clone(&notice_port);
         let mac = enrolled
             .start_with_events(
                 dial,
                 clock.clone(),
                 Arc::new(KnownRecipient(enrolled.address.session_id.clone())),
-                move |events| events.with_remote_create_executor(remote_executor),
+                move |events| {
+                    events
+                        .with_remote_create_executor(executors.remote_create)
+                        .with_approval_notice_delivery(notice_port)
+                        .with_approval_link(approval_link)
+                        .with_schedule_run_executor(executors.schedule_runs)
+                },
             )
             .await;
 
@@ -199,11 +241,23 @@ impl MacNode {
                 .await
                 .unwrap(),
         ));
+        let _installed = notice_credentials.set(credentials.clone());
         supervisor.require_central_start_authority_for_test(
             mac.system.central_calls(),
             custody.clone(),
             credentials.clone(),
             root.path(),
+        );
+        supervisor
+            .start_central_registration_reconciliation_for_test(mac.system.status())
+            .await;
+        let (approvals, proof_lookups) = approvals::approval_operations(
+            &mac,
+            &supervisor,
+            machine_id.clone(),
+            endpoint.clone(),
+            store.clone(),
+            clock.clone(),
         );
         let interactive_sessions = Arc::new(std::sync::OnceLock::new());
         let _installed = interactive_sessions.set(InteractiveSessionCredentials::new(
@@ -226,7 +280,8 @@ impl MacNode {
         // proves anything until every stored one is bearer-required.
         interactive.reload_bearers().await.unwrap();
 
-        let service_root = tempfile::tempdir_in("/tmp").unwrap();
+        // A short per-user temp root keeps the served socket's path within SUN_LEN.
+        let service_root = tempfile::Builder::new().prefix("cr").tempdir().unwrap();
         // The CLI reads its caller's token beside the service directory, under an owner-only root.
         std::fs::set_permissions(
             service_root.path(),
@@ -251,7 +306,8 @@ impl MacNode {
             .with_provider_conversation_backend(supervisor.clone())
             .with_endpoints(vec![endpoint_description(&binding)])
             .unwrap()
-            .build(),
+            .build()
+            .with_approvals(approvals.clone()),
             TestServeOptions {
                 mcp_token_authenticator: Some(mcp_tokens.clone()),
                 ..TestServeOptions::default()
@@ -267,7 +323,8 @@ impl MacNode {
         .with_provider_conversation_backend(supervisor.clone())
         .with_endpoints(vec![endpoint_description(&binding)])
         .unwrap()
-        .build();
+        .build()
+        .with_approvals(approvals);
         let api_shutdown = CancellationToken::new();
         let api_config = CollaborationApiConfig {
             application: application.clone(),
@@ -312,6 +369,13 @@ impl MacNode {
             served_api,
             _service_root: service_root,
             capture_path,
+            prompt_tap_path,
+            notice_hold,
+            notice_pauses,
+            notice_port: notice_port_for_cases,
+            proof_lookups,
+            wire,
+            kinds,
             root,
             api_shutdown,
             api_task,
@@ -397,6 +461,12 @@ impl MacNode {
         (target, binding.central_session_id, token)
     }
 
+    /// Starts listening for the scripted peer's prompts: from now on each prompt waits for the
+    /// case to release it.
+    pub(super) fn prompt_tap(&self) -> PromptTap {
+        PromptTap::listen(&self.prompt_tap_path)
+    }
+
     async fn close(self) {
         self.api_shutdown.cancel();
         let _ = self.api_task.await;
@@ -435,6 +505,13 @@ impl TwoMacRemoteCreateStack {
                 .await
                 .unwrap();
         }
+        // The Owner creates sessions only in a workspace they joined (DEL-04).
+        runtime
+            .runtime()
+            .statement_host()
+            .run_batch(session_workspace_member_batch(OWNER))
+            .await
+            .unwrap();
         let fixture_owner = FixturePerson {
             organization: ORGANIZATION,
             person: OWNER,
@@ -444,7 +521,8 @@ impl TwoMacRemoteCreateStack {
         };
         let signin =
             ApprovalSignIn::start(clock.clone(), central.origin(), fixture_owner, |now, _| {
-                let mut person = Person::owner(ORGANIZATION, now).unwrap();
+                // Owner CreateSession requires the Owner-only `workspace:joinAny` (DEL-04).
+                let mut person = Person::witnessing_owner(ORGANIZATION, now).unwrap();
                 person.second_factor_at = Some(now - 30);
                 client_link_bearer(&person, LinkRoute::Cli, now, 300, 600).unwrap()
             })
@@ -511,81 +589,6 @@ impl TwoMacRemoteCreateStack {
             caller_session: None,
             delegate,
         }
-    }
-
-    async fn exec_central_sql(&self, sql: &'static str, args: Vec<SqlValue>) {
-        let runtime = self
-            .central
-            .host
-            .central(&self.central.organization_id)
-            .await
-            .unwrap();
-        let outcome = runtime
-            .runtime()
-            .statement_host()
-            .run_batch(central_storage::StatementBatch {
-                statements: vec![GuardedStatement {
-                    statement: Statement { sql, args },
-                    expect: RowExpectation::Exactly(1),
-                }],
-                alarm: AlarmUpdate::Unchanged,
-            })
-            .await
-            .unwrap();
-        assert!(
-            matches!(outcome, central_storage::BatchOutcome::Applied { .. }),
-            "expected Applied batch outcome, got {outcome:?}"
-        );
-    }
-
-    pub(super) async fn seed_workspace(
-        &self,
-        workspace_id: &WorkspaceId,
-        allow_machine: Option<&MachineId>,
-    ) {
-        let now = "2026-11-22T10:00:00.000Z";
-        self.exec_central_sql(
-            "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,?,?,?,?)",
-            vec![
-                SqlValue::Text(workspace_id.to_string()),
-                SqlValue::Text(format!("Workspace {workspace_id}")),
-                SqlValue::Text("active".to_owned()),
-                SqlValue::Text(now.to_owned()),
-                SqlValue::Text(now.to_owned()),
-            ],
-        )
-        .await;
-        if let Some(machine_id) = allow_machine {
-            self.exec_central_sql(
-                "INSERT INTO login_machine_allowances (allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) VALUES (substr(?1,25,8)||'-'||substr(?1,33,4)||'-7000-8000-'||substr(?2,25,12),?1,?2,'active','fixture','person',?3,?3)",
-                vec![
-                    SqlValue::Text(machine_id.to_string()),
-                    SqlValue::Text(workspace_id.to_string()),
-                    SqlValue::Text(now.to_owned()),
-                ],
-            )
-            .await;
-        }
-    }
-
-    pub(super) async fn seed_collaboration(&self, ws_a: &WorkspaceId, ws_b: &WorkspaceId) {
-        let (low, high) = if ws_a.as_str() < ws_b.as_str() {
-            (ws_a.as_str(), ws_b.as_str())
-        } else {
-            (ws_b.as_str(), ws_a.as_str())
-        };
-        let now = "2026-11-22T10:00:00.000Z";
-        self.exec_central_sql(
-            "INSERT INTO workspace_collaborations (collaboration_id,workspace_a_id,workspace_b_id,state,created_at,updated_at) VALUES (?,?,?,'active',?,?)",
-            vec![
-                SqlValue::Text("019f0000-0000-7000-8000-00000000cc01".to_owned()),
-                SqlValue::Text(low.to_owned()),
-                SqlValue::Text(high.to_owned()),
-                SqlValue::Text(now.to_owned()),
-                SqlValue::Text(now.to_owned()),
-            ],
-        )
-        .await;
     }
 
     pub(super) async fn close(self) {

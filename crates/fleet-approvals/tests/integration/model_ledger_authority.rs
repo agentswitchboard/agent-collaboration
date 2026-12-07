@@ -121,10 +121,7 @@ impl Ledger {
                 self.ended_parents.insert(enrollment);
             } else if self.ended_requesters.insert(enrollment) {
                 for (row, scope) in ROWS.iter().enumerate() {
-                    if !scope.parked
-                        && RUN_ENROLLMENTS[scope.run] == enrollment
-                        && self.rows[row].waiting()
-                    {
+                    if RUN_ENROLLMENTS[scope.run] == enrollment && self.rows[row].waiting() {
                         self.finish(
                             row,
                             Ending::SessionEnded,

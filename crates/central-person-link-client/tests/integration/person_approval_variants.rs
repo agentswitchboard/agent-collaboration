@@ -1,5 +1,6 @@
 use super::*;
 
+use collaboration_central_conformance::session_link_scenarios::session_workspace_batch;
 use collaboration_central_conformance::signin_fixtures::{machine_token, stamp};
 use fleet_contracts::{DeviceLoginDecision, MachineTokenDecision, ProvisionOrganization};
 use reqwest_websocket::RequestBuilderExt;
@@ -8,12 +9,8 @@ use reqwest_websocket::RequestBuilderExt;
 async fn refused_replay_preserves_the_first_commit_and_holder_ending() {
     let fixture = ApprovalFixture::start().await;
     let (target, mut holder) = fixture.holder().await;
-    let request = seed(
-        &mut holder,
-        &target,
-        held_start(&target.router_run, 1).unwrap(),
-    )
-    .await;
+    let provider = bind(&mut holder, &target).await;
+    let request = seed(&mut holder, &target, ask(&target, &provider, 1)).await;
     let operation_id = operation(&fixture);
     let expected_rows = [vec![SqlValue::Text(operation_id.to_string())]];
     let runtime = fixture
@@ -91,12 +88,8 @@ async fn typed_refusal_keeps_the_waiting_request_and_operation_log_unchanged() {
     })
     .await;
     let (target, mut holder) = fixture.holder().await;
-    let request = seed(
-        &mut holder,
-        &target,
-        held_start(&target.router_run, 1).unwrap(),
-    )
-    .await;
+    let provider = bind(&mut holder, &target).await;
+    let request = seed(&mut holder, &target, ask(&target, &provider, 1)).await;
     let operation_id = operation(&fixture);
     let statement = "SELECT record_state, ended_at, ending_json, delivery_state FROM approval_lifecycle_requests WHERE request_id = ?1";
     let args = vec![SqlValue::Text(request.request_id().to_string())];
@@ -147,12 +140,8 @@ async fn typed_refusal_keeps_the_waiting_request_and_operation_log_unchanged() {
 async fn expiry_before_apply_reconnects_before_the_first_commit() {
     let fixture = ApprovalFixture::with_first_snapshot(1).await;
     let (target, mut holder) = fixture.holder().await;
-    let request = seed(
-        &mut holder,
-        &target,
-        held_start(&target.router_run, 1).unwrap(),
-    )
-    .await;
+    let provider = bind(&mut holder, &target).await;
+    let request = seed(&mut holder, &target, ask(&target, &provider, 1)).await;
     let operation_id = operation(&fixture);
     let runtime = fixture
         .central
@@ -256,6 +245,13 @@ async fn a_real_request_in_another_organization_is_not_visible() {
     else {
         panic!("expected foreign machine grant");
     };
+    // The foreign machine's provider session needs a workspace to register in.
+    runtime
+        .runtime()
+        .statement_host()
+        .run_batch(session_workspace_batch(MACHINE_LINK_FIXTURE_MACHINE))
+        .await
+        .unwrap();
     let bearer = machine_token(
         foreign,
         MACHINE_LINK_FIXTURE_MACHINE,
@@ -291,7 +287,8 @@ async fn a_real_request_in_another_organization_is_not_visible() {
             .unwrap(),
         RegisterRunReply::Registered {}
     );
-    let request = held_start(&run, 173).unwrap();
+    let provider = bound_provider(&mut holder, &organization_id).await.unwrap();
+    let request = provider_ask(&run, &provider, 173).unwrap();
     require_receipt(
         raise(&mut holder, &organization_id, request.clone())
             .await

@@ -251,6 +251,20 @@ fn write_admission<W: std::io::Write>(
         "  central session:    {}",
         admitted.central_session_id
     )?;
+    if let Some(machine_id) = &admitted.machine_id {
+        writeln!(stdout, "  machine:            {machine_id}")?;
+    }
+    match &admitted.dm_address {
+        Some(address) => writeln!(
+            stdout,
+            "  dm address:         {}",
+            serde_json::to_string(address).map_err(std::io::Error::other)?
+        )?,
+        None => writeln!(
+            stdout,
+            "  dm address:         unavailable (the running Host predates this field; run `agent-collaboration whoami` in the chat)"
+        )?,
+    }
     writeln!(
         stdout,
         "  token file (0600):  {}",

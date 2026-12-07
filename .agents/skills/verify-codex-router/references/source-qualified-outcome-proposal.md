@@ -16,7 +16,7 @@ tests; those tests are not rerun or claimed green by this reader checkpoint.
 ## Smallest readback
 
 Have the existing test-only entry
-`crates/agent-session-tui/src/session_picker/picker_entrypoint.rs::run_sessions_picker_test_harness`
+`crates/agent-session-tui/src/session_picker/screen/picker_entrypoint/mod.rs::run_sessions_picker_test_harness`
 write one durable `picker-outcome.json` in the already owned harness receipt
 location, **after** the real render loop returns. Emit from the returned
 `SessionsPickerOutcome`, never from the current browse row or label. Keep the

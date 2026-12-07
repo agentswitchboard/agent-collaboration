@@ -7,7 +7,7 @@ import type {
 } from "../../crates/approval-request-protocol/contracts/approval-requests.ts";
 import { realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { createFixtureDirectory } from "../test-support/fixture-directory.ts";
+import { createFileFixtureDirectory } from "../test-support/fixture-directory.ts";
 import { centralTestBundle, WorkerdStorage } from "./workerd-storage.ts";
 
 export class ApprovalWorkerdHost {
@@ -20,7 +20,7 @@ export class ApprovalWorkerdHost {
   }
 
   static async start(): Promise<ApprovalWorkerdHost> {
-    const persistenceDirectory = realpathSync(createFixtureDirectory("workerd-approval-store"));
+    const persistenceDirectory = realpathSync(createFileFixtureDirectory("workerd-approval-store"));
     try {
       return new ApprovalWorkerdHost(
         await ApprovalWorkerdHost.open(persistenceDirectory),
@@ -126,20 +126,29 @@ export function stopRequest(request: Raise_Serialize): StopRequest {
     routerRun: request.holder.routerRun,
     contentsDigest: createHash("sha256").update(canonical).digest("base64url"),
   };
-  return request.kind === "unprovenCall"
-    ? { ...binding, kind: "unprovenCall", cause: "callWithdrawn" }
-    : { ...binding, kind: "provider", cause: "askReplaced" };
+  return { ...binding, kind: "provider", cause: "askReplaced" };
 }
 
 export function commandPath(database: string): string {
   return `/test-support/storage/${database}/approval-store`;
 }
 
+/** Any running Workerd host that answers the witness's control path. */
+export interface ApprovalWitnessDispatch {
+  dispatchJson(path: string, command: unknown): Promise<unknown>;
+}
+
+/** Where the witness holds its approval commit until the test kills workerd. */
+export type WitnessCrashCut = "beforeCommit" | "afterCommit";
+
 interface InvokeApprovalWitness {
-  readonly central: ApprovalWorkerdHost;
+  readonly central: ApprovalWitnessDispatch;
   readonly database: string;
   readonly atMs?: number;
   readonly failAfterWrite?: number;
+  readonly crashCut?: WitnessCrashCut;
+  /** The first read of `query` reports `column` as NULL (the native `ReadCellFault`). */
+  readonly readFault?: { readonly query: "lastRun"; readonly column: string };
   readonly command: Record<string, unknown>;
 }
 
@@ -149,6 +158,8 @@ export async function invokeApprovalWitness(props: InvokeApprovalWitness): Promi
       atMs: props.atMs ?? 0,
       command: props.command,
       failAfterWrite: props.failAfterWrite,
+      crashCut: props.crashCut,
+      readFault: props.readFault,
     }),
   );
 }
@@ -164,7 +175,7 @@ export function typedResult(reply: WitnessReply): unknown {
 }
 
 export async function initializeApprovals(
-  central: ApprovalWorkerdHost,
+  central: ApprovalWitnessDispatch,
   database: string,
   delegated = false,
 ): Promise<void> {
@@ -223,17 +234,33 @@ export function personDecision(
 }
 
 export async function assertRollbackAtEachWrite(
-  props: InvokeApprovalWitness & { readonly writes: number },
+  props: InvokeApprovalWitness & { readonly central: ApprovalWorkerdHost; readonly writes: number },
 ): Promise<WitnessReply> {
   const before = await snapshot(props.central, props.database);
   for (let write = 1; write <= props.writes; write += 1) {
     const failed = await invokeApprovalWitness({ ...props, failAfterWrite: write });
-    assert.equal(failed.committed, false);
+    assert.equal(
+      failed.committed,
+      false,
+      `a command whose guarded write ${write} of ${props.writes} failed still committed`,
+    );
     assert.equal(failed.reply, null);
-    assert.match(failed.error ?? "", /Store\(Unavailable\)/);
-    assert.equal(failed.writes, write);
+    assert.match(
+      failed.error ?? "",
+      /Store\(Unavailable\)/,
+      `a command whose guarded write ${write} of ${props.writes} failed did not return its own store failure`,
+    );
+    assert.equal(
+      failed.writes,
+      write,
+      `a command reached ${failed.writes} guarded writes when write ${write} of ${props.writes} failed`,
+    );
     await props.central.reopen();
-    assert.deepEqual(await snapshot(props.central, props.database), before);
+    assert.deepEqual(
+      await snapshot(props.central, props.database),
+      before,
+      `a command whose guarded write ${write} of ${props.writes} failed left rows after reopening`,
+    );
   }
   const result = await invokeApprovalWitness(props);
   committedResult(result);

@@ -23,7 +23,8 @@ use tokio_tungstenite::{
 use workspace_ids::RouterRunId;
 
 use super::control_write::{
-    complete_registration, fresh_driver, read_frame, send_welcome, start_attempt,
+    complete_registration, expect_capabilities, fresh_driver, read_frame, send_welcome,
+    start_attempt,
 };
 use super::{Control, HeartbeatFixture, elapsed_tick, test_settings};
 use crate::{
@@ -65,7 +66,8 @@ impl<Socket: Sink<Message, Error = Error> + Unpin> Sink<Message> for MeasuredSoc
     type Error = Error;
 
     fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        if self.probe.capabilities_staged.get() && self.probe.block_before_staging.get() {
+        // The welcomed socket's first write is its registration: hold it before staging.
+        if self.probe.block_before_staging.get() {
             return Poll::Pending;
         }
         Pin::new(&mut self.socket).poll_ready(cx)
@@ -178,10 +180,6 @@ async fn check_registration_writer(fault_at: FaultAt) {
     send_welcome(&mut peer, &fixture, 120).await;
     assert!(drive.as_mut().now_or_never().is_none());
     assert!(matches!(
-        read_frame(&mut peer).await,
-        LinkFrame::Data(DataFrame::MacCapabilities(_))
-    ));
-    assert!(matches!(
         lane.next_event().now_or_never(),
         Some(Some(LinkLaneEvent::ConnectionAdmitted(_)))
     ));
@@ -224,8 +222,10 @@ async fn check_registration_writer(fault_at: FaultAt) {
         assert!(probe.registration_frames.borrow().is_empty());
         fixture.clock.advance(Duration::from_nanos(1)).unwrap();
         assert!(drive.as_mut().now_or_never().is_none());
+        assert!(!probe.capabilities_staged.get());
         complete_registration(&mut peer).await;
         assert!(drive.as_mut().now_or_never().is_none());
+        expect_capabilities(&mut peer).await;
         let registered = lane.watch_registered().borrow().clone().unwrap();
         assert_eq!(registered.admitted().connection, attempt);
         assert_eq!(probe.registration_frames.borrow().len(), 1);
@@ -236,6 +236,10 @@ async fn check_registration_writer(fault_at: FaultAt) {
 
     assert!(matches!(drive.as_mut().now_or_never(), Some(Ok(()))));
     drop(drive);
+    assert!(
+        !probe.capabilities_staged.get(),
+        "a socket whose registration failed never announces capabilities"
+    );
     assert!(boundary.must_discard());
     assert!(lane.watch_registered().borrow().is_none());
     assert!(lane.watch_admitted().borrow().is_none());
@@ -286,12 +290,9 @@ async fn check_registration_writer(fault_at: FaultAt) {
     ));
     send_welcome(&mut peer, &fixture, 120).await;
     assert!(drive.as_mut().now_or_never().is_none());
-    assert!(matches!(
-        read_frame(&mut peer).await,
-        LinkFrame::Data(DataFrame::MacCapabilities(_))
-    ));
     complete_registration(&mut peer).await;
     assert!(drive.as_mut().now_or_never().is_none());
+    expect_capabilities(&mut peer).await;
     {
         let observed = healthy.registration_frames.borrow();
         assert_eq!(observed.len(), 1);
@@ -340,10 +341,6 @@ async fn a_fitting_acknowledgement_and_its_elapsed_timer_ready_together_time_out
     ));
     send_welcome(&mut peer, &fixture, 120).await;
     assert!(drive.as_mut().now_or_never().is_none());
-    assert!(matches!(
-        read_frame(&mut peer).await,
-        LinkFrame::Data(DataFrame::MacCapabilities(_))
-    ));
     assert_eq!(*fixture.status.borrow(), LinkStatus::Registering);
     assert!(lane.watch_registered().borrow().is_none());
 
@@ -358,8 +355,86 @@ async fn a_fitting_acknowledgement_and_its_elapsed_timer_ready_together_time_out
         }
     );
     assert!(lane.watch_registered().borrow().is_none());
+    // The timed-out registration announces no capabilities: the heartbeat follows it.
     assert_eq!(read_frame(&mut peer).await, LinkFrame::Ping);
     peer.send(Message::Text("pong".into())).await.unwrap();
+    shutdown_tx.send_replace(true);
+    let _ = drive.await;
+}
+
+/// Central may call a socket, and recover its approval notices and endings, once that
+/// socket announces its Mac capabilities; the socket admits a Mac call only once its run is
+/// registered. So the capabilities wait for the registered run, across a registration retry.
+#[tokio::test]
+async fn capabilities_are_announced_only_after_the_socket_s_run_registers() {
+    use futures_util::{SinkExt as _, StreamExt as _};
+
+    // Arrange: a welcomed socket.
+    let fixture = HeartbeatFixture::new();
+    let (lane, mut owner) = link_lane_channel();
+    let mut driver = fresh_driver(&fixture, 1);
+    let attempt = start_attempt(&mut driver, 1);
+    let (_settings_tx, mut settings) = watch::channel(test_settings());
+    let (shutdown_tx, mut shutdown) = watch::channel(false);
+    let mut control = Control {
+        settings: &mut settings,
+        shutdown: &mut shutdown,
+        observed: test_settings(),
+    };
+    let BufferedFixture {
+        socket,
+        peer,
+        boundary,
+        ..
+    } = BufferedFixture::with_clock(fixture.clock.clone(), 1024).await;
+    let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+    let mut drive = Box::pin(driver.drive_socket(
+        socket,
+        &attempt,
+        &1,
+        SocketAttemptTiming {
+            started: elapsed_tick(0),
+            writes: &boundary,
+        },
+        &mut control,
+        &mut owner,
+    ));
+    send_welcome(&mut peer, &fixture, 120).await;
+    assert!(drive.as_mut().now_or_never().is_none());
+
+    // Assert: the socket's only frame is its registration, and nothing follows it.
+    let LinkFrame::Data(DataFrame::CallCentral { request, .. }) = read_frame(&mut peer).await
+    else {
+        panic!("the welcome must be followed by the run registration");
+    };
+    assert!(matches!(*request, CentralCall::RegisterRun(_)));
+    assert!(peer.next().now_or_never().is_none(), "no capabilities yet");
+
+    // Act: Central never answers; the registration times out, the heartbeat is answered,
+    // and the registration's first retry comes due.
+    fixture.clock.advance(Duration::from_secs(30)).unwrap();
+    assert!(drive.as_mut().now_or_never().is_none());
+    assert_eq!(read_frame(&mut peer).await, LinkFrame::Ping);
+    peer.send(Message::Text("pong".into())).await.unwrap();
+    assert!(drive.as_mut().now_or_never().is_none());
+    fixture.clock.advance(Duration::from_secs(1)).unwrap();
+    assert!(drive.as_mut().now_or_never().is_none());
+
+    // Assert: the retry is the next frame; still no capabilities.
+    assert!(lane.watch_registered().borrow().is_none());
+    complete_registration(&mut peer).await;
+    assert!(drive.as_mut().now_or_never().is_none());
+
+    // Assert: registered, the socket announces its capabilities.
+    let registered = lane.watch_registered().borrow().clone().unwrap();
+    assert_eq!(registered.admitted().connection, attempt);
+    expect_capabilities(&mut peer).await;
+    assert_eq!(
+        *fixture.status.borrow(),
+        LinkStatus::Connected {
+            machine_id: fixture.machine.clone()
+        }
+    );
     shutdown_tx.send_replace(true);
     let _ = drive.await;
 }

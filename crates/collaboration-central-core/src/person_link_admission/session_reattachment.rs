@@ -1,12 +1,10 @@
 //! Person-link admission for Organization Owner session reattachment authorization (D111 Option A).
 //!
-//! Owner-only issuer policy dependency:
-//! On the pinned Sign-in source (`switchboard-public.pin-a03-main@99e478a9545dca4ba3661ff58480c9d9ea7fc742`),
-//! `packages/sign-in-core/src/better-auth/organization-access-control.ts` grants
-//! `approval:decide` (`FleetPermission::DecideApproval`) ONLY to the organization
-//! Owner role and grants no permissions to the Member role. Central verifies
-//! `FleetPermission::DecideApproval` together with a fresh second factor and
-//! exact live person/organization floor guards as the signed Owner witness.
+//! The Owner witness is `FleetPermission::JoinAnyWorkspace`, which only the
+//! organization Owner role holds (`data-and-access-spec` DA-E1, DA-R12), with a
+//! fresh second factor and exact live person/organization floor guards. The
+//! session service further requires an active membership in the session's
+//! workspace and pins its incarnation (`workspace-collaboration/DEL-04`).
 
 use crate::{OwnerReattachAuthority, WorkspaceRuntime};
 use central_link_protocol::session_lifecycle_rpc::AuthorizeSessionReattachmentRpc;
@@ -35,7 +33,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         organization: &OrganizationFloor,
         person: &PersonFloor,
     ) -> Result<Reply, StoreFailure> {
-        if !connection.permits(FleetPermission::DecideApproval) {
+        if !connection.permits(FleetPermission::JoinAnyWorkspace) {
             return Ok(Reply::Refused {
                 reason: Refusal::NotPermitted {},
             });

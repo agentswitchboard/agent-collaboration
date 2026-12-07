@@ -1,13 +1,18 @@
 //! Directory reads and creation for signed-in Person callers.
 use crate::{
     AdminRefusal, OrganizationAdminResult, WorkspaceRuntime,
-    organization_workspace_plans::apply_workspace_create, person_request::CreateWorkspaceRequest,
+    organization_workspace_plans::apply_workspace_create,
+    person_request::CreateWorkspaceRequest,
+    workspace_governance_store::join_request_store::{JoinRequestScope, read_pending},
+    workspace_governance_store::workspace_access::{
+        ActiveWorkspaces, active_role, discovers_all_workspaces,
+    },
 };
 use central_link_protocol::person_link_rpc::{
-    CreateOrganizationWorkspace, CreateOrganizationWorkspaceRefusal,
+    CallerWorkspaceMembership, CreateOrganizationWorkspace, CreateOrganizationWorkspaceRefusal,
     CreateOrganizationWorkspaceResult, ListOrganizationWorkspaces, LookupOrganizationWorkspace,
     LookupOrganizationWorkspaceResult, OrganizationReadRefusal, OrganizationWorkspace,
-    OrganizationWorkspacePage, OrganizationWorkspaceState,
+    OrganizationWorkspaceListEntry, OrganizationWorkspacePage, OrganizationWorkspaceState,
 };
 use central_person_link::PersonSocketAttachment;
 use central_storage::StoreFailure;
@@ -17,6 +22,7 @@ use fleet_signin::{
     authorization_floor_store::{organization_guard, person_guard},
     person_proof::{OrganizationFloor, PersonFloor, SECOND_FACTOR_WINDOW_SECONDS},
 };
+use std::collections::BTreeSet;
 
 impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
     pub(super) async fn create_workspace_on_person_link(
@@ -87,6 +93,19 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 reason: OrganizationReadRefusal::NotPermitted {},
             });
         }
+        // A workspace the caller may not see answers exactly like a missing one.
+        if !discovers_all_workspaces(|permission| connection.permits(permission))
+            && active_role(
+                self.execution.statement_host(),
+                connection.organization().as_str(),
+                &request.workspace_id,
+                connection.person(),
+            )
+            .await?
+            .is_none()
+        {
+            return Ok(Absent {});
+        }
         Ok(
             match self
                 .find_organization_workspace(&request.workspace_id)
@@ -100,25 +119,76 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         )
     }
 
+    /// One page of the workspaces the caller may see, each badged with the
+    /// caller's membership. A caller who cannot discover every workspace pages
+    /// through their active ones, so hidden workspaces never shape a page or
+    /// its cursor.
     pub(super) async fn read_person_workspace_page(
         &self,
+        connection: &PersonSocketAttachment,
         request: ListOrganizationWorkspaces,
     ) -> Result<OrganizationWorkspacePage, StoreFailure> {
-        let after = request
-            .after
-            .map(|cursor| message_board::WorkspaceId::try_from(String::from(cursor)))
-            .transpose()
-            .map_err(|_| corrupt("directory_workspaces.workspace_id"))?;
-        let page = self
-            .list_organization_workspaces(after.as_ref(), request.limit.into())
-            .await?;
+        let joined = ActiveWorkspaces::read(
+            self.execution.statement_host(),
+            connection.organization().as_str(),
+            connection.person(),
+        )
+        .await?;
+        // Requests at or past their expiry are not live, whether or not a turn
+        // has recorded the expiry yet.
+        let now = self.execution.now()?;
+        let pending: BTreeSet<_> = read_pending(
+            self.execution.statement_host(),
+            &JoinRequestScope::Requester(connection.person()),
+        )
+        .await?
+        .into_iter()
+        .filter(|request| !request.is_due(now))
+        .map(|request| request.workspace_id)
+        .collect();
+        let entry = |workspace: OrganizationWorkspace| OrganizationWorkspaceListEntry {
+            caller_membership: CallerWorkspaceMembership::for_caller(
+                joined.role(&workspace.workspace_id),
+                pending.contains(&workspace.workspace_id),
+            ),
+            workspace,
+        };
+        if discovers_all_workspaces(|permission| connection.permits(permission)) {
+            let after = request
+                .after
+                .map(|cursor| message_board::WorkspaceId::try_from(String::from(cursor)))
+                .transpose()
+                .map_err(|_| corrupt("directory_workspaces.workspace_id"))?;
+            let page = self
+                .list_organization_workspaces(after.as_ref(), request.limit.into())
+                .await?;
+            return Ok(OrganizationWorkspacePage {
+                next: page.next.map(project_workspace_id).transpose()?,
+                workspaces: page
+                    .workspaces
+                    .into_iter()
+                    .map(|workspace| project_workspace(workspace).map(entry))
+                    .collect::<Result<_, StoreFailure>>()?,
+            });
+        }
+        let limit = usize::from(u16::from(request.limit));
+        let mut workspaces = Vec::new();
+        for workspace_id in joined.after(request.after.as_ref()).take(limit + 1) {
+            // Membership references the directory, so a joined workspace exists.
+            let workspace = self
+                .find_organization_workspace(workspace_id)
+                .await?
+                .ok_or_else(|| corrupt("workspace_members.workspace_id"))?;
+            workspaces.push(entry(project_workspace(workspace)?));
+        }
+        let has_more = workspaces.len() > limit;
+        workspaces.truncate(limit);
         Ok(OrganizationWorkspacePage {
-            next: page.next.map(project_workspace_id).transpose()?,
-            workspaces: page
-                .workspaces
-                .into_iter()
-                .map(project_workspace)
-                .collect::<Result<_, StoreFailure>>()?,
+            next: workspaces
+                .last()
+                .filter(|_| has_more)
+                .map(|entry| entry.workspace.workspace_id.clone()),
+            workspaces,
         })
     }
 }

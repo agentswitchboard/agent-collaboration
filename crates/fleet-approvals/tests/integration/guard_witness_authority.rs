@@ -7,8 +7,7 @@
 use approval_request_protocol::{DeliverEndingReply, StopReply};
 use central_storage::{CorruptReason, StoreFailure};
 use fleet_approvals::{
-    ApprovalApplyFailure, ApprovalEvent, ApprovalHolderAdmission, ApprovalRouting, ApprovalState,
-    ProviderSessionAvailability,
+    ApprovalApplyFailure, ApprovalEvent, ApprovalHolderAdmission, ProviderSessionAvailability,
 };
 
 use super::{
@@ -16,7 +15,7 @@ use super::{
     fixtures::{HOUR, key, provider, provider_stop, setup},
     foreign_organization::other_organization,
     guard_witness_recovery::SETTLED_ENDINGS,
-    guard_witness_reducer::{raise_event, timed_out, transition, unproven_call},
+    guard_witness_reducer::{timed_out, transition},
 };
 
 #[tokio::test]
@@ -90,33 +89,6 @@ async fn ending_a_session_selects_only_its_waiting_requests() {
             })) if column == "approval_requests.selection_limit"
         ) && ended.is_ok(),
         "ending a session selected its settled endings: {ended:?}"
-    );
-}
-
-#[test]
-fn a_session_end_leaves_an_unproven_call_no_session_requested() {
-    // Arrange
-    let (_, run, _, _) = setup();
-    let approval_key = key(&run, 1);
-    let (waiting, _) = transition(
-        &ApprovalState::Unraised,
-        raise_event(
-            &approval_key,
-            unproven_call(&approval_key, &run),
-            ApprovalRouting::Owner,
-            ProviderSessionAvailability::SessionFree,
-        ),
-        0,
-    )
-    .expect("an owner-routed unproven call is admitted");
-
-    // Act
-    let ended = transition(&waiting, ApprovalEvent::SessionEnded, 1);
-
-    // Assert
-    assert!(
-        matches!(&ended, Ok((next, effects)) if next == &waiting && effects.is_empty()),
-        "a session end ended an unproven call that no session requested: {ended:?}"
     );
 }
 

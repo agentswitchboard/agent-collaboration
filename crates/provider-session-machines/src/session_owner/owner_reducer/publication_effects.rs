@@ -130,6 +130,7 @@ impl SessionOwnerState {
             settings,
             mode_reason: self.ports.mode_reason,
             settings_block_input: self.cell.settings_held(),
+            setting_in_progress: self.setting.is_some(),
             publication: self.ports.publication,
             history: self.ports.history,
             last_restore: self.ports.last_restore.clone(),

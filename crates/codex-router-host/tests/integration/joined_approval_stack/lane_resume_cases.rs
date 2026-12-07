@@ -474,10 +474,10 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
         central_calls.take_and_answer_next_for_test(&attempt, clock.clone(), answer_call)
     {
         if let CentralCall::Stop(envelope) = &call {
-            let stop_req_id = match &envelope.body {
-                StopRequest::Provider { request_id, .. }
-                | StopRequest::UnprovenCall { request_id, .. } => request_id,
-            };
+            let StopRequest::Provider {
+                request_id: stop_req_id,
+                ..
+            } = &envelope.body;
             if stop_req_id == &wait0_request_id {
                 saw_wait0_stop = true;
             }

@@ -16,10 +16,19 @@ mod login_reload_outcome;
 pub use login_reload_outcome::LoginReloadOutcome;
 mod child_diagnostics;
 mod claude_code_peer_delivery_route;
+mod claude_peer_notice_delivery;
 mod claude_provider_launch_environment;
+mod codex_app_server_notice_delivery;
 mod codex_conversation_recording_composition;
+mod composite_notice_delivery;
+mod composite_wake_delivery;
 #[cfg(test)]
 mod host_manifest_publication_tests;
+mod host_push_delivery;
+#[cfg(test)]
+mod managed_owner_test_support;
+#[cfg(test)]
+mod push_delivery_test_support;
 pub use claude_code_peer_delivery_route::ClaudeCodePeerDeliveryRoute;
 mod codex_update_preparation;
 mod interactive_session_bearers;
@@ -85,6 +94,8 @@ pub use external_provider_runtime::{
     ExternalProviderRuntime, ExternalProviderRuntimeError,
 };
 mod external_provider_supervisor;
+#[cfg(any(test, feature = "test-support"))]
+pub use external_provider_supervisor::NoticeDeliveryPauses;
 pub use external_provider_supervisor::{
     ConnectionShutdown, ExternalProviderBinding, ExternalProviderSupervisor, HarnessConnection,
     ManagedAcpNoticeAdapter, PromptRefusal, PromptSelectionRefusal, ProviderPromptContentsRequest,

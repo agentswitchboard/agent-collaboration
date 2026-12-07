@@ -11,15 +11,16 @@ use central_link_protocol::{
     CentralCallReply, CentralLinkRpc, MacCallAddress, MacCallDeliveryKey, TypedCallResult,
     approval_rpc::ApprovalHolderTarget,
     session_create_rpc::{
-        CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateRemoteSessionRequest,
-        CreateSessionTarget, ExecuteCreateSession, ExecuteCreateSessionReply,
+        CreateRemoteSessionRefusal, CreateRemoteSessionRequest, CreateSessionTarget,
+        ExecuteCreateSession, ExecuteCreateSessionReply, RemoteCreateCreator,
         RemoteProviderEndpoint, RemoteSessionAccess,
     },
     session_lifecycle_rpc::RegisterFleetSessionRpc,
 };
 use collaboration_central_core::{
-    CentralLinkDispatcher, LinkCallCompletion, RemoteCreateExecuteFuture, RemoteCreateLookupFuture,
-    RemoteCreateMacTransport, TypedCallCarrier, ValidatedMachineConnection,
+    CentralLinkDispatcher, LinkCallCompletion, OwnerCreateAuthority, PersonCreateSessionOutcome,
+    RemoteCreateExecuteFuture, RemoteCreateLookupFuture, RemoteCreateMacTransport,
+    TypedCallCarrier, ValidatedMachineConnection,
 };
 use fleet_approvals::CommittedApprovalNotice;
 use fleet_identity_protocol::{
@@ -37,7 +38,10 @@ use crate::{
     OrganizationLinkDispatcher, OrganizationSessionTransactions, SessionApplyFuture,
     SessionApplyResult, SessionEntropyUnavailable,
     approval_delivery::{ApprovalMacCall, SelectedApprovalSocket},
-    composition_test_store::{CompositionStore, CountingIds, FixedClock, TestLoan, organization},
+    composition_test_store::{
+        ATTACHMENT_EXPIRES_MS, CompositionStore, CountingIds, FixedClock, OWNER, TestLoan,
+        organization,
+    },
 };
 
 const WORKSPACE_ID: &str = "019ac19f-aa00-7000-8000-00000000a1f0";
@@ -206,6 +210,25 @@ async fn register_via_grant(
     agent_session_id: &str,
     execute: &ExecuteCreateSession,
 ) -> (CentralSessionId, SessionRef) {
+    let reply = registration_reply(dispatcher, machine, agent_session_id, execute).await;
+    let RegisterFleetSessionReply::Registered {
+        central_session_id,
+        address,
+        ..
+    } = reply
+    else {
+        panic!("expected Registered reply, got {reply:?}");
+    };
+    (central_session_id, address)
+}
+
+/// The target's `RegisterFleetSession` answer for the grant `execute` carries.
+async fn registration_reply(
+    dispatcher: &OrganizationLinkDispatcher<StoreTx, StoreTx>,
+    machine: &ValidatedMachineConnection,
+    agent_session_id: &str,
+    execute: &ExecuteCreateSession,
+) -> RegisterFleetSessionReply {
     let call = RegisterFleetSessionRpc::request(Envelope {
         target: organization(),
         body: RegisterFleetSession {
@@ -229,15 +252,7 @@ async fn register_via_grant(
     else {
         panic!("expected RegisterFleetSession reply, got {:?}", work.result);
     };
-    let RegisterFleetSessionReply::Registered {
-        central_session_id,
-        address,
-        ..
-    } = reply.body
-    else {
-        panic!("expected Registered reply, got {:?}", reply.body);
-    };
-    (central_session_id, address)
+    reply.body
 }
 
 #[tokio::test]
@@ -248,6 +263,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     let (prior_central_id, _) = store
         .register_session(&machine, "prior-session", 1, 1_000)
         .await;
+    store.seed_owner_member().await;
 
     let transport = Arc::new(ScriptedRemoteCreateTransport {
         enrollment: machine.enrollment_id().clone(),
@@ -284,6 +300,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     let unconsumed = dispatcher
         .dispatch_person_create_session(
             &organization(),
+            owner(),
             owner_create_request(
                 "019a0000-0000-7000-8000-000000005001",
                 target_machine.clone(),
@@ -294,9 +311,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     assert!(
         matches!(
             unconsumed,
-            CreateRemoteSessionReply::Refused {
-                reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
-            }
+            PersonCreateSessionOutcome::Refused(CreateRemoteSessionRefusal::ExecutionFailed { .. })
         ),
         "unconsumed grant returning prior session must be hard refused: {unconsumed:?}"
     );
@@ -323,6 +338,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     let wrong_cid = dispatcher
         .dispatch_person_create_session(
             &organization(),
+            owner(),
             owner_create_request(
                 "019a0000-0000-7000-8000-000000005002",
                 target_machine.clone(),
@@ -333,9 +349,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     assert!(
         matches!(
             wrong_cid,
-            CreateRemoteSessionReply::Refused {
-                reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
-            }
+            PersonCreateSessionOutcome::Refused(CreateRemoteSessionRefusal::ExecutionFailed { .. })
         ),
         "mismatched central_session_id must be hard refused: {wrong_cid:?}"
     );
@@ -362,6 +376,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     let wrong_sid = dispatcher
         .dispatch_person_create_session(
             &organization(),
+            owner(),
             owner_create_request(
                 "019a0000-0000-7000-8000-000000005003",
                 target_machine.clone(),
@@ -372,9 +387,7 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     assert!(
         matches!(
             wrong_sid,
-            CreateRemoteSessionReply::Refused {
-                reason: CreateRemoteSessionRefusal::ExecutionFailed { .. }
-            }
+            PersonCreateSessionOutcome::Refused(CreateRemoteSessionRefusal::ExecutionFailed { .. })
         ),
         "mismatched agent session_id must be hard refused: {wrong_sid:?}"
     );
@@ -385,6 +398,13 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     *transport.on_execute.lock().unwrap() = Some(Box::new(move |_target, req| {
         let disp = Arc::clone(&disp_for_cb);
         let mac = mac_for_cb.clone();
+        // DA-R5: the target is told who the verified Person is.
+        assert_eq!(
+            req.creator,
+            RemoteCreateCreator::Person {
+                person_id: OWNER.parse().unwrap()
+            }
+        );
         Box::pin(async move {
             let (real_central_id, address) =
                 register_via_grant(&disp, &mac, "committed-exact-ok", &req).await;
@@ -398,16 +418,102 @@ async fn central_refuses_unconsumed_or_mismatched_remote_create_reply_and_accept
     let exact = dispatcher
         .dispatch_person_create_session(
             &organization(),
-            owner_create_request("019a0000-0000-7000-8000-000000005004", target_machine),
+            owner(),
+            owner_create_request(
+                "019a0000-0000-7000-8000-000000005004",
+                target_machine.clone(),
+            ),
         )
         .await
         .unwrap();
     assert!(
         matches!(
             exact,
-            CreateRemoteSessionReply::Created { ref target, .. }
-                if target.session_id.as_str() == "committed-exact-ok"
+            PersonCreateSessionOutcome::Created(ref created)
+                if created.target.session_id.as_str() == "committed-exact-ok"
+                    && created.membership_generation.get() == 1
         ),
         "exact committed grant settlement must succeed: {exact:?}"
     );
+
+    // Case 4b (DEL-04 V3): with the grant at the machine and the Owner's membership
+    // unchanged (same generation), Sign-in raises the Owner's person floor. The
+    // registration re-reads the floors under the held grant and refuses, writing nothing.
+    let disp_for_cb = Arc::clone(&dispatcher);
+    let mac_for_cb = machine.clone();
+    let store_for_cb = Arc::clone(&store);
+    let refused_registration = Arc::new(Mutex::new(None));
+    let refused_slot = Arc::clone(&refused_registration);
+    *transport.on_execute.lock().unwrap() = Some(Box::new(move |_target, req| {
+        let disp = Arc::clone(&disp_for_cb);
+        let mac = mac_for_cb.clone();
+        let store = Arc::clone(&store_for_cb);
+        let slot = Arc::clone(&refused_slot);
+        Box::pin(async move {
+            store
+                .execute(
+                    "UPDATE signin_person_authorization_floors \
+                     SET minimum_revision = minimum_revision + 1",
+                )
+                .await;
+            let reply = registration_reply(&disp, &mac, "floor-raised", &req).await;
+            *slot.lock().unwrap() = Some(reply);
+            Ok(ExecuteCreateSessionReply::Refused {
+                reason: CreateRemoteSessionRefusal::execution_failed("registration refused"),
+            })
+        })
+    }));
+    let floor_raised = dispatcher
+        .dispatch_person_create_session(
+            &organization(),
+            owner(),
+            owner_create_request(
+                "019a0000-0000-7000-8000-000000005006",
+                target_machine.clone(),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        refused_registration.lock().unwrap().take(),
+        Some(RegisterFleetSessionReply::Refused {
+            reason: fleet_identity_protocol::RegisterSessionRefusal::CreatorNotAllowed {},
+        }),
+        "a raised floor at an unchanged membership must refuse the registration"
+    );
+    assert!(
+        matches!(floor_raised, PersonCreateSessionOutcome::Refused(_)),
+        "{floor_raised:?}"
+    );
+    store
+        .execute(
+            "UPDATE signin_person_authorization_floors \
+             SET minimum_revision = minimum_revision - 1",
+        )
+        .await;
+
+    // Case 5: an Owner who is no longer an active member is refused before any machine is
+    // asked (no execute callback is armed, so reaching the machine would panic).
+    store
+        .execute("UPDATE workspace_members SET state = 'removed', removed_at = '1970-01-01T00:00:01.000Z', removed_by_person_id = person_id")
+        .await;
+    let unjoined = dispatcher
+        .dispatch_person_create_session(
+            &organization(),
+            owner(),
+            owner_create_request("019a0000-0000-7000-8000-000000005005", target_machine),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unjoined, PersonCreateSessionOutcome::NotPermitted);
+}
+
+fn owner() -> OwnerCreateAuthority {
+    OwnerCreateAuthority {
+        person_id: OWNER.parse().unwrap(),
+        organization_revision: 3,
+        person_revision: 4,
+        valid_until_ms: fleet_identity_protocol::UnixMillis::try_from(ATTACHMENT_EXPIRES_MS)
+            .unwrap(),
+    }
 }

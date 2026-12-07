@@ -4,6 +4,8 @@ mod admitted_lane_policy;
 mod admitted_lane_socket;
 pub mod central_call_lane;
 mod central_call_policy;
+#[cfg(feature = "driver-waits")]
+pub mod driver_wait;
 mod lane_writer;
 pub mod lease_source;
 pub mod link_lane;

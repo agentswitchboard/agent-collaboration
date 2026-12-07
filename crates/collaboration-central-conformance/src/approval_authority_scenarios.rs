@@ -3,9 +3,9 @@ use crate::fixture_link_reader::read_fixture_frame;
 use crate::{
     ConformanceResult as Result,
     approval_link_scenarios::{
-        ApprovalLinkFixture, EnrollmentLoginEnd, central_call, heartbeat, held_start, next_ending,
-        raise, read_request, register_run, registered_waiting_request, renew, require_receipt,
-        snapshot, stop, stop_request,
+        ApprovalLinkFixture, EnrollmentLoginEnd, central_call, heartbeat, next_ending,
+        provider_ask, raise, read_request, register_run, registered_waiting_request, renew,
+        require_receipt, snapshot, stop, stop_request,
     },
 };
 use approval_request_protocol::{
@@ -30,7 +30,12 @@ pub async fn approval_carrier_binding(fixture: &impl ApprovalLinkFixture) -> Res
         RegisterRunReply::Registered {}
     );
     assert_eq!(
-        raise(&mut original, organization, held_start(&other, 8)?).await?,
+        raise(
+            &mut original,
+            organization,
+            provider_ask(&other, waiting.requesting_session(), 8)?
+        )
+        .await?,
         RaiseReply::AuthorityRefused {
             refusal: RunRefusal::RunNotRegistered {}
         }
@@ -42,7 +47,7 @@ pub async fn approval_carrier_binding(fixture: &impl ApprovalLinkFixture) -> Res
         raise(
             &mut replacement,
             organization,
-            held_start(&target.router_run, 9)?
+            provider_ask(&target.router_run, waiting.requesting_session(), 9)?
         )
         .await?,
         RaiseReply::AuthorityRefused {
@@ -149,7 +154,7 @@ pub async fn durable_floor_wins_after_clock_rollback(
         renew(&mut socket, fixture.refresh().await?).await?;
     }
     fixture.advance(101).await?;
-    let later = held_start(&target.router_run, 2)?;
+    let later = provider_ask(&target.router_run, waiting.requesting_session(), 2)?;
     require_receipt(raise(&mut socket, &target.organization_id, later).await?)?;
     assert_eq!(
         read_request(fixture, &waiting).await?,
@@ -196,7 +201,7 @@ pub async fn corrupt_approval_charges_only_its_own_attempt(
     let (target, mut socket, corrupt) = registered_waiting_request(fixture).await?;
     let mut healthy = Vec::new();
     for ordinal in 1..12 {
-        let request = held_start(&target.router_run, ordinal)?;
+        let request = provider_ask(&target.router_run, corrupt.requesting_session(), ordinal)?;
         let receipt =
             require_receipt(raise(&mut socket, &target.organization_id, request.clone()).await?)?;
         healthy.push((request, receipt));
@@ -303,7 +308,7 @@ pub async fn approval_authority_refusals_leave_store_unchanged(
         raise(
             &mut socket,
             organization,
-            held_start(&target.router_run, 0)?
+            provider_ask(&target.router_run, &session, 0)?
         )
         .await?,
         RaiseReply::AuthorityRefused {
@@ -347,9 +352,9 @@ pub async fn displaced_carrier_writes_nothing(
     arm: impl Future<Output = Result<()>>,
     replace_held_carrier: impl Future<Output = Result<WebSocket>>,
 ) -> Result<()> {
-    let (target, mut original, _) = registered_waiting_request(fixture).await?;
+    let (target, mut original, waiting) = registered_waiting_request(fixture).await?;
     let before = snapshot(fixture).await?;
-    let new_request = held_start(&target.router_run, 12)?;
+    let new_request = provider_ask(&target.router_run, waiting.requesting_session(), 12)?;
     arm.await?;
     let (old_reply, replacement) = futures_util::join!(
         raise(&mut original, &target.organization_id, new_request),

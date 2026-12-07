@@ -29,6 +29,8 @@ mod approval_atomicity_raise_stop;
 #[cfg(test)]
 mod approval_atomicity_session;
 #[cfg(test)]
+mod approval_crash_cuts;
+#[cfg(test)]
 mod approval_decision_log_cases;
 #[cfg(test)]
 mod approval_retention_boundary;
@@ -113,9 +115,9 @@ mod guard_witness_time;
 #[cfg(test)]
 mod native_session_approval_fixture;
 #[cfg(test)]
-mod tampered_loan;
+mod person_membership_decoding;
 #[cfg(test)]
-mod unproven_call_lifecycle;
+mod tampered_loan;
 
 #[cfg(test)]
 mod parent_visibility_budget;

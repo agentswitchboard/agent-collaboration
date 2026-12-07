@@ -1,9 +1,7 @@
-use approval_request_protocol::{Raise, RequestContentsDigest, StopRequest};
+use approval_request_protocol::{RequestContentsDigest, StopRequest};
 use workspace_ids::{ApprovalRequestId, RouterRunId};
 
-use crate::{
-    ApprovalActor, ApprovalDestinations, ApprovalRequestKey, RetainedApproval, StopMarkerCause,
-};
+use crate::{ApprovalActor, ApprovalDestinations, ApprovalRequestKey, RetainedApproval};
 
 pub(super) fn is_destination(saved: &RetainedApproval, actor: &ApprovalActor) -> bool {
     match actor {
@@ -26,35 +24,7 @@ pub(crate) fn stop_binding(
             router_run,
             contents_digest,
             ..
-        }
-        | StopRequest::UnprovenCall {
-            request_id,
-            router_run,
-            contents_digest,
-            ..
         } => (request_id, router_run, contents_digest),
-    }
-}
-
-pub(super) fn stop_cause_matches_raise(cause: StopMarkerCause, raise: &Raise) -> bool {
-    let parked = match raise {
-        Raise::UnprovenCall { .. } => true,
-        Raise::ProviderApproval { .. } | Raise::ProviderQuestion { .. } => false,
-    };
-    is_parked_stop_cause(cause) == parked
-}
-
-pub(super) fn stop_marker_matches_cause(
-    stored: StopMarkerCause,
-    incoming: StopMarkerCause,
-) -> bool {
-    is_parked_stop_cause(stored) == is_parked_stop_cause(incoming)
-}
-
-fn is_parked_stop_cause(cause: StopMarkerCause) -> bool {
-    match cause {
-        StopMarkerCause::UnprovenCall(_) => true,
-        StopMarkerCause::Provider(_) => false,
     }
 }
 

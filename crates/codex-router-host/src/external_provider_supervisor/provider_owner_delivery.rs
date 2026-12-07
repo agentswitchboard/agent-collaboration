@@ -4,7 +4,7 @@ use super::{
     ConversationOperationFailureKind, ConversationOperationFailureStage,
     ExternalProviderSupervisor, OperationFailureCause, PreparedOperation,
     ProviderOperationCompletion, ProviderOperationEffect, ProviderOperationKind, failure,
-    provider_admission_policy::{AdmissionClass, AdmissionMode, NoticeAdmissionPlacement},
+    provider_admission_policy::AdmissionMode,
     provider_owner_operations::owner_failure,
     provider_owner_prompt::{SessionQueuePlan, WarmRun, explicit_steer_refusal, retained_prompt},
     provider_prompt_contents::ProviderPromptContentsRequest,
@@ -23,10 +23,17 @@ use collaboration_protocol::MessageDelivery;
 use provider_session_machines::harness_lifecycle::TransportRun;
 use provider_session_machines::{
     session_lifecycle_machine::SessionLifecycle,
-    session_owner::{OwnerInput, PromptAdmission, RevokeReason, SessionOwnerReply, SteerOrigin},
+    session_owner::{OwnerInput, SessionOwnerReply},
     session_turn_machine::{SessionTurn, TurnId},
 };
 use uuid::Uuid;
+
+#[path = "provider_delivery_admission.rs"]
+mod admission;
+#[path = "provider_owner_refusal.rs"]
+mod refusal;
+pub(crate) use refusal::ObservedRunSubmissionError;
+use refusal::settle_refused_delivery;
 
 #[derive(Clone, Copy)]
 enum DeliveryAdmission {
@@ -64,6 +71,30 @@ impl ExternalProviderSupervisor {
             None,
             take,
             on_handoff,
+            None,
+        )
+        .await
+        .or_else(ObservedRunSubmissionError::into_answer)
+    }
+
+    /// An approval notice's prompt on the observed run, keeping why it was refused: the run's
+    /// own owner busy with an effect or a setting change is a different answer from any other
+    /// refusal, though both read `Busy` at the admission stage.
+    #[expect(
+        clippy::result_large_err,
+        reason = "Retains the typed conversation failure with its busy cause."
+    )]
+    pub(crate) async fn submit_approval_notice_on_observed_run(
+        &self,
+        request: ProviderPromptContentsRequest,
+        run: NoticeRun,
+    ) -> Result<crate::session_owner_calls::InputAcceptance, ObservedRunSubmissionError> {
+        self.submit_owner_delivery_with_notice(
+            request,
+            DeliveryAdmission::Notice(run),
+            None,
+            None,
+            None,
             None,
         )
         .await
@@ -139,7 +170,7 @@ impl ExternalProviderSupervisor {
             Some(fence),
         )
         .await
-        .map_err(Box::new)
+        .or_else(|error| error.into_answer().map_err(Box::new))
     }
 
     #[expect(
@@ -176,6 +207,7 @@ impl ExternalProviderSupervisor {
     {
         self.submit_owner_delivery_with_notice(request, admission, evidence, None, None, None)
             .await
+            .or_else(ObservedRunSubmissionError::into_answer)
     }
 
     #[expect(
@@ -190,10 +222,8 @@ impl ExternalProviderSupervisor {
         notice: Option<NoticeWriterTake>,
         on_handoff: Option<&(dyn Fn() + Send + Sync)>,
         warm_fence: Option<tokio_util::sync::CancellationToken>,
-    ) -> Result<crate::session_owner_calls::InputAcceptance, super::ConversationOperationFailure>
-    {
+    ) -> Result<crate::session_owner_calls::InputAcceptance, ObservedRunSubmissionError> {
         use crate::session_owner_calls::InputAcceptance;
-        use provider_session_machines::session_owner::SessionOwnerCommand;
 
         let deadline = self.admission_deadline();
         let target = request.target.clone();
@@ -271,7 +301,7 @@ impl ExternalProviderSupervisor {
                 || generation != run.generation
                 || notice_waits_for_session(&snapshot))
         {
-            return Ok(InputAcceptance::Unsent { reason: None });
+            return Err(ObservedRunSubmissionError::RunNotIdle);
         }
         let preview = match &request.input {
             session_event_model::ProviderTurnInput::Prompt(prompt) => {
@@ -310,21 +340,7 @@ impl ExternalProviderSupervisor {
             DeliveryAdmission::Requested(MessageDelivery::Auto | MessageDelivery::Queue)
                 | DeliveryAdmission::QueueOnRun(_)
         );
-        let class = match admission {
-            DeliveryAdmission::Requested(_)
-            | DeliveryAdmission::QueueOnRun(_)
-            | DeliveryAdmission::SteerExisting(_) => AdmissionClass::OwnerPlaced,
-            DeliveryAdmission::Warm(_) => AdmissionClass::Independent,
-            DeliveryAdmission::Notice(run) => AdmissionClass::Notice {
-                placement: match run.placement {
-                    NoticePlacement::Direct => NoticeAdmissionPlacement::StartTurn,
-                    NoticePlacement::Steer(_) => NoticeAdmissionPlacement::SteerExactTurn,
-                },
-            },
-            #[cfg(test)]
-            DeliveryAdmission::Direct => AdmissionClass::Independent,
-        };
-        let mode = AdmissionMode::deferred(class);
+        let mode = AdmissionMode::deferred(admission.admission_class());
         let live = if can_queue {
             let Some(live) = self
                 .reserve_queued_delivery(deadline, &operation, &target, &binding, mode)
@@ -379,47 +395,7 @@ impl ExternalProviderSupervisor {
             input: request.input_id,
             turn,
         };
-        let command = match admission {
-            DeliveryAdmission::Requested(MessageDelivery::Auto) => SessionOwnerCommand::Prompt {
-                input: input.clone(),
-                admission: PromptAdmission::DeliveryAuto { steering_supported },
-            },
-            DeliveryAdmission::Requested(MessageDelivery::Queue)
-            | DeliveryAdmission::QueueOnRun(_) => SessionOwnerCommand::Prompt {
-                input: input.clone(),
-                admission: PromptAdmission::Queue,
-            },
-            DeliveryAdmission::Requested(MessageDelivery::Steer) => SessionOwnerCommand::Steer {
-                input: input.clone(),
-                supported: steering_supported,
-                origin: SteerOrigin::Named,
-            },
-            DeliveryAdmission::SteerExisting(target) => SessionOwnerCommand::SteerExisting {
-                input: input.clone(),
-                supported: steering_supported,
-                origin: match target {
-                    ExactTurnSteer::Named { .. } => SteerOrigin::Named,
-                    ExactTurnSteer::Auto { .. } => SteerOrigin::Auto,
-                },
-            },
-            #[cfg(test)]
-            DeliveryAdmission::Direct => SessionOwnerCommand::Prompt {
-                input: input.clone(),
-                admission: PromptAdmission::Direct,
-            },
-            DeliveryAdmission::Warm(_) => SessionOwnerCommand::WarmPrompt(input.clone()),
-            DeliveryAdmission::Notice(run) => match run.placement {
-                NoticePlacement::Direct => SessionOwnerCommand::Prompt {
-                    input: input.clone(),
-                    admission: PromptAdmission::DirectWhenIdle,
-                },
-                NoticePlacement::Steer(_) => SessionOwnerCommand::SteerExisting {
-                    input: input.clone(),
-                    supported: steering_supported,
-                    origin: SteerOrigin::Notice,
-                },
-            },
-        };
+        let command = admission.owner_command(&input, steering_supported);
         let (writer, intake) = if let Some((sink, effect)) = &evidence {
             let (offer, intake) = tokio::sync::oneshot::channel();
             let writer = OwnerDeliveryEvidence::new(
@@ -497,7 +473,9 @@ impl ExternalProviderSupervisor {
                     )
                     .await
             };
-            match receipt {
+            // The outer result is the retained task's own; the inner one keeps why the owner
+            // refused.
+            Ok(match receipt {
                 Ok(receipt) => {
                     let completion_backend = backend.clone();
                     let (report_acceptance, received) = tokio::sync::oneshot::channel();
@@ -546,63 +524,11 @@ impl ExternalProviderSupervisor {
                     if can_queue {
                         owner.release_queued_admission(&operation);
                     }
-                    use provider_session_machines::session_owner::{
-                        SessionOwnerRefusal, SessionOwnerRejection,
-                    };
-                    if matches!(admission, DeliveryAdmission::QueueOnRun(_))
-                        && matches!(
-                            error,
-                            crate::session_owner_door::OwnerDoorError::Refused {
-                                rejection: SessionOwnerRejection::Refused(
-                                    SessionOwnerRefusal::GenerationChanged
-                                ),
-                                ..
-                            }
-                        )
-                    {
-                        backend.drop_reservation(&operation, &live, false);
-                        return Ok(InputAcceptance::QueuePlanChanged);
-                    }
-                    let named_mismatch = match (&error, admission) {
-                        (crate::session_owner_door::OwnerDoorError::Refused {
-                            rejection: SessionOwnerRejection::Refused(SessionOwnerRefusal::NamedSteerTurnChanged { actual }), ..
-                        }, DeliveryAdmission::SteerExisting(ExactTurnSteer::Named { .. })) => Some(*actual),
-                        _ => None,
-                    };
-                    let refusal = owner_failure(operation.clone(), target.clone(), error);
-                    let refusal = if refusal.kind == ConversationOperationFailureKind::CannotSteer
-                        && matches!(
-                            admission,
-                            DeliveryAdmission::SteerExisting(_)
-                                | DeliveryAdmission::Requested(MessageDelivery::Steer)
-                                | DeliveryAdmission::Notice(NoticeRun { placement: NoticePlacement::Steer(_), .. })
-                        ) {
-                        explicit_steer_refusal(refusal, ConversationOperationFailureKind::CannotSteer)
-                    } else {
-                        refusal
-                    };
-                    if refusal.effect == ProviderOperationEffect::None {
-                        backend.queued_operation_registry()
-                            .mark_not_submitted(&operation, String::from(refusal.message.clone()));
-                    }
-                    let final_failure = refusal.clone();
-                    backend.spawn_operation(operation, live, async move {
-                        if can_queue {
-                            ProviderOperationCompletion::Owned {
-                                result: Err(final_failure),
-                                target,
-                                saved: true,
-                            }
-                        } else {
-                            ProviderOperationCompletion::Failure(final_failure)
-                        }
-                    });
-                    match named_mismatch {
-                        Some(actual) => Ok(InputAcceptance::Unsent { reason: Some(RevokeReason::NamedSteerTurnChanged { actual }) }),
-                        None => Err(refusal),
-                    }
+                    settle_refused_delivery(
+                        &backend, admission, can_queue, operation, target, live, error,
+                    )
                 }
-            }
+            })
         });
         if let (Some((sink, effect)), Some(intake)) = (evidence, intake)
             && owner_acknowledgement.await.is_ok()
@@ -619,6 +545,6 @@ impl ExternalProviderSupervisor {
             };
             let _owner_stopped = recorded.send(outcome);
         }
-        acceptance.await
+        acceptance.await?
     }
 }

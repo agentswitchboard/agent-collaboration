@@ -4,9 +4,9 @@ use collaboration_service::collaboration_application::message_operations::{
     MessageCallerAdmission, MessageSessionDirectory, MessageSessionPresence, V0MessageAdmission,
 };
 use collaboration_service::collaboration_application::{
-    keep_warm_operations::KeepWarmOperations, link_tool_operations::LinkToolOperations,
-    message_operations::MessageOperations, schedule_operations::ScheduleOperations,
-    wake_operations::WakeOperations,
+    approval_operations::ApprovalOperations, keep_warm_operations::KeepWarmOperations,
+    link_tool_operations::LinkToolOperations, message_operations::MessageOperations,
+    schedule_operations::ScheduleOperations, wake_operations::WakeOperations,
 };
 use router_clock::RuntimeClock;
 use switchboard_coordination_ports::message_tools::{
@@ -19,6 +19,7 @@ use switchboard_message_custody::{
         RecipientSessionDirectory, RecipientSessionSources,
     },
 };
+use switchboard_message_system::approval_tool_port::ApprovalCoordinator;
 use switchboard_message_system::keep_warm_tool_port::{
     KeepWarmCoordinator, KeepWarmRuntimePolicyClient,
 };
@@ -40,6 +41,7 @@ pub(super) struct HostMessageInventory {
     pub(super) provider_supervisor: Option<Arc<crate::ExternalProviderSupervisor>>,
     pub(super) provider_cache_warms: Vec<Arc<crate::provider_cache_warm::ProviderCacheWarm>>,
     pub(super) claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
+    pub(super) host_text_routes: crate::host_push_delivery::HostTextRoutes,
     pub(super) antigravity_conversations_directory: Option<PathBuf>,
     pub(super) mcp_tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
 }
@@ -52,6 +54,7 @@ pub(super) struct HostMessageServices {
     pub(super) wakes: WakeOperations,
     pub(super) schedules: ScheduleOperations,
     pub(super) keep_warm: KeepWarmOperations,
+    pub(super) approvals: ApprovalOperations,
     pub(super) interactive_admission:
         Option<Arc<switchboard_session_registration::InteractiveSessionAdmissionService>>,
 }
@@ -85,6 +88,7 @@ pub(super) async fn start_message_services(
             wakes: WakeOperations::default(),
             schedules: ScheduleOperations::default(),
             keep_warm: KeepWarmOperations::default(),
+            approvals: ApprovalOperations::default(),
             interactive_admission: None,
         });
     };
@@ -97,6 +101,7 @@ pub(super) async fn start_message_services(
     let service_id = inventories.service_id.clone();
     let events = Arc::new(HostCustodyEvents);
     let provider_store_for_warm = inventories.provider_store.clone();
+    let claude_sessions_for_push = Arc::clone(&inventories.claude_code_sessions);
     let interactive_sessions = Arc::new(std::sync::OnceLock::new());
     let directory = Arc::new(
         CombinedRecipientSessionDirectory::new(RecipientSessionSources {
@@ -148,27 +153,30 @@ pub(super) async fn start_message_services(
     if let Some(approvals) = &composed_approvals {
         events = events.with_approval_link(approvals.link_bridge.clone());
     }
+    // `credentials.sqlite` opens after the message system starts; the notice port reads it
+    // through this slot and answers `Failed` (Central re-offers) until it is installed.
+    let notice_credentials: crate::external_provider_supervisor::NoticeCredentials = Arc::default();
     if let Some(supervisor) = &inventories.provider_supervisor {
-        let notice_supervisor = supervisor.clone();
-        let wake_supervisor = supervisor.clone();
-        let wake_proof = proof_provider.clone();
-        let machine_label = inventories.machine_label;
         events = events
-            .with_remote_create_executor(supervisor.remote_create_executor())
-            .with_managed_notice(move |machine| {
-                Arc::new(crate::ManagedAcpNoticeAdapter::new(
-                    notice_supervisor.clone(),
-                    machine.clone(),
-                ))
-            })
-            .with_wake_delivery(move |machine| {
-                wake_supervisor.wake_delivery_port(
-                    machine.clone(),
-                    machine_label.clone(),
-                    wake_proof.clone(),
-                )
-            });
+            .with_approval_notice_delivery(
+                supervisor.approval_notice_delivery_port(Arc::clone(&notice_credentials)),
+            )
+            .with_remote_create_executor(supervisor.remote_create_executor());
     }
+    // Notices and wakes reach Codex threads and Claude Code terminals whether or not
+    // managed providers run; a managed ACP owner, when there is one, is asked first.
+    let push = Arc::new(crate::host_push_delivery::HostPushDelivery {
+        provider_supervisor: inventories.provider_supervisor.clone(),
+        routes: inventories.host_text_routes,
+        claude_sessions: claude_sessions_for_push,
+        machine_label: inventories.machine_label,
+        proof_provider: proof_provider.clone(),
+        clock: clock.clone(),
+    });
+    let wake_push = Arc::clone(&push);
+    events = events
+        .with_managed_notice(move |machine| push.notice_port(machine))
+        .with_wake_delivery(move |machine| wake_push.wake_port(machine));
     let key_custody = startup.session_key_custody();
     let router_root = startup.router_root().to_owned();
     let system = startup
@@ -187,6 +195,7 @@ pub(super) async fn start_message_services(
         .await
         .map_err(io::Error::other)?,
     ));
+    let _notice_store_installed = notice_credentials.set(Arc::clone(&credentials_store));
     let _installed = interactive_sessions.set(
         switchboard_session_registration::InteractiveSessionCredentials::new(
             system.central_calls(),
@@ -238,6 +247,11 @@ pub(super) async fn start_message_services(
         proof_provider.clone(),
         clock.clone(),
     );
+    let approval = ApprovalCoordinator::new(
+        system.central_calls(),
+        proof_provider.clone(),
+        clock.clone(),
+    );
     let warm_hooks: Vec<std::sync::Weak<crate::provider_cache_warm::ProviderCacheWarm>> =
         inventories
             .provider_cache_warms
@@ -270,7 +284,8 @@ pub(super) async fn start_message_services(
         messages: MessageOperations::new(admission.clone(), Arc::new(front.clone()), clock.clone()),
         link_tools: LinkToolOperations::new(admission.clone(), Arc::new(front), clock.clone()),
         wakes: WakeOperations::new(admission.clone(), Arc::new(wake), clock.clone()),
-        schedules: ScheduleOperations::new(admission.clone(), Arc::new(schedule), clock),
+        schedules: ScheduleOperations::new(admission.clone(), Arc::new(schedule), clock.clone()),
+        approvals: ApprovalOperations::new(admission.clone(), Arc::new(approval), clock),
         keep_warm: KeepWarmOperations::new(admission, Arc::new(keep_warm)),
         interactive_admission: Some(interactive_admission),
     })

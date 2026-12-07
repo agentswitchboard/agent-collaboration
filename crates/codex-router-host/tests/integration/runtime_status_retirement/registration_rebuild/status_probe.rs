@@ -41,11 +41,11 @@ use self::renewal_read::RenewalReadCheckpoint;
 
 #[derive(Clone)]
 pub(super) struct RegistrationTransport {
-    capability_hold: Arc<Mutex<Option<HeldCapability>>>,
+    registration_hold: Arc<Mutex<Option<HeldRegistration>>>,
     renewal_read: RenewalReadCheckpoint,
 }
 
-pub(super) struct HeldCapability {
+pub(super) struct HeldRegistration {
     first_write: Option<oneshot::Sender<()>>,
     release: oneshot::Receiver<()>,
 }
@@ -54,13 +54,13 @@ impl RegistrationTransport {
     pub(super) fn new() -> (Self, oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (first_write, observed) = oneshot::channel();
         let (release, released) = oneshot::channel();
-        let hold = HeldCapability {
+        let hold = HeldRegistration {
             first_write: Some(first_write),
             release: released,
         };
         (
             Self {
-                capability_hold: Arc::new(Mutex::new(Some(hold))),
+                registration_hold: Arc::new(Mutex::new(Some(hold))),
                 renewal_read: RenewalReadCheckpoint::default(),
             },
             observed,
@@ -68,27 +68,31 @@ impl RegistrationTransport {
         )
     }
 
-    pub(super) fn wrap<Writer>(&self, writer: Writer) -> CapabilityWriter<Writer> {
-        CapabilityWriter {
-            hold: self.capability_hold.lock().expect("capability hold").take(),
+    pub(super) fn wrap<Writer>(&self, writer: Writer) -> RegistrationHoldWriter<Writer> {
+        RegistrationHoldWriter {
+            hold: self
+                .registration_hold
+                .lock()
+                .expect("registration hold")
+                .take(),
             writer,
         }
     }
 }
 
-pub(super) struct CapabilityWriter<Writer> {
-    hold: Option<HeldCapability>,
+pub(super) struct RegistrationHoldWriter<Writer> {
+    hold: Option<HeldRegistration>,
     writer: Writer,
 }
 
-impl<Writer: AsyncWrite + Unpin> AsyncWrite for CapabilityWriter<Writer> {
+impl<Writer: AsyncWrite + Unpin> AsyncWrite for RegistrationHoldWriter<Writer> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        // The real HTTP upgrade precedes this first masked WebSocket Text frame.
-        // Blocking it holds the driver after Welcome and before admission.
+        // The real HTTP upgrade precedes this first masked WebSocket Text frame, the
+        // run registration. Blocking it holds the welcomed, admitted driver unregistered.
         if bytes.first() == Some(&0x81)
             && let Some(hold) = &mut self.hold
         {
@@ -99,7 +103,7 @@ impl<Writer: AsyncWrite + Unpin> AsyncWrite for CapabilityWriter<Writer> {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => self.hold = None,
                 Poll::Ready(Err(_)) => {
-                    return Poll::Ready(Err(io::Error::other("capability hold dropped")));
+                    return Poll::Ready(Err(io::Error::other("registration hold dropped")));
                 }
             }
         }

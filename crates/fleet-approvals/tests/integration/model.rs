@@ -3,9 +3,8 @@ mod observation;
 use observation::{assert_effects, assert_state};
 
 use approval_request_protocol::{
-    Answer, ApprovalWindow, CallOffer, CallStopCause, CancelReason, DecidedBy, DeliverEndingReply,
-    DeliverEndingRequest, HolderStopCause, InvocationDigest, ParkedCallHolder, PassOnRequest,
-    Raise, SessionCallDecision, SessionCallOperation, StopRequest, WaitingStatus,
+    Answer, ApprovalWindow, CancelReason, DecidedBy, DeliverEndingReply, DeliverEndingRequest,
+    HolderStopCause, PassOnRequest, Raise, WaitingStatus,
 };
 use central_engine_model::{Context, TransitionError};
 use fleet_approvals::{
@@ -81,27 +80,6 @@ impl Scenario {
     }
 
     fn raise(&self, row: usize, changed: bool) -> Raise {
-        if ROWS[row].parked {
-            let key = self.key(row);
-            return Raise::UnprovenCall {
-                request_id: key.request_id,
-                holder: ParkedCallHolder {
-                    router_run: key.run.router_run,
-                },
-                invocation: InvocationDigest::from_bound_bytes(if changed {
-                    b"second held copy"
-                } else {
-                    b"first held copy"
-                }),
-                offer: CallOffer {
-                    operation: SessionCallOperation::EndSessionForGood {
-                        session_id: self.requester[RUN_ENROLLMENTS[ROWS[row].run]]
-                            .session_id
-                            .clone(),
-                    },
-                },
-            };
-        }
         let requester = &self.requester[RUN_ENROLLMENTS[ROWS[row].run]];
         provider(
             &self.key(row),
@@ -110,39 +88,17 @@ impl Scenario {
         )
     }
 
-    fn choice(row: usize, choice: u8) -> Answer {
-        match (ROWS[row].parked, choice) {
-            (true, 1) => Answer::UnprovenCall {
-                decision: SessionCallDecision::Allow,
-            },
-            (true, 2) => Answer::UnprovenCall {
-                decision: SessionCallDecision::Decline,
-            },
-            (false, _) | (true, _) => answer(choice),
-        }
+    fn choice(choice: u8) -> Answer {
+        answer(choice)
     }
 
-    fn stop_cause(row: usize) -> HolderStopCause {
-        if ROWS[row].parked {
-            HolderStopCause::CallWithdrawn
-        } else {
-            HolderStopCause::AskReplaced
-        }
+    const fn stop_cause() -> HolderStopCause {
+        HolderStopCause::AskReplaced
     }
 
     fn frame(&self, row: usize, offer: Offer) -> DeliverEndingRequest {
         let raise = self.raise(row, offer.changed);
-        match self.ending(row, offer.ending) {
-            approval_request_protocol::Ending::UnprovenCallDecided { decision, person_id } =>
-                serde_json::from_value(json!({
-                    "requestId":raise.request_id(),"contentsDigest":raise.contents_digest().unwrap(),
-                    "ending":{"kind":"unprovenCall","ending":{"kind":"decided","decision":decision,"personId":person_id}}
-                })).unwrap(),
-            ending @ (approval_request_protocol::Ending::Decided { .. }
-                | approval_request_protocol::Ending::Cancelled { .. }
-                | approval_request_protocol::Ending::TimedOut {}) =>
-                DeliverEndingRequest::from_raise(&raise, ending).unwrap(),
-        }
+        DeliverEndingRequest::from_raise(&raise, self.ending(row, offer.ending)).unwrap()
     }
 
     fn input(&self, step: Step, ledger: &Ledger) -> Option<ApprovalCollectionEvent> {
@@ -161,19 +117,7 @@ impl Scenario {
             }
             Step::Stop { row, changed } => ApprovalCollectionEvent::Stop {
                 run: self.runs[ROWS[row].run].clone(),
-                request: {
-                    let raise = self.raise(row, changed);
-                    if ROWS[row].parked {
-                        StopRequest::UnprovenCall {
-                            request_id: raise.request_id().clone(),
-                            router_run: raise.router_run().clone(),
-                            contents_digest: raise.contents_digest().unwrap(),
-                            cause: CallStopCause::CallWithdrawn,
-                        }
-                    } else {
-                        provider_stop(&raise)
-                    }
-                },
+                request: provider_stop(&self.raise(row, changed)),
             },
             Step::Decide {
                 row,
@@ -185,12 +129,7 @@ impl Scenario {
                     ApprovalActor::Person(person_id) => AdmittedDecider::Person { person_id },
                     ApprovalActor::Session(session) => AdmittedDecider::Session(session),
                 };
-                decide_event(
-                    &self.key(row),
-                    decider,
-                    operation,
-                    Self::choice(row, choice),
-                )
+                decide_event(&self.key(row), decider, operation, Self::choice(choice))
             }
             Step::Read { row, actor } => {
                 let ApprovalActor::Person(person_id) = self.actor(row, actor) else {
@@ -231,11 +170,7 @@ impl Scenario {
                 let mut offer = ledger.rows[row].offered?;
                 if wrong_ending {
                     offer.ending = if offer.ending == Ending::TimedOut {
-                        if ROWS[row].parked {
-                            Ending::RequesterGone
-                        } else {
-                            Ending::SessionEnded
-                        }
+                        Ending::SessionEnded
                     } else {
                         Ending::TimedOut
                     };
@@ -268,21 +203,6 @@ impl Scenario {
     fn ending(&self, row: usize, ending: Ending) -> approval_request_protocol::Ending {
         use approval_request_protocol::Ending as ProtocolEnding;
         match ending {
-            Ending::Decided { choice, actor } if ROWS[row].parked => {
-                let person_id = if actor == Actor::FirstPerson {
-                    person_id(10)
-                } else {
-                    person_id(11)
-                };
-                ProtocolEnding::UnprovenCallDecided {
-                    decision: if choice == 1 {
-                        SessionCallDecision::Allow
-                    } else {
-                        SessionCallDecision::Decline
-                    },
-                    person_id,
-                }
-            }
             Ending::Decided { choice, actor } => ProtocolEnding::Decided {
                 answer: approval_request_protocol::ProviderAnswer::Approval {
                     option_id: approval_request_protocol::OfferedOptionId::new(choice).unwrap(),
@@ -292,7 +212,7 @@ impl Scenario {
             Ending::TimedOut => ProtocolEnding::TimedOut {},
             Ending::Stopped => ProtocolEnding::Cancelled {
                 reason: CancelReason::Stopped {
-                    cause: Self::stop_cause(row),
+                    cause: Self::stop_cause(),
                 },
             },
             Ending::SessionEnded => ProtocolEnding::Cancelled {
@@ -308,27 +228,6 @@ impl Scenario {
     }
 
     fn recipient_ending(&self, row: usize, actor: Actor, ending: Ending) -> Value {
-        if ROWS[row].parked {
-            return match ending {
-                Ending::Decided {
-                    choice,
-                    actor: giver,
-                } if giver == actor => {
-                    json!({"kind":"giver","personId":person_id(if giver == Actor::FirstPerson { 10 } else { 11 }),
-                        "decision": if choice == 1 { "allow" } else { "decline" }})
-                }
-                Ending::Decided { actor: giver, .. } => {
-                    json!({"kind":"decided","personId":person_id(if giver == Actor::FirstPerson { 10 } else { 11 })})
-                }
-                Ending::Stopped
-                | Ending::TimedOut
-                | Ending::SessionEnded
-                | Ending::RequesterGone
-                | Ending::EnrollmentEnded => {
-                    serde_json::to_value(self.ending(row, ending)).unwrap()
-                }
-            };
-        }
         if let Ending::Decided {
             choice,
             actor: giver,
@@ -346,19 +245,7 @@ impl Scenario {
     }
 
     fn expected_read(&self, row: usize, actor: Actor, view: View, changed: bool) -> Value {
-        let raise = self.raise(row, changed);
-        if let Raise::UnprovenCall { offer, .. } = &raise {
-            let state = match view.ending {
-                Some((ending, at, delivery)) => {
-                    json!({"kind":"ended","ending":self.recipient_ending(row, actor, ending),
-                    "endedAt":time(at), "delivery": wire_delivery(delivery)})
-                }
-                None => json!({"kind":"waiting"}),
-            };
-            return json!({"kind":"unprovenCall","requestId":self.key(row).request_id,"offer":offer,
-                "state":state,"window":ApprovalWindow::from_first_save(time(view.raised_at)).unwrap()});
-        }
-        let Raise::ProviderApproval { offer, .. } = raise else {
+        let Raise::ProviderApproval { offer, .. } = self.raise(row, changed) else {
             panic!("the model fixture owns an approval offer");
         };
         let state = if let Some((ending, at, delivery)) = view.ending {

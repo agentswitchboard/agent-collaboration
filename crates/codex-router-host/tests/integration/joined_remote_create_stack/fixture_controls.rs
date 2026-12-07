@@ -1,7 +1,8 @@
 //! What a joined case does to one Mac after it started: compose the interactive-session
 //! parts a restarted Host would compose again, serve its MCP endpoints over another Hop 1
 //! registry, and change `credentials.sqlite` rows the way damage or an earlier enrollment
-//! would leave them.
+//! would leave them. And what a case seeds in Central's directory: workspaces, machine
+//! allowances and collaborations.
 #![expect(
     clippy::unwrap_used,
     reason = "Joined E2E fixture fails immediately on broken setup preconditions."
@@ -9,6 +10,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement};
 use codex_router_host::HostInteractiveSessionBearers;
 use collaboration_mcp::{
     CollaborationApiConfig, CollaborationApiListener, DEFAULT_CONCURRENT_REQUESTS,
@@ -22,8 +24,9 @@ use switchboard_session_registration::{
     InteractiveSessionAdmissionService, InteractiveSessionCredentials,
 };
 use tokio_util::sync::CancellationToken;
+use workspace_ids::{MachineId, WorkspaceId};
 
-use super::MacNode;
+use super::{MacNode, TwoMacRemoteCreateStack};
 
 impl MacNode {
     /// A fresh interactive-credentials view over this Mac's own stores, as a restarted Host
@@ -150,5 +153,97 @@ impl MacNode {
             .rows_affected();
         assert_eq!(changed, 1, "{sql}");
         connection.close().await.unwrap();
+    }
+}
+
+impl TwoMacRemoteCreateStack {
+    async fn exec_central_sql(&self, sql: &'static str, args: Vec<SqlValue>) {
+        let runtime = self
+            .central
+            .host
+            .central(&self.central.organization_id)
+            .await
+            .unwrap();
+        let outcome = runtime
+            .runtime()
+            .statement_host()
+            .run_batch(central_storage::StatementBatch {
+                statements: vec![GuardedStatement {
+                    statement: Statement { sql, args },
+                    expect: RowExpectation::Exactly(1),
+                }],
+                alarm: AlarmUpdate::Unchanged,
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, central_storage::BatchOutcome::Applied { .. }),
+            "expected Applied batch outcome, got {outcome:?}"
+        );
+    }
+
+    pub(in super::super) async fn seed_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+        allow_machine: Option<&MachineId>,
+    ) {
+        let now = "2026-11-22T10:00:00.000Z";
+        self.exec_central_sql(
+            "INSERT INTO directory_workspaces (workspace_id,name,state,created_at,updated_at) VALUES (?,?,?,?,?)",
+            vec![
+                SqlValue::Text(workspace_id.to_string()),
+                SqlValue::Text(format!("Workspace {workspace_id}")),
+                SqlValue::Text("active".to_owned()),
+                SqlValue::Text(now.to_owned()),
+                SqlValue::Text(now.to_owned()),
+            ],
+        )
+        .await;
+        // The Owner has joined every seeded workspace (`JoinWorkspaceAsOwner`), so a case
+        // varies only the machine's allowance (DEL-04 checks membership first).
+        self.exec_central_sql(
+            "INSERT INTO workspace_members (membership_id,workspace_id,person_id,role,state,membership_generation,added_via,added_by_person_id,removed_at,removed_by_person_id,created_at,updated_at) VALUES ('019f0000-0000-7000-8000-'||substr(?1,25,12),?1,?2,'workspace_manager','active',1,'owner_self_join',?2,NULL,NULL,?3,?3)",
+            vec![
+                SqlValue::Text(workspace_id.to_string()),
+                SqlValue::Text(collaboration_central_conformance::signin_fixtures::OWNER.to_owned()),
+                SqlValue::Text(now.to_owned()),
+            ],
+        )
+        .await;
+        if let Some(machine_id) = allow_machine {
+            self.exec_central_sql(
+                "INSERT INTO login_machine_allowances (allowance_id,machine_id,workspace_id,state,change_request_id,change_origin,created_at,updated_at) VALUES (substr(?1,25,8)||'-'||substr(?1,33,4)||'-7000-8000-'||substr(?2,25,12),?1,?2,'active','fixture','person',?3,?3)",
+                vec![
+                    SqlValue::Text(machine_id.to_string()),
+                    SqlValue::Text(workspace_id.to_string()),
+                    SqlValue::Text(now.to_owned()),
+                ],
+            )
+            .await;
+        }
+    }
+
+    pub(in super::super) async fn seed_collaboration(
+        &self,
+        ws_a: &WorkspaceId,
+        ws_b: &WorkspaceId,
+    ) {
+        let (low, high) = if ws_a.as_str() < ws_b.as_str() {
+            (ws_a.as_str(), ws_b.as_str())
+        } else {
+            (ws_b.as_str(), ws_a.as_str())
+        };
+        let now = "2026-11-22T10:00:00.000Z";
+        self.exec_central_sql(
+            "INSERT INTO workspace_collaborations (collaboration_id,workspace_a_id,workspace_b_id,state,created_at,updated_at) VALUES (?,?,?,'active',?,?)",
+            vec![
+                SqlValue::Text("019f0000-0000-7000-8000-00000000cc01".to_owned()),
+                SqlValue::Text(low.to_owned()),
+                SqlValue::Text(high.to_owned()),
+                SqlValue::Text(now.to_owned()),
+                SqlValue::Text(now.to_owned()),
+            ],
+        )
+        .await;
     }
 }

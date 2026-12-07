@@ -1,20 +1,14 @@
 # Board records, replication and holder changes
 
-For central-storage-reset D1 project isolation, use [D1 central mail](d1-central-mail.md). Existing board journeys supply real project actions, but a consumed one-shot CopyFull fault does not prove P1 remains unavailable while mail and P2 complete.
+For central-storage-reset D1 project isolation, use [D1 central mail](d1-central-mail.md). A consumed one-shot CopyFull fault does not prove P1 remains unavailable while mail and P2 complete.
 
 ## Current entry
 
-The wrapper retired in 0.1.102. Current local model-free process journeys are the Rust `board_records_e2e` and `board_central_e2e` modules in the `e2e` aggregate, backed by `crates/agent-collaboration/tests/board_e2e/`. After the CI local-end-to-end job’s artifact preparation, run:
-
-```sh
-cargo nextest run --locked --profile ci -p agent-collaboration --all-features --test e2e -E 'test(/^(board_records_e2e|board_central_e2e)::/)' --test-threads 1
-```
-
-These cover retained record/reopen and BC01–BC04 and BC06 replication, holders, archive, forwarding and lease cases. They grant no hosted or separate-machine credit.
+**Unavailable on this tree.** The [E2E registry](../../../../crates/agent-collaboration/tests/e2e/main.rs) contains only owned Host startup/listener/shutdown modules. It does not register `board_records_e2e` or `board_central_e2e`. Neither startup nor the served Board CLI request/response checks replace public record/role/subject, owning stop/reopen, BC01–BC04 and BC06 replication/holder/archive/forwarding/lease, public unanswered or exhaustive OB2/OB3 proof.
 
 ## Retained obligations and historical evidence
 
-The sections below preserve the governing obligations and earlier qualification limits. Descriptions of retired wrappers and their inputs are historical; they are not current command contracts. Use the retained source above to determine actual coverage, and report any obligation without a current route as unavailable. This documentation change supplies no new runtime proof or operating authority.
+The sections below preserve the governing obligations and earlier qualification limits. The old wrapper, declarations and selectors are historical evidence-reading material, not runnable instructions on this tree. No replacement joined route or new runtime proof is established here.
 
 The historical model-free local central wrapper drove prebuilt `board-debug-runtime` Hosts,
 `agent-collaboration` over private Unix listeners and TCP MCP, and the real
@@ -32,7 +26,7 @@ committed facts. The governing design files live under
 `docs/specs/2026-10-04-board-orchestration-design/` in the design tree. The caller
 supplies that tree when this checkout contains release placeholders.
 
-## Declared artifacts and launch
+## Historical declaration and launch (retired wrapper)
 
 Provide qualified prebuilt `target/debug/agent-collaboration`,
 `target/debug/board-debug-runtime` and `target/debug/board-upgrade-central`.
@@ -80,9 +74,9 @@ changes outside that set and the verification apparatus. This grants no edits.
 owns the normal artifacts. Every exported tracked blob is checked before launch;
 this keeps live WIP separate from an observation of frozen product bytes.
 
-The retired command is unavailable; use the current entry and declaration above.
+The declaration above describes the retired wrapper, not a current entry.
 
-Readiness is the central ready line (owned PID/loopback URL) and each Host's
+Historical readiness is the central ready line (owned PID/loopback URL) and each Host's
 `boardDebugRuntimeReady` matched to v3 `service.json`. The driver boots a Host
 without a session, reads `installation_show`, stops it, enrolls its actual
 persisted peer through the owner route, and reopens with private fixture inputs.
@@ -125,8 +119,7 @@ build output. Remove exact owned residue only when no consumer remains.
 This route does not claim exhaustive OB2 splitting/gaps, dropped connection or
 central restart, schema/too-new-store cases, every holder refusal, archive
 reservation races, fencing crashes, local/remote notification delivery or the
-production lease timer. Permanent native cases below provide separate
-source-qualified routes. Worker, hosted and two-machine coverage stay separate.
+production lease timer. The historical native component cases below did not replace these joined obligations. Worker, hosted and two-machine coverage stay separate.
 A missing producer or entry is named rather than synthesized.
 
 The I1 whole-struct wrong-build control requires an explicitly coordinated
@@ -136,13 +129,7 @@ Keep shared artifacts unchanged.
 
 ## Archive report components and the I1 control
 
-These historical native commands used the Tokio `conformance` feature removed
-in C1. They recorded component observations of the report contracts.
-
-```sh
-cargo test --locked --offline -p collaboration-central-tokio --features conformance --test fleet_storage archive_settlement::final_report_and_archive_completion_roll_back_and_retry_together -- --exact --nocapture
-cargo test --locked --offline -p collaboration-central-tokio --features conformance --test archive_reports archive_reports_preserve_first_report_and_exact_no_ledger_finalization -- --exact --nocapture
-```
+**Archive report route unavailable on this tree.** The old `conformance` feature and `fleet_storage` / `archive_reports` targets are absent. The following describes what the two old component selections were meant to decide, not current execution.
 
 The first forces a final board-write failure through the actual Fleet object,
 checks complete rollback, retries successfully and repeats without another
@@ -151,12 +138,12 @@ Access fixture to check attribution, first report preservation, typed refusals
 and exact board/workspace finalization. Reuse prebuilt executables only with
 source/build applicability recorded; a retained path alone proves no build.
 
-Rejected-tail report reads/answers are retired by the current protocol
+Rejected-tail report reads/answers were retired in the historical protocol
 (`board-sync-protocol/tests/retired_takeover_contracts.rs`). They are not
 successful report-to-retry coverage. Keep a caller's broader reporting claim
 open when no surviving entry or producer establishes it.
 
-The permanent native I1 selector is
+The historical native I1 selector was
 `collaboration_runtime::board_composition::tests::central_directory_expiry::native_directory_expiry_refresh_keeps_the_host_read_generation`.
 For an explicitly granted wrong-source export only, change the equal-version
 predicate from `!same_committed_lease(stored, next)` to `stored != next` in
@@ -171,31 +158,11 @@ target after all consumers settle and text evidence is retained.
 
 ## Router holder-side claim journeys
 
-This native path uses the actual central ImportTask/admin seed, a genuine
-BoardProjectSchema snapshot, the normal Host session, native InstallCoordinator
-and registry. It uses the real central ownership model described above.
-Declare a source/window first; use normal target/ and retain evidence outside it.
-It proves no Worker, hosted deployment or whole-PR completion.
+**Public holder-side claim route unavailable on this tree.** The served CLI does not carry `project claim`, the `board-sync-protocol` package is absent, and there is no `claim_cli_installs` case. The historical oracle joined real central import/seed, Host session, install coordination, the exact imported prefix/schema and the first guarded write at the granted epoch. Keep those proof obligations; do not infer current holder behavior from other Board CLI cases.
 
-```sh
-cargo test --offline -p codex-router-host --lib claim_ -- --nocapture
-cargo test --offline -p board-sync-protocol --test project_claim_contract
-cargo test --offline -p collaboration-mcp --lib claim_schema_requires_attempt
-cargo test --offline -p collaboration-mcp --lib success_schema_branches_match_main_golden_snapshot
-cargo test --offline -p collaboration-mcp --lib catalog_tests
-cargo build --offline -p agent-collaboration --bin agent-collaboration
-scripts/cargo_debug_signing_runner.sh --sign-only target/debug/agent-collaboration
-BOARD_CLAIM_CLI_BINARY="$PWD/target/debug/agent-collaboration" cargo test --offline -p codex-router-host --lib claim_cli_installs -- --ignored --nocapture
-```
+The remaining source names, fault controls and expected results in this section are historical, not a current selection.
 
-Set the CLI artifact path before starting any runner that snapshots its
-environment. The test fails if it is absent. The actual command is
-`agent-collaboration project claim PROJECT --request-id ATTEMPT
---service-directory API --json`. No actor supplies authority; enrollment does.
-`board_composition/tests/project_claim.rs` checks the exact imported prefix and
-schema, then the first guarded board write at the granted epoch.
-
-The six real refusal sources live under
+The historical refusal inventory was under
 `crates/codex-router-host/src/collaboration_runtime/board_composition/tests/`:
 
 | Refusal | Source and deciding test |
@@ -240,20 +207,9 @@ the commissioner. This index changes no verification driver or runtime grant.
 
 ## Receiving grants, Root records and notice acknowledgements
 
-These use two real enrolled roots on the same declared central. Qualify the
-source and normal artifacts before running; component-level results stay
-separate from public CLI/MCP observations.
+The historical component route used two enrolled roots on one Central. Its receiving-grant and notice-acknowledgement selectors are not mapped to a current route on this tree; component evidence would remain separate from public CLI/MCP observations.
 
-```sh
-cargo test --offline -p codex-router-host --lib board_composition::tests::received_grants:: -- --nocapture
-cargo test --offline -p codex-router-host --lib claim_and_received_notice_join_one_record -- --nocapture
-cargo test --offline -p codex-router-host --lib receiving_restart_resumes_acknowledged_install -- --nocapture
-cargo test --offline -p codex-router-host --lib received_grant_record_failure_blocks -- --nocapture
-cargo test --offline -p codex-router-host --lib install_attempts::tests -- --nocapture
-cargo test --offline -p codex-router-host --lib notice_receipts::tests -- --nocapture
-```
-
-List the selected tests before running. Exclude ignored child discovery from
+The historical selection required selection listing before any run. Exclude ignored child discovery from
 results: restart parents launch those children themselves. `claim_` overlaps
 some receiving-grant cases; do not count repeated selections as distinct coverage.
 
@@ -292,9 +248,9 @@ remain separate.
 `board_store_readback_test` (retired wrapper) checks closed-file refusal, exact binary/null
 cells, expression-index metadata, nonempty density across epochs, and refusal
 of v4 keys and the retired schema. These are apparatus controls, never product
-evidence. The current owning Rust suites and TypeScript package supply apparatus checks:
+evidence. The old readback wrapper and its runtime-specific setup below are not current apparatus instructions.
 
-The retired command is unavailable; use the current entry and declaration above.
+The retired wrapper is unavailable on this tree. These remaining apparatus notes are historical, not current setup steps.
 
 The base-temp path is task-owned disposable output; pytest replaces it on a
 repeat run. Type-check the changed files with basedpyright and run Ruff check

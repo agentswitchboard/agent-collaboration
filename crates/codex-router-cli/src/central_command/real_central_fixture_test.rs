@@ -66,6 +66,22 @@ impl RealCentralFixture {
         Self { central, signin }
     }
 
+    /// Publishes another person's active floor so they can be added to a workspace.
+    pub(super) async fn activate_person(&self, person: &str, subject: &str) {
+        let runtime = self
+            .central
+            .host
+            .central(&self.central.organization_id)
+            .await
+            .unwrap();
+        let floor = json!({"kind":"person", "organizationId":ORGANIZATION, "personId":person,
+            "subjectId":subject, "revision":1, "state":"active"});
+        runtime
+            .deliver_authorization_revision(&serde_json::from_value(floor).unwrap())
+            .await
+            .unwrap();
+    }
+
     pub(super) fn client(&self) -> PersonLinkClient {
         self.signin.client()
     }

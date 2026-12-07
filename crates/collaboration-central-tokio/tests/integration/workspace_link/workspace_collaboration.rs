@@ -198,34 +198,32 @@ async fn machine_link_refuses_workspace_collaboration_as_not_permitted_and_perso
         {
             return Err(format!("expected NotPermitted without 2FA, got {write_refused:?}").into());
         }
-        let read_ok = send_person_call(
-            &mut no_2fa_socket,
-            "019f0000-0000-7000-8000-00000000d205",
+        let list = |workspace_id: WorkspaceId| {
             CentralCall::WorkspaceCollaboration(Envelope {
                 target: org.clone(),
                 body: WorkspaceCollaborationOperation::List {
-                    workspace_id: WS_FAKE_A.parse()?,
+                    workspace_id,
                     state: None,
                     limit: CollaborationPageLimit::default(),
                     after_collaboration_id: None,
                 },
-            }),
+            })
+        };
+        // A workspace the person is not a member of, here one that does not
+        // exist, is refused like a hidden one.
+        let unjoined = send_person_call(
+            &mut no_2fa_socket,
+            "019f0000-0000-7000-8000-00000000d205",
+            list(WS_FAKE_A.parse()?),
         )
         .await?;
-        if !matches!(
-            read_ok,
-            TypedCallResult::Answered {
-                reply: CentralCallReply::WorkspaceCollaboration(Envelope { ref body, .. })
-            } if matches!(
-                body.as_ref(),
-                WorkspaceCollaborationResult::Done {
-                    answer: WorkspaceCollaborationAnswer::Listed { .. }
-                }
-            )
-        ) {
-            return Err(format!("expected Listed without 2FA, got {read_ok:?}").into());
+        if unjoined
+            != (TypedCallResult::Refused {
+                reason: LinkCallRefusal::NotPermitted,
+            })
+        {
+            return Err(format!("expected NotPermitted for an unjoined list, got {unjoined:?}").into());
         }
-        drop(no_2fa_socket);
 
         // 2b) Person WITH fresh second-factor: create two workspaces, propose & accept over person link.
         let mut owner = signed::Person::owner(signed::ORGANIZATION, signed::NOW_SECONDS)?;
@@ -283,6 +281,27 @@ async fn machine_link_refuses_workspace_collaboration_as_not_permitted_and_perso
             "Link Beta",
         )
         .await?;
+        // The same person now manages Link Alpha: a read needs no second factor.
+        let read_ok = send_person_call(
+            &mut no_2fa_socket,
+            "019f0000-0000-7000-8000-00000000d206",
+            list(ws_a.clone()),
+        )
+        .await?;
+        if !matches!(
+            read_ok,
+            TypedCallResult::Answered {
+                reply: CentralCallReply::WorkspaceCollaboration(Envelope { ref body, .. })
+            } if matches!(
+                body.as_ref(),
+                WorkspaceCollaborationResult::Done {
+                    answer: WorkspaceCollaborationAnswer::Listed { .. }
+                }
+            )
+        ) {
+            return Err(format!("expected Listed without 2FA, got {read_ok:?}").into());
+        }
+        drop(no_2fa_socket);
 
         let proposed = send_person_call(
             &mut owner_socket,

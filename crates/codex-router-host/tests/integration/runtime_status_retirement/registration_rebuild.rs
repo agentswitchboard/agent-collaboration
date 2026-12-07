@@ -177,11 +177,9 @@ async fn changed_native_schema_closes_the_old_socket_and_registers_a_new_run_in_
         send_welcome(&mut first_socket, &machine, "2030-01-01T00:00:10Z").await?;
         held.await?;
         assert!(!matches!(*driver.borrow(), LinkStatus::Connected { .. }));
-        assert_operator_status(&paths, MessageSystemStatus::Connecting).await?;
         release
             .send(())
-            .map_err(|_| "capability writer left its hold")?;
-        expect_capabilities(&mut first_socket).await?;
+            .map_err(|_| "registration writer left its hold")?;
         let first = read_registration(&mut first_socket).await?;
         let sampled = status
             .wait_for(|status| {
@@ -223,6 +221,7 @@ async fn changed_native_schema_closes_the_old_socket_and_registers_a_new_run_in_
         assert_eq!(retried.run, first.run);
         assert_ne!(retried.correlation, first.correlation);
         send_registered(&mut first_socket, &retried).await?;
+        expect_capabilities(&mut first_socket).await?;
         status
             .wait_for(|status| status.status == MessageSystemStatus::Connected)
             .await?;
@@ -279,6 +278,7 @@ async fn changed_native_schema_closes_the_old_socket_and_registers_a_new_run_in_
         assert_eq!(sampled, MessageSystemStatus::Registering);
         assert_operator_status(&paths, MessageSystemStatus::Registering).await?;
         send_registered(&mut replacement_socket, &replacement).await?;
+        expect_capabilities(&mut replacement_socket).await?;
         status
             .wait_for(|status| status.status == MessageSystemStatus::Connected)
             .await?;
@@ -373,7 +373,6 @@ async fn accept_registration(
 ) -> TestResult<(WebSocketStream<TcpStream>, Registration)> {
     let mut socket = accept_async(listener.accept().await?.0).await?;
     send_welcome(&mut socket, machine, "2030-01-01T00:10:00Z").await?;
-    expect_capabilities(&mut socket).await?;
     let registration = read_registration(&mut socket).await?;
     Ok((socket, registration))
 }
@@ -395,6 +394,7 @@ async fn send_welcome(
     Ok(())
 }
 
+/// The capabilities a socket announces once Central answers its run registration.
 async fn expect_capabilities(socket: &mut WebSocketStream<TcpStream>) -> TestResult {
     assert!(matches!(
         read_frame(socket).await?,

@@ -258,23 +258,24 @@ async fn welcome(socket: &mut WebSocketStream<TcpStream>) {
     welcome_expecting_capabilities(socket, HandledMacCalls::default()).await;
 }
 
+/// Welcomes the socket, registers its run and reads the capabilities it then announces.
 async fn welcome_expecting_capabilities(
     socket: &mut WebSocketStream<TcpStream>,
     expected: HandledMacCalls,
 ) {
-    welcome_before_registration_expecting(socket, expected).await;
+    welcome_before_registration(socket).await;
     acknowledge_registration(socket).await;
+    expect_capabilities(socket, expected).await;
 }
 
+/// Welcomes the socket; its next frame is its run registration.
 async fn welcome_before_registration(socket: &mut WebSocketStream<TcpStream>) {
-    welcome_before_registration_expecting(socket, HandledMacCalls::default()).await;
+    send_welcome(socket).await;
 }
 
-async fn welcome_before_registration_expecting(
-    socket: &mut WebSocketStream<TcpStream>,
-    expected: HandledMacCalls,
-) {
-    send_welcome(socket).await;
+/// Reads the capabilities a socket announces once its run registration is answered
+/// `Registered`, before any other frame.
+async fn expect_capabilities(socket: &mut WebSocketStream<TcpStream>, expected: HandledMacCalls) {
     assert_eq!(
         decode_text(&text(socket).await, FrameDirection::ToCentral).unwrap(),
         LinkFrame::Data(DataFrame::MacCapabilities(MacCapabilities {
@@ -299,7 +300,7 @@ async fn registration_request(
         request,
     }) = decode_text(&text(socket).await, FrameDirection::ToCentral).unwrap()
     else {
-        panic!("the registration frame must follow the capability frame");
+        panic!("the registration frame must be the welcomed socket's first frame");
     };
     let CentralCall::RegisterRun(request) = *request else {
         panic!("the driver's registration exchange must request RegisterRun");

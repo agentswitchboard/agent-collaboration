@@ -56,6 +56,12 @@ fn workspace_bot_id_requires_canonical_uuid_v7() {
 }
 
 #[test]
+fn membership_and_join_request_ids_require_canonical_uuid_v7() {
+    assert_canonical_approval_id::<super::MembershipId>("MembershipId");
+    assert_canonical_approval_id::<super::JoinRequestId>("JoinRequestId");
+}
+
+#[test]
 fn bot_session_id_requires_canonical_uuid_v7() {
     assert_canonical_approval_id::<BotSessionId>("BotSessionId");
 }

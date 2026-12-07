@@ -3,6 +3,7 @@
 //! core, with no I/O, no locks and no clock reads. The connection, the Host
 //! and their cells hold the state and run the effects.
 
+pub mod approval_notice_queue;
 pub mod cache_warm_machine;
 pub mod cache_warm_policy;
 pub mod harness_lifecycle;

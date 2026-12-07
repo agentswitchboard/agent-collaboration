@@ -2,7 +2,8 @@
 use crate::{
     enrollment_reads, enrollment_writes,
     organization_machine_reads::{
-        MachineListFilter, OrganizationMachineRecordPage, read_organization_machine_page,
+        MachineListFilter, MachineWorkspaceScope, OrganizationMachineRecordPage,
+        read_organization_machine_page,
     },
     policy::{
         self, AllowanceInputs, Decided, DecisionTime, EnrollmentChange, EnrollmentFacts,
@@ -250,14 +251,15 @@ impl<'turn, Host: CentralStore> MachineLoginService<'turn, Host> {
         prepare_plan(&enrollment, decided, time)
     }
 
-    /// One page of machines that completed at least one enrollment.
+    /// One page of machines that completed at least one enrollment, within `scope`.
     pub async fn organization_machines(
         &self,
         after: Option<&MachineId>,
         limit: u16,
         filter: MachineListFilter,
+        scope: &MachineWorkspaceScope,
     ) -> Result<OrganizationMachineRecordPage, StoreFailure> {
-        read_organization_machine_page(self.store, after, limit, filter).await
+        read_organization_machine_page(self.store, after, limit, filter, scope).await
     }
 
     async fn read_facts(&self, query: &EnrollmentQuery) -> Result<EnrollmentFacts, StoreFailure> {

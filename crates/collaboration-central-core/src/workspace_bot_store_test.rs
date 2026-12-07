@@ -377,6 +377,7 @@ async fn live_sqlite_store_reads_fail_corrupt_on_invalid_filtered_state_and_cros
                 Some(WorkspaceBotState::Active),
                 None,
                 51,
+                |_| true,
             )
             .await,
             Err(StoreFailure::Corrupt { .. })
@@ -464,21 +465,21 @@ async fn live_sqlite_store_reads_fail_corrupt_on_invalid_filtered_state_and_cros
     }
     assert!(
         matches!(
-            list_bot_approval_requests(&store, Some(&bot1_id), None, None, 51).await,
+            list_bot_approval_requests(&store, Some(&bot1_id), None, None, 51, None).await,
             Err(StoreFailure::Corrupt { .. })
         ),
         "list_bot_approval_requests must reject approval whose workspace_id != owning bot workspace_id"
     );
     assert!(
         matches!(
-            list_bot_approval_requests(&store, None, Some(&ws1_id), None, 51).await,
+            list_bot_approval_requests(&store, None, Some(&ws1_id), None, 51, None).await,
             Err(StoreFailure::Corrupt { .. })
         ),
         "list_bot_approval_requests filtered by owning bot home workspace must fail corrupt on mismatched approval workspace_id"
     );
     assert!(
         matches!(
-            list_bot_approval_requests(&store, Some(&bot1_id), Some(&ws1_id), None, 51).await,
+            list_bot_approval_requests(&store, Some(&bot1_id), Some(&ws1_id), None, 51, None).await,
             Err(StoreFailure::Corrupt { .. })
         ),
         "list_bot_approval_requests filtered by bot and home workspace must fail corrupt on mismatched approval workspace_id"
@@ -502,7 +503,7 @@ async fn live_sqlite_store_reads_fail_corrupt_on_invalid_filtered_state_and_cros
     }
     assert!(
         matches!(
-            list_bot_approval_requests(&store, Some(&bot1_id), None, None, 51).await,
+            list_bot_approval_requests(&store, Some(&bot1_id), None, None, 51, None).await,
             Err(StoreFailure::Corrupt { .. })
         ),
         "list_bot_approval_requests must reject approval pointing to another bot's internal session"
@@ -520,11 +521,26 @@ async fn live_sqlite_store_reads_fail_corrupt_on_invalid_filtered_state_and_cros
         .await
         .unwrap();
     }
-    let ok = list_bot_approval_requests(&store, Some(&bot1_id), Some(&ws1_id), None, 51)
+    let ok = list_bot_approval_requests(&store, Some(&bot1_id), Some(&ws1_id), None, 51, None)
         .await
         .unwrap();
     assert_eq!(ok.len(), 1);
     assert_eq!(ok[0].bot_session_id(), Some(&sess1_id));
+    // A person sees it only through the bot's own workspace, chosen in the query.
+    let ws2_id: WorkspaceId = ws2.parse().unwrap();
+    for (visible, expected) in [(ws1_id.clone(), 1), (ws2_id, 0)] {
+        let scoped = list_bot_approval_requests(
+            &store,
+            None,
+            None,
+            None,
+            51,
+            Some(&std::collections::BTreeSet::from([visible])),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scoped.len(), expected);
+    }
 
     // Simulate an orphaned bot subtype encountered when opening a corrupt store.
     {
@@ -544,7 +560,7 @@ async fn live_sqlite_store_reads_fail_corrupt_on_invalid_filtered_state_and_cros
             .unwrap();
     }
     assert!(matches!(
-        list_bot_approval_requests(&store, Some(&bot1_id), Some(&ws1_id), None, 51).await,
+        list_bot_approval_requests(&store, Some(&bot1_id), Some(&ws1_id), None, 51, None).await,
         Err(StoreFailure::Corrupt { .. })
     ));
 }

@@ -4,9 +4,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use collaboration_central_conformance::{
     ConformanceResult as Result, session_link_scenarios, signin_fixtures as signed,
 };
-pub use collaboration_central_core::{
-    FixtureApprovalAnswer, FixtureApprovalDecision, SignInTrustSettings,
-};
+pub use collaboration_central_core::{FixtureApprovalDecision, SignInTrustSettings};
 use fleet_contracts::ProvisionOrganization;
 use fleet_contracts::{DeviceLoginDecision, MachineTokenDecision};
 use fleet_identity_protocol::{EnrollmentId, OrganizationId};
@@ -19,6 +17,25 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 mod machine_grants;
+mod root_owner;
+pub use root_owner::RootOwner;
+#[cfg(test)]
+#[path = "test_support_test.rs"]
+mod tests;
+
+/// The fixture's private sign-in socket, one byte under [`socket_root`].
+pub const SIGNIN_SOCKET: &str = "s";
+
+/// A fixture root whose Unix socket paths stay under Darwin's 104-byte
+/// `sun_path` (103 bytes plus the terminating NUL) when `TMPDIR` is a deep
+/// task-owned directory: no prefix and four random characters, so a socket
+/// directly under it adds only `/<4>/s`, 7 bytes, to `TMPDIR`.
+pub fn socket_root() -> Result<tempfile::TempDir> {
+    Ok(tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(4)
+        .tempdir()?)
+}
 
 /// The enrolled machine on the fixture organization link.
 pub const MACHINE_LINK_FIXTURE_MACHINE: &str = "019f0000-0000-7000-8000-00000000ce01";
@@ -110,9 +127,7 @@ async fn open_machine_link_fixture(
     clock: Arc<ManualClock>,
     fixture_link_calls: bool,
 ) -> Result<MachineLinkFixture> {
-    let root = tempfile::Builder::new()
-        .prefix("workspace-link-")
-        .tempdir()?;
+    let root = socket_root()?;
     let now_seconds = clock.utc_now().timestamp();
     let keys = signed::SignInKeys::start().await?;
     let host = open_host(root.path(), clock.clone(), &keys, fixture_link_calls).await?;
@@ -138,7 +153,7 @@ async fn open_machine_link_fixture(
     };
     let token =
         mint_enrolled_machine_token(&host, &organization, &enrollment_id, now_seconds).await?;
-    let signin_socket = root.path().join("signin.sock");
+    let signin_socket = root.path().join(SIGNIN_SOCKET);
     let listener =
         tokio::net::TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).await?;
     let address = listener.local_addr()?;
@@ -271,6 +286,20 @@ impl MachineLinkFixture {
         }
         let listener = tokio::net::TcpListener::bind(self.address).await?;
         self.served = Some(ServedLink::serve(self.host.clone(), listener));
+        Ok(())
+    }
+
+    /// Stops serving both links and closes every store, leaving the files under
+    /// [`Self::root_path`] for another process to own. [`Self::restart_host`]
+    /// opens them here again.
+    pub async fn release_stores(&mut self) -> Result<()> {
+        if let Some(served) = self.served.take() {
+            served.stop().await?;
+        }
+        if let Some(signin) = self.signin_link.take() {
+            signin.shutdown().await?;
+        }
+        self.host.close().await;
         Ok(())
     }
 

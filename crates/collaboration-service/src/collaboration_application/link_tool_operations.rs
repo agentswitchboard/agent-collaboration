@@ -417,6 +417,7 @@ fn admission_refusal(refusal: MessageToolRefusal) -> LinkRefusal {
         }
         MessageToolRefusal::InvalidCaller
         | MessageToolRefusal::InvalidAddress
+        | MessageToolRefusal::RouterServiceIdAddress
         | MessageToolRefusal::InvalidBody
         | MessageToolRefusal::InvalidRequestId
         | MessageToolRefusal::InvalidArguments

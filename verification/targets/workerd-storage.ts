@@ -35,6 +35,8 @@ export interface WorkerdBundle {
   readonly textBindings: Readonly<Record<string, string>>;
   readonly c2Witness?: C2WitnessRecorder;
   readonly c2OrdinaryAcceptProbe?: boolean;
+  /** Bound as `TEST_APPROVAL_CRASH_CUT`, where the approval witness holds a crash cut. */
+  readonly approvalCrashCut?: V4FetchHandler;
 }
 
 const jwksMappingSchema = z
@@ -130,6 +132,8 @@ export const workerdSignInPlanSchema = z
     textBindings: z.record(z.string(), z.string()),
     jwksFixtureUrl: z.string().optional(),
     publicTrapJwks: z.json().optional(),
+    /** Binds the statement-batch crash-cut barrier and reports the workerd process. */
+    approvalCrashCut: z.literal(true).optional(),
   })
   .strict();
 
@@ -168,6 +172,7 @@ export const workerdBridgeCommandSchema = z.union([
     })
     .strict(),
   z.object({ setExternalTimeMs: workerdLauncherTimeSchema }).strict(),
+  z.object({ crashCutContinue: z.literal(true) }).strict(),
 ]);
 
 // Row contents are owned and validated by Rust; the bridge relays opaque JSON.
@@ -249,9 +254,12 @@ function workerOptions(bundle: WorkerdBundle): V4WorkerOptions {
     ],
     bindings: { ...bundle.textBindings },
     durableObjects,
-    ...(bundle.c2Witness === undefined
-      ? {}
-      : { serviceBindings: { TEST_C2_WITNESS: bundle.c2Witness.deliver } }),
+    serviceBindings: {
+      ...(bundle.c2Witness === undefined ? {} : { TEST_C2_WITNESS: bundle.c2Witness.deliver }),
+      ...(bundle.approvalCrashCut === undefined
+        ? {}
+        : { TEST_APPROVAL_CRASH_CUT: bundle.approvalCrashCut }),
+    },
     outboundService: (): never => {
       throw new Error("unexpected external workerd fetch");
     },

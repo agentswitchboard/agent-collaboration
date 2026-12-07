@@ -1,20 +1,33 @@
 //! Signed-in Owner intake for `CentralCall::CreateSession` on the Person WebSocket.
 //!
+//! The witness is the Owner-only `JoinAnyWorkspace` (`workspace-collaboration/DEL-04`);
+//! the dispatcher then requires an active membership with `UseMachines` in the
+//! requested workspace and binds it into the create grant. An Owner who is not
+//! such a member is refused `NotPermitted`, like any caller without the witness.
+//!
 //! Releases Central's organization turn before awaiting `CallMac(CreateSession)` so the target
-//! Mac's `RegisterFleetSession` callback can enter Central without deadlock.
+//! Mac's `RegisterFleetSession` callback can enter Central without deadlock. After the
+//! target registers, the reply is handed off under a fresh turn only if the caller still
+//! stands (`data-and-access-spec` DA-R5): a stale Person link reconnects, and a membership
+//! removed, or removed and re-added, since the grant was minted is refused `NotPermitted`.
+//! The registered session stays committed either way.
 
 use central_link_protocol::{
     CentralLinkRpc, CorrelationId, LinkCallRefusal, TypedCallResult,
-    session_create_rpc::{CreateRemoteSessionRequest, CreateSessionRpc},
+    session_create_rpc::{CreateRemoteSessionReply, CreateRemoteSessionRequest, CreateSessionRpc},
 };
 use central_person_link::PersonSocketAttachment;
 use central_storage::StoreFailure;
-use fleet_identity_protocol::OrganizationId;
+use fleet_identity_protocol::{OrganizationId, UnixMillis};
 use fleet_rpc::Envelope;
-use fleet_runtime_ports::{CentralStore, WorkspaceStores};
+use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
 use fleet_signin::FleetPermission;
+use workspace_model::workspace_membership::WorkspacePermission;
 
-use crate::WorkspaceRuntime;
+use crate::workspace_governance_store::workspace_access::active_generation_granting;
+use crate::{
+    OwnerCreateAuthority, PersonCreateSessionOutcome, PersonCreatedSession, WorkspaceRuntime,
+};
 
 use super::{PersonLinkReply, person_call_reply};
 
@@ -25,6 +38,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         correlation: CorrelationId,
         request: Envelope<OrganizationId, CreateRemoteSessionRequest>,
     ) -> Result<PersonLinkReply, StoreFailure> {
+        let not_permitted = || {
+            Ok(person_call_reply(
+                correlation.clone(),
+                TypedCallResult::Refused {
+                    reason: LinkCallRefusal::NotPermitted,
+                },
+            ))
+        };
         // Verify live Person link floors under a brief turn, then drop the turn before
         // dispatching `CallMac(CreateSession)` to the target Mac.
         let turn = self.execution.take_central_turn().await;
@@ -37,15 +58,17 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         if request.target != *connection.organization()
             || !connection.client_type().allows_approval()
-            || !connection.permits(FleetPermission::DecideApproval)
+            || !connection.permits(FleetPermission::JoinAnyWorkspace)
         {
-            return Ok(person_call_reply(
-                correlation,
-                TypedCallResult::Refused {
-                    reason: LinkCallRefusal::NotPermitted,
-                },
-            ));
+            return not_permitted();
         }
+        let authority = OwnerCreateAuthority {
+            person_id: connection.person().clone(),
+            organization_revision: connection.organization_revision(),
+            person_revision: connection.person_revision(),
+            valid_until_ms: UnixMillis::try_from(connection.effective_valid_until_ms())
+                .map_err(|_| corrupt("person_link.effective_valid_until_ms"))?,
+        };
         drop(turn);
 
         let Some(dispatcher) = self.link_call_dispatcher.as_deref() else {
@@ -56,21 +79,74 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 },
             ));
         };
-        let result = match dispatcher
-            .dispatch_person_create_session(&request.target, request.body)
+        let body = match dispatcher
+            .dispatch_person_create_session(&request.target, authority, request.body)
             .await
         {
-            Ok(body) => TypedCallResult::Answered {
+            Ok(PersonCreateSessionOutcome::Created(created)) => {
+                match self.hand_off_created_session(connection, created).await? {
+                    CreatedHandoff::Disclose(body) => body,
+                    CreatedHandoff::Reconnect => return Ok(PersonLinkReply::Reconnect),
+                    CreatedHandoff::NotPermitted => return not_permitted(),
+                }
+            }
+            Ok(PersonCreateSessionOutcome::Refused(reason)) => {
+                CreateRemoteSessionReply::Refused { reason }
+            }
+            Ok(PersonCreateSessionOutcome::NotPermitted) => return not_permitted(),
+            Err(StoreFailure::AnswerLost) => return Err(StoreFailure::AnswerLost),
+            Err(_) => {
+                return Ok(person_call_reply(
+                    correlation,
+                    TypedCallResult::Refused {
+                        reason: LinkCallRefusal::CentralFault,
+                    },
+                ));
+            }
+        };
+        Ok(person_call_reply(
+            correlation,
+            TypedCallResult::Answered {
                 reply: CreateSessionRpc::reply(Envelope {
                     target: request.target,
                     body,
                 }),
             },
-            Err(StoreFailure::AnswerLost) => return Err(StoreFailure::AnswerLost),
-            Err(_) => TypedCallResult::Refused {
-                reason: LinkCallRefusal::CentralFault,
-            },
-        };
-        Ok(person_call_reply(correlation, result))
+        ))
     }
+
+    /// DA-R5 final handoff: under one fresh turn, the caller's Person link must
+    /// still be current and the exact membership incarnation the grant was
+    /// minted under must still be active with `UseMachines`.
+    async fn hand_off_created_session(
+        &self,
+        connection: &PersonSocketAttachment,
+        created: PersonCreatedSession,
+    ) -> Result<CreatedHandoff, StoreFailure> {
+        let _turn = self.execution.take_central_turn().await;
+        if self.current_person_link_floors(connection).await?.is_none() {
+            return Ok(CreatedHandoff::Reconnect);
+        }
+        let current = active_generation_granting(
+            self.execution.statement_host(),
+            connection.organization().as_str(),
+            &created.workspace_id,
+            connection.person(),
+            WorkspacePermission::UseMachines,
+        )
+        .await?;
+        if current != Some(created.membership_generation) {
+            return Ok(CreatedHandoff::NotPermitted);
+        }
+        Ok(CreatedHandoff::Disclose(created.into_reply()))
+    }
+}
+
+/// What the final handoff lets the caller learn about a registered session.
+enum CreatedHandoff {
+    Disclose(CreateRemoteSessionReply),
+    /// The Person link no longer stands; it reconnects and learns nothing.
+    Reconnect,
+    /// The membership the grant was minted under is gone or replaced.
+    NotPermitted,
 }
