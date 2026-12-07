@@ -472,6 +472,67 @@ fn an_empty_expansion_is_dropped_only_from_a_wholly_unquoted_word() {
     assert!(reason.contains(UNREADABLE), "{dropped}: {reason}");
 }
 
+/// Rule 4 (the Reviewer's re-review of 1ccefe7ac): getline's target may span
+/// lines inside its brackets, and a backslash-newline continues the line
+/// before its `<`, as awk reads them. A multiline target reading standard
+/// input stays quiet; a continued `<` still names its file, or asks when
+/// that isn't a plain string.
+#[test]
+fn awk_getline_reads_multiline_targets_and_continued_lines_as_awk_does() {
+    // Arrange
+    let rig = rig();
+    let marker = rig.outside.join("marker").display().to_string();
+    let multiline_stdin = "printf 'ok\\n' | awk '{ getline a[1,\n2]; print a[1,2] }'";
+    let continued_file = format!("awk 'BEGIN {{ getline \\\n< \"{marker}\" }}'");
+    let continued_variable = "awk 'BEGIN { getline x \\\n< f }'";
+
+    // Act
+    let stdin = answered_in(&rig, &rig.inside, multiline_stdin);
+    let file = ask_reason(&rig, &rig.inside, &continued_file);
+    let variable = ask_reason(&rig, &rig.inside, continued_variable);
+
+    // Assert
+    assert_eq!(stdin, Answered::Nothing, "{multiline_stdin}");
+    assert!(
+        file.contains(&marker) && file.contains(OUTSIDE_THE_ROOTS),
+        "{continued_file}: {file}"
+    );
+    assert!(
+        variable.contains(UNREADABLE),
+        "{continued_variable}: {variable}"
+    );
+}
+
+/// Rules 1 and 5 (the Reviewer's re-review of 1ccefe7ac): a `--flag=~/value`
+/// is taken as a path under home only when its `~` was written unquoted; a
+/// single-, double- or backslash-quoted `~` is the literal text the program
+/// receives.
+#[test]
+fn a_tilde_after_an_option_equals_means_home_only_when_unquoted() {
+    // Arrange
+    let rig = rig();
+    let home_word = rig.home.join("word").display().to_string();
+    let quoted = [
+        "printf '%s\\n' '--label=~/word'",
+        "printf '%s\\n' \"--label=~/word\"",
+        "printf '%s\\n' --label=\\~/word",
+    ];
+    let bare = "printf '%s\\n' --label=~/word";
+
+    // Act
+    let quoted_answers = quoted.map(|command| (command, answered_in(&rig, &rig.inside, command)));
+    let reason = ask_reason(&rig, &rig.inside, bare);
+
+    // Assert
+    for (command, answered) in quoted_answers {
+        assert_eq!(answered, Answered::Nothing, "no answer: {command}");
+    }
+    assert!(
+        reason.contains(&home_word) && reason.contains(OUTSIDE_THE_ROOTS),
+        "{bare}: {reason}"
+    );
+}
+
 /// Rule 2 (the Reviewer's finding 4 on aa1210509): an unquoted heredoc joins
 /// a backslash-newline before it looks for its delimiter and expands a line;
 /// a quoted one keeps both lines, so the same text never ends it.

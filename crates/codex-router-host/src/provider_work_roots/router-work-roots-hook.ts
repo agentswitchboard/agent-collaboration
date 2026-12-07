@@ -47,8 +47,10 @@ type Quoting = "bare" | "double" | "single" | "escaped";
 /// was written in, so a variable name never runs on across a quote.
 type WordCharacter = { readonly character: string; readonly quoting: Quoting; readonly segment: number };
 type ShellWord = readonly WordCharacter[];
-/// One argument a program receives: its word after the shell's expansions.
-type Argument = { readonly text: string };
+/// One argument a program receives: its word after the shell's expansions,
+/// and whether a `~` right after its first `=` was written unquoted (only
+/// then may a --flag=~/value be taken as a path under home).
+type Argument = { readonly text: string; readonly bareTildeAfterEquals: boolean };
 /// One shell token: a word, a command separator, or a redirection operator
 /// (the file-descriptor number written before it dropped). A word is
 /// `quoted` when any quote or backslash was written in it, even one that
@@ -74,7 +76,7 @@ type Heredoc = { readonly delimiter: string; readonly expands: boolean; readonly
 /// What a program does with one of its words. `sed-script-if-bsd` is the
 /// script BSD sed runs when it took the word before as `-i`'s backup suffix.
 type WordRole = "path" | "data" | "sed-script" | "sed-script-if-bsd" | "awk-program";
-type JudgedWord = { readonly role: WordRole; readonly text: string };
+type JudgedWord = { readonly role: WordRole; readonly argument: Argument };
 /// What an option's value is to its program.
 type OptionValue =
   | "path" | "data" | "pattern" | "pattern-file" | "script" | "script-file" | "program" | "program-file" | "suffix";
@@ -260,20 +262,23 @@ function commandPaths(command: SimpleCommand): string[] {
   // Every word is expanded before any program reads it, so each argument is
   // judged as the program receives it, options included. A wholly unquoted
   // word that expands to nothing is dropped, shifting the arguments after it.
-  const [program, ...args] = command.words.map(({ characters, quoted }) => {
+  const [program, ...args] = command.words.map(({ characters, quoted }): Argument => {
     const text = expandWord(characters, true);
     if (text === "" && !quoted) unreadable("an unquoted expansion that leaves no word");
-    return text;
+    const equals = characters.findIndex(({ character }) => character === "=");
+    const afterEquals = equals < 0 ? undefined : characters[equals + 1];
+    return { text, bareTildeAfterEquals: afterEquals?.character === "~" && afterEquals.quoting === "bare" };
   });
   if (program === undefined) return paths;
-  const addPath = (text: string): void => {
-    const candidate = pathCandidate(text);
+  const addPath = (argument: Argument): void => {
+    const candidate = pathCandidate(argument);
     if (candidate !== undefined) paths.push(candidate);
   };
   // A command named by a path is still a path it runs.
-  if (program.includes("/")) addPath(program);
-  for (const { role, text } of programWords(basename(program), args.map((text) => ({ text })))) {
-    if (role === "path") addPath(text);
+  if (program.text.includes("/")) addPath(program);
+  for (const { role, argument } of programWords(basename(program.text), args)) {
+    const { text } = argument;
+    if (role === "path") addPath(argument);
     else if (role === "sed-script") paths.push(...sedScriptFiles(text));
     else if (role === "awk-program") paths.push(...awkProgramFiles(text));
     else if (role === "sed-script-if-bsd") {
@@ -350,10 +355,10 @@ function searchWords(parsed: ParsedArguments): JudgedWord[] {
     parsed.flags.has("files") ||
     parsed.flags.has("type-list");
   return [
-    ...parsed.values.map(({ kind, argument }) => ({ role: OPTION_VALUE_ROLES[kind], text: argument.text })),
-    ...parsed.operands.map(({ text }, position): JudgedWord => ({
+    ...parsed.values.map(({ kind, argument }) => ({ role: OPTION_VALUE_ROLES[kind], argument })),
+    ...parsed.operands.map((argument, position): JudgedWord => ({
       role: position === 0 && !patternGiven ? "data" : "path",
-      text,
+      argument,
     })),
   ];
 }
@@ -361,21 +366,24 @@ function searchWords(parsed: ParsedArguments): JudgedWord[] {
 /// sed and awk: the first operand is the script unless an option gave one;
 /// the other operands are paths.
 function scriptWords(parsed: ParsedArguments, scriptRole: "sed-script" | "awk-program"): JudgedWord[] {
-  const judged: JudgedWord[] = parsed.values.map(({ kind, argument }) => ({
-    role: OPTION_VALUE_ROLES[kind],
-    text: argument.text,
-  }));
+  const judged: JudgedWord[] = parsed.values.map(({ kind, argument }) => ({ role: OPTION_VALUE_ROLES[kind], argument }));
   const scriptGiven = parsed.values.some(({ kind }) => OPTION_VALUE_ROLES[kind] === scriptRole || kind.endsWith("-file"));
   const [first, ...rest] = parsed.operands;
   if (scriptGiven || first === undefined) return [...judged, ...parsed.operands.map(asPath)];
-  judged.push({ role: scriptRole, text: first.text }, ...rest.map(asPath));
+  judged.push({ role: scriptRole, argument: first }, ...rest.map(asPath));
   if (parsed.unclaimedSuffix === first && rest[0] !== undefined)
-    judged.push({ role: "sed-script-if-bsd", text: rest[0].text });
+    judged.push({ role: "sed-script-if-bsd", argument: rest[0] });
   return judged;
 }
 
-function asPath({ text }: Argument): JudgedWord {
-  return { role: "path", text };
+function asPath(argument: Argument): JudgedWord {
+  return { role: "path", argument };
+}
+
+/// The part of an option argument after one of its characters, as its own
+/// value: no tilde in it was written right after an `=` of its own word.
+function optionValue(text: string): Argument {
+  return { text, bareTildeAfterEquals: false };
 }
 
 /// Splits a program's arguments into option values, operands and bare long
@@ -402,7 +410,7 @@ function parseArguments(args: readonly Argument[], grammar: OptionGrammar): Pars
       const equals = text.indexOf("=");
       const name = text.slice(2, equals < 0 ? undefined : equals);
       const kind = grammar.long.get(name) ?? (equals < 0 ? undefined : grammar.longAttached.get(name));
-      if (equals >= 0) values.push({ kind: kind ?? "path", argument: { text: text.slice(equals + 1) } });
+      if (equals >= 0) values.push({ kind: kind ?? "path", argument: optionValue(text.slice(equals + 1)) });
       else if (kind !== undefined) takeNext(kind);
       else flags.add(name);
     } else {
@@ -410,8 +418,8 @@ function parseArguments(args: readonly Argument[], grammar: OptionGrammar): Pars
       while (at < text.length && !grammar.short.has(text[at])) at += 1;
       const kind = grammar.short.get(text[at] ?? "");
       if (kind === undefined) {
-        if (text.includes("=")) values.push({ kind: "path", argument: { text: text.slice(text.indexOf("=") + 1) } });
-      } else if (at + 1 < text.length) values.push({ kind, argument: { text: text.slice(at + 1) } });
+        if (text.includes("=")) values.push({ kind: "path", argument: optionValue(text.slice(text.indexOf("=") + 1)) });
+      } else if (at + 1 < text.length) values.push({ kind, argument: optionValue(text.slice(at + 1)) });
       else if (kind !== "suffix") takeNext(kind);
       // A bare -i takes the next argument as its backup suffix only when it
       // is empty or starts with a dot (BSD sed's `-i ''` and `-i .bak`).
@@ -423,13 +431,15 @@ function parseArguments(args: readonly Argument[], grammar: OptionGrammar): Pars
 }
 
 /// An expanded argument judged as a path; the value of a --flag=value
-/// argument counts (with a leading `~` taken as home). A bare name is a path
-/// in the working folder; a glob is judged by the folder it searches.
-function pathCandidate(text: string): string | undefined {
-  const optionValue = text.startsWith("-") && text.includes("=");
-  let value = optionValue ? text.slice(text.indexOf("=") + 1) : text;
+/// argument counts, with a leading `~` taken as home only when it was
+/// written unquoted. A bare name is a path in the working folder; a glob is
+/// judged by the folder it searches.
+function pathCandidate({ text, bareTildeAfterEquals }: Argument): string | undefined {
+  const flagValue = text.startsWith("-") && text.includes("=");
+  let value = flagValue ? text.slice(text.indexOf("=") + 1) : text;
   if (value === "" || value.includes("://")) return undefined;
-  if (optionValue && (value === "~" || value.startsWith("~/"))) value = homedir() + value.slice(1);
+  if (flagValue && bareTildeAfterEquals && (value === "~" || value.startsWith("~/")))
+    value = homedir() + value.slice(1);
   const glob = value.search(/[*?[]/);
   return glob < 0 ? value : dirname(value.slice(0, glob) + "x");
 }
@@ -860,10 +870,15 @@ function awkString(program: string, start: number): AwkString {
   unreadable("an unterminated awk string");
 }
 
+/// Skips awk blanks from `start`, including a backslash-newline, which
+/// continues the line, as the main scanner does.
 function skipAwkBlanks(program: string, start: number): number {
   let at = start;
-  while (program[at] === " " || program[at] === "\t") at += 1;
-  return at;
+  for (;;) {
+    if (program[at] === " " || program[at] === "\t") at += 1;
+    else if (program[at] === "\\" && program[at + 1] === "\n") at += 2;
+    else return at;
+  }
 }
 
 /// The file a `getline` (ending just before `start`) reads by its input
@@ -900,11 +915,14 @@ function awkGetlineTargetEnd(program: string, start: number): number {
 }
 
 /// The index just past the `close` matching the `open` at `start`, skipping
-/// strings. Throws when it isn't closed on the same line.
+/// strings and comments; newlines inside the brackets are part of them (awk
+/// continues a subscript or a parenthesized expression across lines). Throws
+/// when it is never closed.
 function awkBalancedEnd(program: string, start: number, open: string, close: string): number {
   let depth = 0;
-  for (let at = start; at < program.length && program[at] !== "\n"; at += 1) {
+  for (let at = start; at < program.length; at += 1) {
     if (program[at] === '"') at = awkString(program, at).end - 1;
+    else if (program[at] === "#") while (at + 1 < program.length && program[at + 1] !== "\n") at += 1;
     else if (program[at] === open) depth += 1;
     else if (program[at] === close) {
       depth -= 1;
