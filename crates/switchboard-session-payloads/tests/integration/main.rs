@@ -12,14 +12,17 @@ use workspace_ids::{SessionId, SessionIdError, SessionRef};
 mod contract_artifacts;
 mod contract_item_fixtures;
 mod contract_manifest;
+mod contract_refusals;
 mod contract_schema;
 mod contract_schema_semantics;
 mod item_actions;
+mod item_cut_text;
 mod item_examples;
 mod item_money;
 mod item_numbers;
 mod item_schema;
 mod item_strictness;
+mod reserved_seams;
 
 const MACHINE_ID: &str = "01890f2e-7b4c-7cc0-98c4-000000000001";
 const OPERATION_ID: &str = "01890f2e-7b4c-7cc0-98c4-000000000002";

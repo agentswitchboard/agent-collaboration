@@ -1,7 +1,7 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 59] = [
+const LAYER_POLICY: [(&str, &[&str]); 60] = [
     ("workspace-ids", &[]),
     (
         "workspace-model",
@@ -458,6 +458,11 @@ const LAYER_POLICY: [(&str, &[&str]); 59] = [
         ],
     ),
     session_owner_layers::SESSION_REGISTRATION,
+    // The read contract's version policy sits directly above the types it downgrades.
+    (
+        "switchboard-session-read-version",
+        &["switchboard-session-payloads"],
+    ),
     (
         "codex-router-host",
         &[

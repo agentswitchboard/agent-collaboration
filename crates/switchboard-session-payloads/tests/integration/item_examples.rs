@@ -1,20 +1,12 @@
 use serde_json::json;
 use switchboard_session_payloads::{
-    AssistantBody, BoundedText, FileChange, FileChangeKind, FileDiff, FileLocation, GroupPlace,
-    Item, ItemBody, PlanEntry, PlanEntryPriority, PlanEntryState, RawInput, SessionBody,
-    ToolAction, ToolCall, ToolKind, ToolState, UsageAmount, UsageMetric, UsageReading, UsageScope,
-    UserBody,
+    AssistantBody, FileChange, FileChangeKind, FileDiff, FileLocation, GroupPlace, Item, ItemBody,
+    PlanEntry, PlanEntryPriority, PlanEntryState, RawInput, SessionBody, ToolAction, ToolCall,
+    ToolKind, ToolState, UsageAmount, UsageMetric, UsageReading, UsageScope,
 };
 
 use super::assert_wire_normalized;
-use super::contract_item_fixtures::{fixture_time, item_scenarios};
-
-fn bounded(text: &str, cut: bool) -> BoundedText {
-    BoundedText {
-        text: text.into(),
-        cut,
-    }
-}
+use super::contract_item_fixtures::{cut, fixture_time, item_scenarios, user_message, whole};
 
 fn assistant(id: &str, order: u64, group_id: &str, group_order: u64, body: AssistantBody) -> Item {
     Item {
@@ -40,28 +32,29 @@ fn call(kind: ToolKind, action: ToolAction, state: ToolState) -> ToolCall {
         action,
         state,
         locations: vec![],
+        omitted_locations: None,
     }
 }
 
 item_scenarios! {
     fn completed_shell_keeps_command_folder_output_and_success(examples) {
         examples.check("shell-completed",
-            r#"{"sourceName":"exec","kind":"execute","title":"Show directory","action":{"kind":"shell","command":"pwd","folder":"/work"},"state":{"kind":"completed","output":{"text":"/work","cut":false},"exitCode":0},"locations":[{"path":"src/lib.rs","line":5}]}"#,
+            r#"{"sourceName":"exec","kind":"execute","title":{"text":"Show directory","cut":false},"action":{"kind":"shell","command":{"text":"pwd","cut":false},"folder":"/work"},"state":{"kind":"completed","output":{"text":"/work","cut":false},"exitCode":0},"locations":[{"path":{"text":"src/lib.rs","cut":false},"line":5}]}"#,
             ToolCall {
                 source_name: Some("exec".into()),
-                title: Some("Show directory".into()),
+                title: Some(whole("Show directory")),
                 locations: vec![FileLocation {
-                    path: "src/lib.rs".into(),
+                    path: whole("src/lib.rs"),
                     line: Some(5),
                 }],
                 ..call(
                     ToolKind::Execute,
                     ToolAction::Shell {
-                        command: "pwd".into(),
+                        command: whole("pwd"),
                         folder: Some("/work".into()),
                     },
                     ToolState::Completed {
-                        output: Some(bounded("/work", false)),
+                        output: Some(whole("/work")),
                         exit_code: Some(0),
                     },
                 )
@@ -158,29 +151,29 @@ item_scenarios! {
             "tool-running",
             r#"{"kind":"running","outputSoFar":{"text":"checked","cut":false}}"#,
             ToolState::Running {
-                output_so_far: Some(bounded("checked", false)),
+                output_so_far: Some(whole("checked")),
             },
         );
         examples.check("tool-failed",
             r#"{"kind":"failed","output":{"text":"details","cut":false},"exitCode":17,"message":{"text":"failure","cut":false}}"#,
             ToolState::Failed {
-                output: Some(bounded("details", false)),
+                output: Some(whole("details")),
                 exit_code: Some(17),
-                message: Some(bounded("failure", false)),
+                message: Some(whole("failure")),
             },
         );
         examples.check(
             "tool-declined",
             r#"{"kind":"declined","message":{"text":"denied","cut":false}}"#,
             ToolState::Declined {
-                message: Some(bounded("denied", false)),
+                message: Some(whole("denied")),
             },
         );
         examples.check(
             "completed-error-text",
             r#"{"kind":"completed","output":{"text":"Error: fixture","cut":false}}"#,
             ToolState::Completed {
-                output: Some(bounded("Error: fixture", false)),
+                output: Some(whole("Error: fixture")),
                 exit_code: None,
             },
         );
@@ -201,23 +194,101 @@ item_scenarios! {
             "output-empty",
             r#"{"kind":"completed","output":{"text":"","cut":false}}"#,
             ToolState::Completed {
-                output: Some(bounded("", false)),
+                output: Some(whole("")),
                 exit_code: None,
             },
         );
         examples.check(
             "output-cut",
-            r#"{"kind":"completed","output":{"text":"prefix","cut":true}}"#,
+            r#"{"kind":"completed","output":{"text":"prefix","cut":true,"fullBytes":"655360"}}"#,
             ToolState::Completed {
-                output: Some(bounded("prefix", true)),
+                output: Some(cut("prefix", 655_360)),
                 exit_code: None,
+            },
+        );
+    }
+
+    fn cut_text_cut_diffs_and_counted_locations_say_how_big_they_were(examples) {
+        examples.check(
+            "message-cut",
+            r#"{"kind":"message","text":{"text":"first part and last part","cut":true,"fullBytes":"409600"}}"#,
+            AssistantBody::Message {
+                text: cut("first part and last part", 409_600),
+            },
+        );
+        examples.check(
+            "thinking-cut",
+            r#"{"kind":"thinking","text":{"text":"start of thought","cut":true,"fullBytes":"360448"}}"#,
+            AssistantBody::Thinking {
+                text: cut("start of thought", 360_448),
+            },
+        );
+        examples.check("shell-command-title-and-locations-cut",
+            r#"{"kind":"execute","title":{"text":"Run the long","cut":true,"fullBytes":"2048"},"action":{"kind":"shell","command":{"text":"echo start","cut":true,"fullBytes":"20480"}},"state":{"kind":"pending"},"locations":[{"path":{"text":"src/a.rs","cut":false}},{"path":{"text":"deep/","cut":true,"fullBytes":"5000"},"line":3}],"omittedLocations":"37"}"#,
+            ToolCall {
+                title: Some(cut("Run the long", 2048)),
+                locations: vec![
+                    FileLocation {
+                        path: whole("src/a.rs"),
+                        line: None,
+                    },
+                    FileLocation {
+                        path: cut("deep/", 5000),
+                        line: Some(3),
+                    },
+                ],
+                omitted_locations: Some(37.into()),
+                ..call(
+                    ToolKind::Execute,
+                    ToolAction::Shell {
+                        command: cut("echo start", 20_480),
+                        folder: None,
+                    },
+                    ToolState::Pending,
+                )
+            },
+        );
+        examples.check("file-diff-cut",
+            r#"{"kind":"fileChange","changes":[{"path":"small.txt","change":{"kind":"changed"},"diff":{"kind":"unifiedPatch","patch":"-a\n+b"}},{"path":"large.txt","change":{"kind":"changed"},"diff":{"kind":"cut","bytes":"262144"}}]}"#,
+            ToolAction::FileChange {
+                changes: vec![
+                    FileChange {
+                        path: "small.txt".into(),
+                        change: FileChangeKind::Changed,
+                        diff: Some(FileDiff::UnifiedPatch {
+                            patch: "-a\n+b".into(),
+                        }),
+                    },
+                    FileChange {
+                        path: "large.txt".into(),
+                        change: FileChangeKind::Changed,
+                        diff: Some(FileDiff::Cut {
+                            bytes: 262_144.into(),
+                        }),
+                    },
+                ],
+            },
+        );
+        examples.check("oversized-notice",
+            r#"{"id":"item-big","turn":"turn-a","order":"7","firstSeenAtMs":1700000000000,"body":{"kind":"session","body":{"kind":"oversizedNotice","originalKind":"toolCall","fullBytes":"524288"}}}"#,
+            Item {
+                id: "item-big".parse().unwrap(),
+                turn: Some("turn-a".parse().unwrap()),
+                order: 7.into(),
+                first_seen_at_ms: fixture_time(),
+                body: ItemBody::Session {
+                    body: SessionBody::OversizedNotice {
+                        original_kind: "toolCall".into(),
+                        full_bytes: 524_288.into(),
+                    },
+                },
             },
         );
     }
 
     fn assistant_items_keep_their_group_and_a_tool_only_group_is_self_contained(examples) {
         examples.check("two-assistant-groups",
-            r#"[{"id":"item-a","turn":"turn-a","order":"1","firstSeenAtMs":1700000000000,"body":{"kind":"assistant","group":{"id":"group-a","order":"1"},"body":{"kind":"message","text":"hello"}}},{"id":"item-b","turn":"turn-a","order":"3","firstSeenAtMs":1700000000000,"body":{"kind":"assistant","group":{"id":"group-b","order":"2"},"body":{"kind":"thinking","text":"next"}}}]"#,
+            r#"[{"id":"item-a","turn":"turn-a","order":"1","firstSeenAtMs":1700000000000,"body":{"kind":"assistant","group":{"id":"group-a","order":"1"},"body":{"kind":"message","text":{"text":"hello","cut":false}}}},{"id":"item-b","turn":"turn-a","order":"3","firstSeenAtMs":1700000000000,"body":{"kind":"assistant","group":{"id":"group-b","order":"2"},"body":{"kind":"thinking","text":{"text":"next","cut":false}}}}]"#,
             vec![
                 assistant(
                     "item-a",
@@ -225,7 +296,7 @@ item_scenarios! {
                     "group-a",
                     1,
                     AssistantBody::Message {
-                        text: "hello".into(),
+                        text: whole("hello"),
                     },
                 ),
                 assistant(
@@ -234,7 +305,7 @@ item_scenarios! {
                     "group-b",
                     2,
                     AssistantBody::Thinking {
-                        text: "next".into(),
+                        text: whole("next"),
                     },
                 ),
             ],
@@ -247,7 +318,11 @@ item_scenarios! {
                 "group-c",
                 4,
                 AssistantBody::ToolCall {
-                    call: call(ToolKind::Read, ToolAction::NotReported, ToolState::Pending),
+                    call: Box::new(call(
+                        ToolKind::Read,
+                        ToolAction::NotReported,
+                        ToolState::Pending,
+                    )),
                 },
             ),
         );
@@ -255,14 +330,26 @@ item_scenarios! {
 
     fn user_message_and_session_notice_have_no_group(examples) {
         examples.check("user-message",
-            r#"{"id":"item-a","turn":"turn-a","order":"0","firstSeenAtMs":1700000000000,"body":{"kind":"user","body":{"kind":"message","text":"go"}}}"#,
+            r#"{"id":"item-a","turn":"turn-a","order":"0","firstSeenAtMs":1700000000000,"body":{"kind":"user","body":{"kind":"message","text":{"text":"go","cut":false},"sender":""}}}"#,
             Item {
                 id: "item-a".parse().unwrap(),
                 turn: Some("turn-a".parse().unwrap()),
                 order: 0.into(),
                 first_seen_at_ms: fixture_time(),
                 body: ItemBody::User {
-                    body: UserBody::Message { text: "go".into() },
+                    body: user_message("go", ""),
+                },
+            },
+        );
+        examples.check("user-message-sender-filled",
+            r#"{"id":"item-s","turn":"turn-a","order":"8","firstSeenAtMs":1700000000000,"body":{"kind":"user","body":{"kind":"message","text":{"text":"go","cut":false},"sender":"fixture-sender"}}}"#,
+            Item {
+                id: "item-s".parse().unwrap(),
+                turn: Some("turn-a".parse().unwrap()),
+                order: 8.into(),
+                first_seen_at_ms: fixture_time(),
+                body: ItemBody::User {
+                    body: user_message("go", "fixture-sender"),
                 },
             },
         );
@@ -396,7 +483,7 @@ item_scenarios! {
                     input: RawInput::NotReported,
                 },
                 ToolState::Completed {
-                    output: Some(bounded("result", false)),
+                    output: Some(whole("result")),
                     exit_code: None,
                 },
             ),
@@ -409,7 +496,7 @@ item_scenarios! {
                     input: RawInput::NotReported,
                 },
                 ToolState::Failed {
-                    output: Some(bounded("details", false)),
+                    output: Some(whole("details")),
                     exit_code: None,
                     message: None,
                 },
