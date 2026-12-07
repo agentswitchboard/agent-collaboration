@@ -311,6 +311,7 @@ impl CollaborationRuntime {
                 },
             )?;
         let provider_delivery_route = message_routes.provider_route;
+        let host_text_routes = message_routes.host_text_routes;
         let session_delivery_router = Some(message_routes.router);
         let codex_recorder = crate::codex_conversation_recording_composition::recording_for_store(
             provider_store.as_ref(),
@@ -417,6 +418,7 @@ impl CollaborationRuntime {
                 provider_cache_warms: provider_cache_warms.clone(),
                 schedule_executor,
                 claude_code_sessions,
+                host_text_routes,
                 antigravity_conversations_directory,
                 mcp_tokens: std::sync::Arc::clone(&mcp_tokens),
             },
