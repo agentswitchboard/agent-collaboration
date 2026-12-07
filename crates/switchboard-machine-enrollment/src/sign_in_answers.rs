@@ -178,6 +178,13 @@ fn invalid_reason(error: &str) -> InvalidReason {
     }
 }
 
+/// Rate limiting and gateway or server outages that a later attempt can outlast.
+/// Sign-in or a proxy in front of it may answer these with any body (HTML, empty,
+/// oversized), so the status alone decides: the body is never read or decoded.
+pub(crate) const fn is_transient_status(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504)
+}
+
 pub fn decode_poll(status: u16, retry_after: Option<Duration>, body: &[u8]) -> PollAnswer {
     if status == 200 {
         return match decode_grant(body) {
@@ -187,26 +194,22 @@ pub fn decode_poll(status: u16, retry_after: Option<Duration>, body: &[u8]) -> P
             },
         };
     }
-    if status == 429 {
+    if is_transient_status(status) {
         return PollAnswer::Unavailable { retry_after };
     }
-    if !matches!(status, 400 | 503) {
+    if status != 400 {
         return PollAnswer::Invalid {
             reason: InvalidReason::UnexpectedStatus,
         };
     }
     match crate::response_object::from_json::<RefusalBody>(body) {
-        Ok(reply) => match (status, reply.error.as_str()) {
-            (400, "authorization_pending") => PollAnswer::Pending,
-            (400, "slow_down") => PollAnswer::SlowDown,
-            (400, "access_denied") => PollAnswer::Denied,
-            (400, "expired_token") => PollAnswer::Expired,
-            (503, "temporarily_unavailable") => PollAnswer::Unavailable { retry_after },
-            (400, error) => PollAnswer::Invalid {
+        Ok(reply) => match reply.error.as_str() {
+            "authorization_pending" => PollAnswer::Pending,
+            "slow_down" => PollAnswer::SlowDown,
+            "access_denied" => PollAnswer::Denied,
+            "expired_token" => PollAnswer::Expired,
+            error => PollAnswer::Invalid {
                 reason: invalid_reason(error),
-            },
-            _ => PollAnswer::Invalid {
-                reason: InvalidReason::UnexpectedStatus,
             },
         },
         Err(_) => PollAnswer::Invalid {

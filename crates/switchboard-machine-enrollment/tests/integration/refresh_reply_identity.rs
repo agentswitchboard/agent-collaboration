@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use switchboard_machine_enrollment::{
     AccessRequest, BindingGeneration, ConditionalWrite, CredentialStore, EnrollmentBinding,
@@ -7,7 +9,7 @@ use switchboard_machine_enrollment::{
 
 use super::scripted_sign_in::{
     ENROLLMENT_ID, INITIAL_REFRESH, ROTATED_ACCESS, ROTATED_REFRESH, Reply, ScriptStore,
-    SignInScript, machine_id, organization_id,
+    SignInScript, machine_id, organization_id, token_reply,
 };
 
 #[tokio::test]
@@ -70,6 +72,106 @@ async fn enrolled_store(script: &SignInScript) -> (ScriptStore, EnrollmentBindin
         Ok(ConditionalWrite::Applied)
     );
     (store, binding)
+}
+
+#[tokio::test]
+async fn transient_refresh_answers_back_off_without_latching_then_rotate() {
+    let mut script = SignInScript::token_responses([
+        Reply::new(
+            StatusCode::BAD_GATEWAY,
+            "<html>bad gateway</html>".to_owned(),
+        )
+        .after("9"),
+        Reply::new(StatusCode::TOO_MANY_REQUESTS, String::new()),
+        Reply::chunked(StatusCode::GATEWAY_TIMEOUT, vec!["<p>".repeat(24_000)]),
+        Reply::new(StatusCode::INTERNAL_SERVER_ERROR, "oops".to_owned()).after("0"),
+        token_reply(ROTATED_ACCESS, ROTATED_REFRESH),
+    ])
+    .await;
+    let (store, binding) = enrolled_store(&script).await;
+    let owner = script
+        .client
+        .refresh_owner(store.clone(), machine_id(), organization_id());
+    let unreachable = |seconds: Option<u64>| {
+        Err(LeaseUnavailable::SignInUnreachable {
+            retry_after: seconds.map(Duration::from_secs),
+        })
+    };
+
+    assert_eq!(
+        owner.lease(AccessRequest::Usable).await,
+        unreachable(Some(9))
+    );
+    // The named retry holds the next caller without another request.
+    assert_eq!(
+        owner.lease(AccessRequest::Usable).await,
+        unreachable(Some(9))
+    );
+    script
+        .clock
+        .advance(Duration::from_secs(9))
+        .expect("named retry");
+    // A 429 with no Retry-After, a 70 KiB gateway page and a zero retry each
+    // leave the next caller free to ask again: nothing latched.
+    for expected in [None, None, Some(0)] {
+        assert_eq!(
+            owner.lease(AccessRequest::Usable).await,
+            unreachable(expected)
+        );
+        assert_eq!(store.snapshot(), StoredEnrollment::Active(binding.clone()));
+    }
+    let lease = owner
+        .lease(AccessRequest::Usable)
+        .await
+        .expect("the next refresh rotates");
+    assert_eq!(lease.binding_generation.get(), 2);
+    assert!(matches!(
+        store.snapshot(),
+        StoredEnrollment::Active(rotated)
+            if rotated.credential.refresh_token.expose_secret() == ROTATED_REFRESH
+    ));
+    for _ in 0..5 {
+        script
+            .observations
+            .try_recv()
+            .expect("each attempted refresh")
+            .assert_refresh(INITIAL_REFRESH);
+    }
+    script.assert_exhausted();
+}
+
+#[tokio::test]
+async fn excluded_statuses_and_malformed_grants_latch_for_the_binding() {
+    for (reply, reason) in [
+        (
+            Reply::new(
+                StatusCode::NOT_IMPLEMENTED,
+                "<html>gateway</html>".to_owned(),
+            ),
+            InvalidReason::UnexpectedStatus,
+        ),
+        (
+            Reply::new(StatusCode::OK, "<html>not a grant</html>".to_owned()),
+            InvalidReason::MalformedAnswer,
+        ),
+    ] {
+        let mut script = SignInScript::token_responses([reply]).await;
+        let (store, binding) = enrolled_store(&script).await;
+        let owner = script
+            .client
+            .refresh_owner(store.clone(), machine_id(), organization_id());
+        let expected = Err(LeaseConfigurationFault::InvalidAnswer(reason).into());
+        assert_eq!(owner.lease(AccessRequest::Usable).await, expected);
+        // Latched: the same binding refuses again without asking Sign-in.
+        assert_eq!(owner.lease(AccessRequest::Usable).await, expected);
+        assert_eq!(store.snapshot(), StoredEnrollment::Active(binding));
+        script
+            .observations
+            .try_recv()
+            .expect("one refresh")
+            .assert_refresh(INITIAL_REFRESH);
+        script.assert_exhausted();
+    }
 }
 
 #[tokio::test]
