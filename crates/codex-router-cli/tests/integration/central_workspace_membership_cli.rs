@@ -153,17 +153,21 @@ fn the_compiled_cli_takes_only_a_members_page_next_object_as_the_cursor() {
         );
         assert!(output.stdout.is_empty(), "{refused}: {output:?}");
     }
-    // A valid `next` object parses and the command goes on to read its target.
+    // A valid `next` object parses and the command goes on past argument
+    // parsing: on macOS to read its target, elsewhere to the Keychain check.
     let accepted = members_after(
         home.path(),
         &format!(r#"{{"workspaceId":"{WORKSPACE}","membershipId":"{membership}"}}"#),
     )
     .expect("run signed Router CLI");
     let stderr = String::from_utf8_lossy(&accepted.stderr);
+    let after_parsing = if cfg!(target_os = "macos") {
+        "could not read the Fleet target file"
+    } else {
+        "Fleet credentials require the macOS login Keychain"
+    };
     assert!(!stderr.contains(CURSOR_REFUSAL), "{stderr}");
-    assert!(
-        stderr.contains("could not read the Fleet target file"),
-        "{stderr}"
-    );
+    assert!(stderr.contains(after_parsing), "{stderr}");
+    assert!(accepted.stdout.is_empty(), "{accepted:?}");
     assert_eq!(accepted.status.code(), Some(2), "{accepted:?}");
 }
