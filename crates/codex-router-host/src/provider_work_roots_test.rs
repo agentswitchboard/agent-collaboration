@@ -9,6 +9,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[path = "provider_work_roots_shell_reading_test.rs"]
+mod shell_reading;
+
 struct HookRig {
     _root: tempfile::TempDir,
     home: PathBuf,
@@ -54,10 +57,21 @@ impl Answered {
 /// Runs the Router's command for `roots` with `call` on stdin; returns what
 /// it printed.
 fn answer(rig: &HookRig, roots: &[PathBuf], call: &serde_json::Value) -> Answered {
+    answer_with_env(rig, roots, call, &[])
+}
+
+/// As [`answer`], with `variables` set in the hook's environment.
+fn answer_with_env(
+    rig: &HookRig,
+    roots: &[PathBuf],
+    call: &serde_json::Value,
+    variables: &[(&str, &str)],
+) -> Answered {
     let mut child = Command::new("/bin/sh")
         .arg("-c")
         .arg(rig.hook.command(roots))
         .env("HOME", &rig.home)
+        .envs(variables.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
