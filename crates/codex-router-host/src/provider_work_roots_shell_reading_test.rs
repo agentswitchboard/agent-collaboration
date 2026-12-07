@@ -534,6 +534,36 @@ fn awk_getline_targets_read_regular_expressions_as_awk_does() {
     );
 }
 
+/// Rule 4 (the Verifier's finding on 6a3dc87b3): a postfix `++` or `--`
+/// leaves an operand before a `/` in getline's target, so it divides; the
+/// target reading standard input stays quiet and the file after it is named.
+/// A prefix `++i` still reads.
+#[test]
+fn awk_getline_targets_divide_after_a_postfix_increment() {
+    // Arrange
+    let rig = rig();
+    let marker = rig.outside.join("marker").display().to_string();
+    let stdin_reads = [
+        "printf '%s\\n' ok | awk 'BEGIN { i = 4; getline a[i++ / 2]; print a[2] }'",
+        "printf '%s\\n' ok | awk 'BEGIN { i = 4; getline a[i-- / 2]; print a[2] }'",
+        "printf '%s\\n' ok | awk 'BEGIN { i = 4; getline a[++i / 2]; print a[2] }'",
+    ];
+    let file_read = format!("awk 'BEGIN {{ i = 4; getline a[i++ / 2] < \"{marker}\" }}'");
+
+    // Act
+    let quiet = stdin_reads.map(|command| (command, answered_in(&rig, &rig.inside, command)));
+    let reason = ask_reason(&rig, &rig.inside, &file_read);
+
+    // Assert
+    for (command, answered) in quiet {
+        assert_eq!(answered, Answered::Nothing, "no answer: {command}");
+    }
+    assert!(
+        reason.contains(&marker) && reason.contains(OUTSIDE_THE_ROOTS),
+        "{file_read}: {reason}"
+    );
+}
+
 /// Rules 1 and 5 (the Reviewer's re-review of 1ccefe7ac): a `--flag=~/value`
 /// is taken as a path under home only when its `~` was written unquoted; a
 /// single-, double- or backslash-quoted `~` is the literal text the program

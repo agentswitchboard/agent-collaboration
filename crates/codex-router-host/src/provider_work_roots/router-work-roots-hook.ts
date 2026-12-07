@@ -925,6 +925,9 @@ function awkBalancedEnd(program: string, start: number, open: string, close: str
       at = awkRegexEnd(program, at) - 1;
       operandBefore = true;
     } else if (character === "#") while (at + 1 < program.length && program[at + 1] !== "\n") at += 1;
+    // `++` and `--` keep whatever came before, as in the main scanner: after
+    // a postfix `i++` a `/` still divides.
+    else if ((character === "+" || character === "-") && program[at + 1] === character) at += 1;
     else if (character === open) {
       depth += 1;
       operandBefore = false;
