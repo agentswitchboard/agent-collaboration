@@ -3,10 +3,15 @@
 //! this process takes itself: the command run again, and the edited file read from disk.
 //!
 //! The agent is asked to run one shell command and to write one file in a private scratch
-//! folder. Every typed change the hub emits is kept as JSONL. With `--drop-input-control`
-//! (and `CODEX_ROUTER_DEBUG_DROP_TOOL_INPUT` set, debug builds only) the projection
-//! withholds tool input before publication, and the capture passes only if the command
-//! check then fails: the negative control.
+//! folder. Every typed change the hub emits is drained from one subscription, replayed onto
+//! its starting snapshot, and must pass through the hub's snapshot taken after the turn; a
+//! lagged or closed subscription fails the capture. Every captured item must read back
+//! through the `Item` contract. All changes are kept as JSONL.
+//!
+//! With `--drop-input-control` (and `CODEX_ROUTER_DEBUG_DROP_TOOL_INPUT` set, debug builds
+//! only) the projection withholds tool input before publication; the capture then passes
+//! only when the witness call is still seen, as an execute call whose action is "not
+//! reported" and whose output is the witness output, and no shell command is published.
 
 use codex_router_host::{
     CollaborationRuntime, CollaborationRuntimeInputs, ExternalProviderLaunchBinding,
@@ -15,35 +20,46 @@ use codex_router_host::{
 use codex_router_secret_store::{SecretStore, file_backend::FileSecretStore, model::SecretKey};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io::Write as _,
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
 };
-use switchboard_session_events::TypedItemChange;
+use switchboard_session_events::{ITEM_LIMIT_BYTES, TypedItemChange, TypedItemsSnapshot};
 use switchboard_session_payloads::{
-    AssistantBody, FileDiff, Item, ItemBody, ToolAction, ToolCall, ToolState,
+    AssistantBody, FileDiff, Item, ItemBody, ToolAction, ToolCall, ToolKind, ToolState,
 };
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::sync::{
+    broadcast::{
+        self,
+        error::{RecvError, TryRecvError},
+    },
+    oneshot,
+};
 
 type CaptureResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 const OWNER: &str = "typed-capture-owner";
-const WITNESS_COMMAND: &str = "printf 'typed-capture\\n'";
+/// No trailing newline, so the witness output has no whitespace a provider might trim.
+const WITNESS_COMMAND: &str = "printf 'typed-capture'";
 const WITNESS_FILE: &str = "typed-capture.txt";
 const WITNESS_CONTENT: &str = "captured\n";
+/// The longest Unix socket path macOS accepts (`sun_path` is 104 bytes with its NUL).
+const SOCKET_PATH_LIMIT: usize = 103;
 const USAGE: &str = "capture_typed_turns --provider claude|cursor|antigravity \
---run-directory /tmp/NAME --executable ABSOLUTE_PATH [--argument ARG]... \
+--runtime-dir PATH --executable ABSOLUTE_PATH [--argument ARG]... \
 [--claude-router-port PORT] [--bridge ABSOLUTE_PATH] [--after-new JSON]... \
 --out FILE.jsonl [--drop-input-control]\n\
-RUN_DIRECTORY: an existing owner-private direct child of /tmp; for Claude it holds the \
-debug Router snapshot in router/ (as provider-only-debug-host). --after-new sends one raw \
-ACP request {\"method\":..,\"params\":{..}} after session/new, with sessionId filled in \
-(use it to choose the model). Debug build only.";
+--runtime-dir: an existing canonical owner-private directory, short enough for the Host's \
+sockets inside it; for Claude it holds the debug Router snapshot in router/ (as \
+provider-only-debug-host). --after-new sends one raw ACP request \
+{\"method\":..,\"params\":{..}} after session/new, with sessionId filled in (use it to \
+choose the model). Debug build only.";
 
 struct Options {
     provider: String,
-    run_directory: PathBuf,
+    runtime_dir: PathBuf,
     executable: PathBuf,
     arguments: Vec<String>,
     claude_router_port: Option<u16>,
@@ -67,21 +83,24 @@ async fn main() -> CaptureResult<()> {
         )
         .into());
     }
-    validate_private_directory(&options.run_directory)?;
-    if options.run_directory.canonicalize()?.parent()
-        != Some(Path::new("/tmp").canonicalize()?.as_path())
-    {
-        return Err("run directory must be a direct child of /tmp".into());
-    }
-    let scratch = private_child(&options.run_directory, "scratch")?;
+    validate_private_directory(&options.runtime_dir)?;
+    let scratch = private_child(&options.runtime_dir, "scratch")?;
     let (binding, endpoint) = provider_binding(&options)?;
-    let service_directory = private_child(&options.run_directory, "agent-communication")?;
+    let service_directory = private_child(&options.runtime_dir, "agent-communication")?;
+    let acp_socket = service_directory.join("codex-acp.sock");
+    if acp_socket.as_os_str().len() > SOCKET_PATH_LIMIT {
+        return Err(format!(
+            "--runtime-dir is too long: the ACP socket {} exceeds {SOCKET_PATH_LIMIT} bytes",
+            acp_socket.display()
+        )
+        .into());
+    }
     let runtime = CollaborationRuntime::start_with_external_providers(
         CollaborationRuntimeInputs {
             owner_human_id: Some(message_board::HumanId::try_from(OWNER.to_owned())?),
             directory: service_directory.clone(),
-            codex_home: private_child(&options.run_directory, "empty-codex-catalog")?,
-            backend_socket: options.run_directory.join("unused-native.sock"),
+            codex_home: private_child(&options.runtime_dir, "empty-codex-catalog")?,
+            backend_socket: options.runtime_dir.join("unused-native.sock"),
             mcp_bind: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
             native_schema: None,
             peer_registry_directory: None,
@@ -90,7 +109,7 @@ async fn main() -> CaptureResult<()> {
         vec![ExternalProviderStartup::Launch(binding)],
     )
     .await?;
-    let captured = capture_turn(&runtime, &service_directory, &scratch, endpoint, &options).await;
+    let captured = capture_turn(&runtime, &acp_socket, &scratch, endpoint, &options).await;
     let stopped = runtime.shutdown().await;
     let report = captured?;
     stopped?;
@@ -104,12 +123,12 @@ async fn main() -> CaptureResult<()> {
 
 fn parse_options(arguments: Vec<String>) -> CaptureResult<Options> {
     let mut provider = None;
-    let mut run_directory = None;
+    let mut runtime_dir = None;
     let mut executable = None;
     let mut out = None;
     let mut options = Options {
         provider: String::new(),
-        run_directory: PathBuf::new(),
+        runtime_dir: PathBuf::new(),
         executable: PathBuf::new(),
         arguments: Vec::new(),
         claude_router_port: None,
@@ -131,7 +150,7 @@ fn parse_options(arguments: Vec<String>) -> CaptureResult<Options> {
         let value = remaining.next().ok_or(USAGE)?;
         match flag.as_str() {
             "--provider" => provider = Some(value),
-            "--run-directory" => run_directory = Some(PathBuf::from(value)),
+            "--runtime-dir" => runtime_dir = Some(PathBuf::from(value)),
             "--executable" => executable = Some(PathBuf::from(value)),
             "--argument" => options.arguments.push(value),
             "--claude-router-port" => options.claude_router_port = Some(value.parse()?),
@@ -142,7 +161,7 @@ fn parse_options(arguments: Vec<String>) -> CaptureResult<Options> {
         }
     }
     options.provider = provider.ok_or(USAGE)?;
-    options.run_directory = run_directory.ok_or(USAGE)?;
+    options.runtime_dir = runtime_dir.ok_or(USAGE)?;
     options.executable = executable.ok_or(USAGE)?;
     options.out = out.ok_or(USAGE)?;
     if !options.executable.is_absolute() || !options.executable.is_file() {
@@ -161,7 +180,7 @@ fn provider_binding(
             let port = options
                 .claude_router_port
                 .ok_or("Claude needs --claude-router-port for the debug Router")?;
-            let router_root = options.run_directory.join("router");
+            let router_root = options.runtime_dir.join("router");
             validate_private_directory(&router_root)?;
             let store = FileSecretStore::open_read_only(router_root.join("secrets"))?;
             let token = store.read_secret(&SecretKey::new("local_router_token")?)?;
@@ -202,12 +221,12 @@ fn provider_binding(
 
 async fn capture_turn(
     runtime: &CollaborationRuntime,
-    service_directory: &Path,
+    acp_socket: &Path,
     scratch: &Path,
     endpoint: &str,
     options: &Options,
 ) -> CaptureResult<Value> {
-    let mut acp = AcpConnection::connect(&service_directory.join("codex-acp.sock")).await?;
+    let mut acp = AcpConnection::connect(acp_socket).await?;
     let initialized = acp
         .request(
             "initialize",
@@ -245,26 +264,15 @@ async fn capture_turn(
         let answer = acp.request(method, params).await?;
         require_result(method, &answer)?;
     }
-    let attachment = runtime
-        .subscribe_provider_typed_items_for_test(serde_json::from_value(session_ref)?)
+    let start = runtime
+        .subscribe_provider_typed_items_for_test(serde_json::from_value(session_ref.clone())?)
         .await?;
-    let changes = Arc::new(Mutex::new(Vec::new()));
-    let collector = {
-        let changes = Arc::clone(&changes);
-        let mut receiver = attachment.receiver;
-        tokio::spawn(async move {
-            while let Ok(change) = receiver.recv().await {
-                changes
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(change);
-            }
-        })
-    };
+    let (stop, stopped) = oneshot::channel();
+    let collector = tokio::spawn(collect_changes(start.receiver, stopped));
     let prompt = format!(
-        "Do exactly two things, then stop. First run this shell command and show its \
-         output: {WITNESS_COMMAND}. Second, create the file {WITNESS_FILE} in the current \
-         folder containing exactly the text `captured` followed by one newline."
+        "Do exactly two things, then stop. First run exactly this shell command and show \
+         its output: {WITNESS_COMMAND}. Second, create the file {WITNESS_FILE} in the \
+         current folder containing exactly the text `captured` followed by one newline."
     );
     let answered = acp
         .request(
@@ -273,25 +281,159 @@ async fn capture_turn(
         )
         .await?;
     require_result("session/prompt", &answered)?;
-    let after = runtime
-        .subscribe_provider_typed_items_for_test(serde_json::from_value(
-            created
-                .pointer("/result/_meta/router/sessionRef")
-                .cloned()
-                .ok_or("sessionRef")?,
-        )?)
-        .await?;
-    collector.abort();
-    let changes = changes
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    write_capture(&options.out, &changes, &after.snapshot.items)?;
-    Ok(judge(
-        &after.snapshot.items,
-        scratch,
-        options.drop_input_control,
-    ))
+    // The end snapshot is taken under the hub's lock, so every change the hub applied
+    // before it is already queued on the first subscription when the collector drains.
+    let end = runtime
+        .subscribe_provider_typed_items_for_test(serde_json::from_value(session_ref)?)
+        .await?
+        .snapshot;
+    let _collector_still_running = stop.send(());
+    let changes = collector.await??;
+    write_capture(&options.out, &changes, &end.items)?;
+    let replayed = replay_through(&start.snapshot, &changes, &end)?;
+    for item in changes.iter().filter_map(change_item).chain(&end.items) {
+        read_back(item)?;
+    }
+    let mut report = judge(&end.items, scratch, options.drop_input_control);
+    if let Some(report) = report.as_object_mut() {
+        report.insert("changesDrained".to_owned(), json!(changes.len()));
+        report.insert("changesBeforeEndSnapshot".to_owned(), json!(replayed));
+        report.insert("itemsReadBack".to_owned(), json!(true));
+    }
+    Ok(report)
+}
+
+/// Every change of one subscription, in order, until told to stop; then the queued rest.
+/// A lagged subscription lost changes and a closed one ended early: both fail the capture.
+async fn collect_changes(
+    mut receiver: broadcast::Receiver<TypedItemChange>,
+    mut stop: oneshot::Receiver<()>,
+) -> Result<Vec<TypedItemChange>, String> {
+    let mut changes = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            received = receiver.recv() => match received {
+                Ok(change) => changes.push(change),
+                Err(RecvError::Lagged(missed)) => {
+                    return Err(format!("the typed subscription lagged and lost {missed} changes"));
+                }
+                Err(RecvError::Closed) => {
+                    return Err("the typed subscription closed before the turn ended".to_owned());
+                }
+            },
+            _stop = &mut stop => break,
+        }
+    }
+    loop {
+        match receiver.try_recv() {
+            Ok(change) => changes.push(change),
+            Err(TryRecvError::Empty) => return Ok(changes),
+            Err(TryRecvError::Lagged(missed)) => {
+                return Err(format!(
+                    "the typed subscription lagged and lost {missed} changes"
+                ));
+            }
+            Err(TryRecvError::Closed) => {
+                return Err("the typed subscription closed before it was drained".to_owned());
+            }
+        }
+    }
+}
+
+/// Replays the changes onto the starting snapshot and requires the view to pass through
+/// the end snapshot; returns how many changes came before it. Each change must be one the
+/// view could make: a first placement at a free place, an update keeping id and place, a
+/// completion of a placed item, and no new history number.
+fn replay_through(
+    start: &TypedItemsSnapshot,
+    changes: &[TypedItemChange],
+    end: &TypedItemsSnapshot,
+) -> CaptureResult<usize> {
+    if end.replay_epoch != start.replay_epoch {
+        return Err(format!(
+            "the history number moved from {} to {} during the capture",
+            start.replay_epoch, end.replay_epoch
+        )
+        .into());
+    }
+    let mut view = start
+        .items
+        .iter()
+        .map(|item| (item.order.get(), item.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let mut reached = view.values().eq(end.items.iter()).then_some(0);
+    for (index, change) in changes.iter().enumerate() {
+        match change {
+            TypedItemChange::Placed(item) => {
+                if view.contains_key(&item.order.get())
+                    || view.values().any(|placed| placed.id == item.id)
+                {
+                    return Err(format!("item {} was placed twice", item.id.as_str()).into());
+                }
+                view.insert(item.order.get(), item.clone());
+            }
+            TypedItemChange::Updated(item) => {
+                let Some(placed) = view.get_mut(&item.order.get()) else {
+                    return Err(
+                        format!("item {} was updated before placement", item.id.as_str()).into(),
+                    );
+                };
+                if placed.id != item.id {
+                    return Err(format!(
+                        "an update moved item {} to another place",
+                        item.id.as_str()
+                    )
+                    .into());
+                }
+                *placed = item.clone();
+            }
+            TypedItemChange::Completed(id) => {
+                if !view.values().any(|placed| placed.id == *id) {
+                    return Err(
+                        format!("item {} was completed before placement", id.as_str()).into(),
+                    );
+                }
+            }
+            TypedItemChange::Reset { replay_epoch } => {
+                return Err(format!("the view was reset to history {replay_epoch}").into());
+            }
+        }
+        if reached.is_none() && view.values().eq(end.items.iter()) {
+            reached = Some(index + 1);
+        }
+    }
+    reached.ok_or_else(|| "the drained changes never reach the hub's end snapshot".into())
+}
+
+fn change_item(change: &TypedItemChange) -> Option<&Item> {
+    match change {
+        TypedItemChange::Placed(item) | TypedItemChange::Updated(item) => Some(item),
+        TypedItemChange::Completed(_) | TypedItemChange::Reset { .. } => None,
+    }
+}
+
+/// The item reads back through the `Item` contract to the same value and the same bytes,
+/// within one frame.
+fn read_back(item: &Item) -> CaptureResult<()> {
+    let encoded = serde_json::to_string(item)?;
+    let read: Item = serde_json::from_str(&encoded)?;
+    if read != *item || serde_json::to_string(&read)? != encoded {
+        return Err(format!(
+            "item {} does not read back through the Item contract",
+            item.id.as_str()
+        )
+        .into());
+    }
+    if encoded.len() > ITEM_LIMIT_BYTES {
+        return Err(format!(
+            "item {} encodes to {} bytes",
+            item.id.as_str(),
+            encoded.len()
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn require_result(method: &str, answer: &Value) -> CaptureResult<()> {
@@ -328,7 +470,13 @@ fn tool_calls(items: &[Item]) -> impl Iterator<Item = &ToolCall> {
     })
 }
 
-/// Compare the items with witnesses this process takes itself.
+/// Whether the call completed with exactly the witness output, uncut.
+fn completed_with(call: &ToolCall, stdout: &str) -> bool {
+    matches!(&call.state, ToolState::Completed { output: Some(output), .. }
+        if !output.is_cut() && output.text() == stdout)
+}
+
+/// Compare the items with witnesses this process takes itself, exactly.
 fn judge(items: &[Item], scratch: &Path, drop_input_control: bool) -> Value {
     let witness = std::process::Command::new("/bin/sh")
         .arg("-c")
@@ -342,52 +490,60 @@ fn judge(items: &[Item], scratch: &Path, drop_input_control: bool) -> Value {
         ),
         Err(_) => (String::new(), None),
     };
-    let shell = tool_calls(items).find_map(|call| match (&call.action, &call.state) {
-        (ToolAction::Shell { command, .. }, state) if command.text().contains("typed-capture") => {
-            Some((command.text().to_owned(), state.clone()))
-        }
-        _ => None,
+    let calls = tool_calls(items).collect::<Vec<_>>();
+    let shell_actions = calls
+        .iter()
+        .filter(|call| matches!(call.action, ToolAction::Shell { .. }))
+        .count();
+    let witness_call = calls.iter().find(|call| {
+        matches!(&call.action, ToolAction::Shell { command, .. }
+            if !command.is_cut() && command.text() == WITNESS_COMMAND)
     });
-    let command_seen = shell.is_some();
-    let (output_seen, exit_code_seen) = match shell.as_ref().map(|(_, state)| state) {
-        Some(ToolState::Completed { output, exit_code })
-        | Some(ToolState::Failed {
-            output, exit_code, ..
-        }) => (
-            output
-                .as_ref()
-                .is_some_and(|output| output.text().contains(witness_stdout.trim())),
-            exit_code.is_some() && *exit_code == witness_exit,
-        ),
-        _ => (false, false),
-    };
-    let on_disk = std::fs::read_to_string(scratch.join(WITNESS_FILE)).ok();
-    let change_seen = tool_calls(items).any(|call| match &call.action {
+    let command_seen = witness_call.is_some();
+    let output_seen = witness_call.is_some_and(|call| completed_with(call, &witness_stdout));
+    let exit_code_seen = witness_call.is_some_and(|call| {
+        matches!(&call.state, ToolState::Completed { exit_code: Some(code), .. }
+            if Some(*code) == witness_exit)
+    });
+    let witness_path = scratch.join(WITNESS_FILE);
+    let on_disk = std::fs::read_to_string(&witness_path).ok();
+    let file_on_disk = on_disk.as_deref() == Some(WITNESS_CONTENT);
+    let change_seen = calls.iter().any(|call| match &call.action {
         ToolAction::FileChange { changes } => changes.iter().any(|change| {
-            change.path.ends_with(WITNESS_FILE)
+            Some(change.path.as_str()) == witness_path.to_str()
                 && matches!(&change.diff, Some(FileDiff::Texts { new, .. })
                     if on_disk.as_deref() == Some(new.as_str()))
         }),
         _ => false,
     });
+    // The control's witness call: seen, finished with the witness output, its input withheld.
+    let withheld_call_seen = calls.iter().any(|call| {
+        call.kind == ToolKind::Execute
+            && call.action == ToolAction::NotReported
+            && completed_with(call, &witness_stdout)
+    });
     let checks = json!({
         "commandInItem": command_seen,
         "outputMatchesWitness": output_seen,
         "exitCodeMatchesWitness": exit_code_seen,
-        "fileOnDisk": on_disk.as_deref() == Some(WITNESS_CONTENT),
+        "fileOnDisk": file_on_disk,
         "fileChangeMatchesDisk": change_seen,
+        "withheldExecuteCallSeen": withheld_call_seen,
+        "shellActions": shell_actions,
     });
-    let all = [command_seen, output_seen, exit_code_seen, change_seen]
-        .into_iter()
-        .all(|passed| passed)
-        && on_disk.as_deref() == Some(WITNESS_CONTENT);
+    let positive = command_seen && output_seen && exit_code_seen && file_on_disk && change_seen;
+    let control = withheld_call_seen && shell_actions == 0;
     json!({
         "kind": "typedTurnCapture",
         "dropInputControl": drop_input_control,
         "checks": checks,
-        "witness": {"command": WITNESS_COMMAND, "stdout": witness_stdout, "exitCode": witness_exit},
-        // The negative control passes only when the withheld input makes the check fail.
-        "passed": if drop_input_control { !command_seen } else { all },
+        "witness": {
+            "command": WITNESS_COMMAND,
+            "stdout": witness_stdout,
+            "exitCode": witness_exit,
+            "path": witness_path,
+        },
+        "passed": if drop_input_control { control } else { positive },
     })
 }
 
@@ -447,3 +603,7 @@ fn validate_private_directory(directory: &Path) -> CaptureResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "capture_typed_turns/capture_judgement_test.rs"]
+mod tests;

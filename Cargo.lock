@@ -1432,6 +1432,7 @@ dependencies = [
  "switchboard-message-custody",
  "switchboard-message-system",
  "switchboard-session-events",
+ "switchboard-session-payloads",
  "switchboard-session-registration",
  "switchboard-session-store",
  "tempfile",

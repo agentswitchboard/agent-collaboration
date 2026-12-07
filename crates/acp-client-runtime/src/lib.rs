@@ -37,6 +37,9 @@ pub mod acp_owner_fixture {
     pub use crate::fixture_legacy_client::FixtureClient;
     pub use crate::policy_fixture_client::PolicyFixtureClient;
 }
+#[cfg(feature = "test-support")]
+#[path = "test_support/acp_projection_fixture.rs"]
+pub mod acp_projection_fixture;
 mod acp_protocol_version;
 pub mod acp_transport;
 mod agent_session_client;

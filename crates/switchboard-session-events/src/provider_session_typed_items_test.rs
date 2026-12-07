@@ -7,8 +7,8 @@ use session_event_model::{
     SourceItemKey, TypedItemFact,
 };
 use switchboard_session_payloads::{
-    AssistantBody, BoundedText, Item, ItemBody, PlanEntry, PlanEntryState, SessionBody, ToolAction,
-    ToolCall, ToolKind, ToolState,
+    AssistantBody, BoundedText, Item, ItemBody, ItemOrder, PlanEntry, PlanEntryState, SessionBody,
+    ToolAction, ToolCall, ToolKind, ToolState,
 };
 use switchboard_session_store::ProviderOperationStore;
 use tokio_util::sync::CancellationToken;
@@ -461,61 +461,180 @@ fn an_item_still_over_the_limit_becomes_a_notice_at_its_place() {
     assert!(serde_json::to_vec(&guarded).expect("encode").len() <= ITEM_LIMIT_BYTES);
 }
 
-/// R24 under any interleaving: an item's place and id are those of its first draft,
-/// places strictly increase in the view, and every assistant item follows its group.
-#[hegel::test]
-fn any_draft_order_keeps_first_places_and_ids(case: hegel::TestCase) {
+/// One drawn change: which item, which family, and whether it is a draft or a completion.
+struct DrawnStep {
+    correlation: ItemCorrelation,
+    complete: bool,
+}
+
+fn drawn_step(case: &hegel::TestCase) -> DrawnStep {
     use hegel::generators as gs;
-    let mut view = TypedItemView::new(4);
-    let mut first_seen = std::collections::HashMap::new();
-    for _ in 0..case.draw(gs::integers::<u8>().min_value(1).max_value(40)) {
-        let key = case.draw(gs::integers::<u8>().max_value(5));
-        let family = match case.draw(gs::integers::<u8>().max_value(2)) {
-            0 => ItemFamily::ToolCall,
-            1 => ItemFamily::AgentMessage,
-            _ => ItemFamily::UserMessage,
-        };
-        let correlation = named(family, &key.to_string());
-        let fact = if case.draw(gs::booleans()) {
+    let key = case.draw(gs::integers::<u8>().max_value(5));
+    let family = match case.draw(gs::integers::<u8>().max_value(2)) {
+        0 => ItemFamily::ToolCall,
+        1 => ItemFamily::AgentMessage,
+        _ => ItemFamily::UserMessage,
+    };
+    DrawnStep {
+        correlation: named(family, &key.to_string()),
+        complete: case.draw(gs::booleans()),
+    }
+}
+
+/// A body for `family` whose text names the step, so a later draft is told apart.
+fn step_body(family: ItemFamily, step: usize) -> (DraftItemBody, String) {
+    let text = format!("body {step}");
+    let body = match family {
+        ItemFamily::ToolCall => DraftItemBody::Assistant(AssistantBody::ToolCall {
+            call: Box::new(ToolCall {
+                source_name: None,
+                kind: ToolKind::Execute,
+                title: Some(BoundedText::whole(text.clone())),
+                action: ToolAction::NotReported,
+                state: ToolState::Pending,
+                locations: Vec::new(),
+                omitted_locations: None,
+            }),
+        }),
+        ItemFamily::UserMessage => {
+            DraftItemBody::User(switchboard_session_payloads::UserBody::Message {
+                text: BoundedText::whole(text.clone()),
+                sender: String::new(),
+            })
+        }
+        _ => message_body(&text),
+    };
+    (body, text)
+}
+
+fn body_text(item: &Item) -> Option<&str> {
+    match &item.body {
+        ItemBody::Assistant {
+            body: AssistantBody::ToolCall { call },
+            ..
+        } => call.title.as_ref().map(BoundedText::text),
+        ItemBody::Assistant {
+            body: AssistantBody::Message { text },
+            ..
+        }
+        | ItemBody::User {
+            body: switchboard_session_payloads::UserBody::Message { text, .. },
+        } => Some(text.text()),
+        _ => None,
+    }
+}
+
+/// R24 against a model: after every drawn draft or completion the view holds exactly the
+/// drafted items (none dropped, none drained), in first-draft order, each at its first id
+/// and place with its latest body; the change stream says placed, updated and completed
+/// exactly when the model does. Every case ends by placing, updating and completing one
+/// item, and the reach of each transition is counted.
+#[hegel::test]
+fn any_draft_order_keeps_every_item_at_its_first_place(case: hegel::TestCase) {
+    use hegel::generators as gs;
+    let mut view = TypedItemView::new(4096);
+    let mut changes = view.attach(0).receiver;
+    // The model: first-draft order, each item's first id and place, latest text, completion.
+    let mut drafted: Vec<ItemCorrelation> = Vec::new();
+    let mut placed: std::collections::HashMap<
+        ItemCorrelation,
+        (switchboard_session_payloads::ItemId, ItemOrder),
+    > = std::collections::HashMap::new();
+    let mut latest: std::collections::HashMap<ItemCorrelation, String> =
+        std::collections::HashMap::new();
+    let mut completed = std::collections::HashSet::new();
+    let (mut placements, mut updates, mut completions) = (0usize, 0usize, 0usize);
+    let mut steps = (0..case.draw(gs::integers::<u8>().max_value(40)))
+        .map(|_| drawn_step(&case))
+        .collect::<Vec<_>>();
+    let last = named(ItemFamily::ToolCall, "every-case");
+    steps.extend([false, false, true].map(|complete| DrawnStep {
+        correlation: last.clone(),
+        complete,
+    }));
+    for (
+        step,
+        DrawnStep {
+            correlation,
+            complete,
+        },
+    ) in steps.into_iter().enumerate()
+    {
+        // Act
+        let fact = if complete {
             TypedItemFact::Completed {
                 correlation: correlation.clone(),
             }
         } else {
-            let body = match family {
-                ItemFamily::ToolCall => tool_body(ToolState::Pending),
-                ItemFamily::UserMessage => {
-                    DraftItemBody::User(switchboard_session_payloads::UserBody::Message {
-                        text: BoundedText::whole("question"),
-                        sender: String::new(),
-                    })
-                }
-                _ => message_body("answer"),
-            };
+            let (body, text) = step_body(correlation.family, step);
+            latest.insert(correlation.clone(), text);
             TypedItemFact::Drafted {
                 correlation: correlation.clone(),
                 body,
             }
         };
         view.apply(fact, 0).expect("applied");
+
+        // Assert: the change the model expects, and only it.
+        let change = changes.try_recv().ok();
+        if complete {
+            if placed.contains_key(&correlation) && completed.insert(correlation.clone()) {
+                completions += 1;
+                assert_eq!(
+                    change,
+                    Some(TypedItemChange::Completed(placed[&correlation].0.clone()))
+                );
+            } else {
+                assert_eq!(
+                    change, None,
+                    "no change for a repeated or unknown completion"
+                );
+            }
+        } else if let Some((id, order)) = placed.get(&correlation) {
+            updates += 1;
+            assert!(matches!(&change,
+                Some(TypedItemChange::Updated(item)) if item.id == *id && item.order == *order));
+        } else {
+            placements += 1;
+            let Some(TypedItemChange::Placed(item)) = change else {
+                panic!("a first draft is placed, got {change:?}");
+            };
+            drafted.push(correlation.clone());
+            placed.insert(correlation.clone(), (item.id, item.order));
+        }
+
+        // Assert: the whole view against the model.
         let snapshot = view.snapshot(0).items;
-        if let Some(item) = snapshot
-            .iter()
-            .find(|item| view.correlation_of(&item.id).as_ref() == Some(&correlation))
-        {
-            let (id, order) = first_seen
-                .entry(correlation)
-                .or_insert_with(|| (item.id.clone(), item.order));
-            assert_eq!((&item.id, item.order), (&*id, *order));
+        assert_eq!(
+            snapshot.len(),
+            drafted.len(),
+            "every drafted item is present"
+        );
+        for (item, correlation) in snapshot.iter().zip(&drafted) {
+            let (id, order) = &placed[correlation];
+            assert_eq!(
+                (&item.id, item.order),
+                (id, *order),
+                "first id and place kept"
+            );
+            assert_eq!(view.correlation_of(&item.id).as_ref(), Some(correlation));
+            assert_eq!(
+                body_text(item),
+                Some(latest[correlation].as_str()),
+                "latest body"
+            );
+            if let ItemBody::Assistant { group, .. } = &item.body {
+                assert!(group.order < item.order);
+            }
         }
         assert!(
             snapshot
                 .windows(2)
                 .all(|pair| pair[0].order < pair[1].order)
         );
-        for item in &snapshot {
-            if let ItemBody::Assistant { group, .. } = &item.body {
-                assert!(group.order < item.order);
-            }
-        }
     }
+    assert!(
+        placements >= 1 && updates >= 1 && completions >= 1,
+        "every transition reached"
+    );
 }

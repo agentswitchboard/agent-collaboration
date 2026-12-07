@@ -40,11 +40,35 @@ use tokio_util::sync::CancellationToken;
 pub(crate) type TestToolCallRecords =
     Arc<Mutex<Vec<crate::provider_client_contract::ExternalProviderToolCall>>>;
 
-enum StreamFact {
+pub(crate) enum StreamFact {
     Event(SessionEvent),
     Item(TypedItemFact),
     Catalogue(ProviderSettingsUpdate),
     Skills(SkillView),
+}
+
+impl StreamFact {
+    /// The lifecycle fact a live reader reports for this observation of `run` in `turn`.
+    pub(crate) fn into_live_fact(
+        self,
+        run: provider_session_machines::SessionGeneration,
+        turn: Option<TurnId>,
+    ) -> SessionLifecycleFact {
+        match self {
+            Self::Event(event) => SessionLifecycleFact::Stream {
+                run,
+                turn: StreamTurn::Observed(turn),
+                event,
+            },
+            Self::Item(fact) => SessionLifecycleFact::StreamItem {
+                run,
+                turn: StreamTurn::Observed(turn),
+                fact,
+            },
+            Self::Catalogue(update) => SessionLifecycleFact::CatalogueObserved { run, update },
+            Self::Skills(view) => SessionLifecycleFact::SkillView { run, view },
+        }
+    }
 }
 
 #[derive(Default)]
@@ -57,7 +81,7 @@ impl ProjectionBuffer {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn take(&self) -> Vec<StreamFact> {
+    pub(crate) fn take(&self) -> Vec<StreamFact> {
         std::mem::take(&mut self.facts())
     }
 }
@@ -89,6 +113,33 @@ pub struct ReplayedSessionFacts {
     pub items: Vec<TypedItemFact>,
     pub skills: Option<SkillView>,
     pub completeness: switchboard_harness_contracts::ReplayCompleteness,
+}
+
+impl ReplayedSessionFacts {
+    /// A load's projected history, split as the restore reports it. A catalogue change
+    /// cannot be part of a replay.
+    pub(crate) fn from_projected(
+        facts: Vec<StreamFact>,
+        completeness: switchboard_harness_contracts::ReplayCompleteness,
+    ) -> Result<Self, ExternalProviderRuntimeError> {
+        let mut result = Self {
+            events: Vec::new(),
+            items: Vec::new(),
+            skills: None,
+            completeness,
+        };
+        for fact in facts {
+            match fact {
+                StreamFact::Event(event) => result.events.push(event),
+                StreamFact::Item(fact) => result.items.push(fact),
+                StreamFact::Skills(view) => result.skills = Some(view),
+                StreamFact::Catalogue(_) => {
+                    return Err(ExternalProviderRuntimeError::HistoryReplayUnavailable);
+                }
+            }
+        }
+        Ok(result)
+    }
 }
 
 pub struct OwnerStreamTarget {
@@ -159,26 +210,7 @@ impl OwnerStreamTarget {
 
     async fn flush_facts(&self, buffer: &ProjectionBuffer, turn: Option<TurnId>) -> bool {
         for fact in buffer.take() {
-            let fact = match fact {
-                StreamFact::Event(event) => SessionLifecycleFact::Stream {
-                    run: self.run.generation,
-                    turn: StreamTurn::Observed(turn),
-                    event,
-                },
-                StreamFact::Item(fact) => SessionLifecycleFact::StreamItem {
-                    run: self.run.generation,
-                    turn: StreamTurn::Observed(turn),
-                    fact,
-                },
-                StreamFact::Catalogue(update) => SessionLifecycleFact::CatalogueObserved {
-                    run: self.run.generation,
-                    update,
-                },
-                StreamFact::Skills(view) => SessionLifecycleFact::SkillView {
-                    run: self.run.generation,
-                    view,
-                },
-            };
+            let fact = fact.into_live_fact(self.run.generation, turn);
             if !self.report(fact).await {
                 return false;
             }
@@ -374,23 +406,7 @@ impl OwnerOpenedSession {
             &mut self.catalog,
         )?;
         self.projection = Some(projection);
-        let mut result = ReplayedSessionFacts {
-            events: Vec::new(),
-            items: Vec::new(),
-            skills: None,
-            completeness,
-        };
-        for fact in self.buffer.take() {
-            match fact {
-                StreamFact::Event(event) => result.events.push(event),
-                StreamFact::Item(fact) => result.items.push(fact),
-                StreamFact::Skills(view) => result.skills = Some(view),
-                StreamFact::Catalogue(_) => {
-                    return Err(ExternalProviderRuntimeError::HistoryReplayUnavailable);
-                }
-            }
-        }
-        Ok(result)
+        ReplayedSessionFacts::from_projected(self.buffer.take(), completeness)
     }
 
     /// Consume the SDK route as a stream executor. Scope and presentation

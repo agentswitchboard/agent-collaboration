@@ -479,6 +479,8 @@ const LAYER_POLICY: [(&str, &[&str]); 60] = [
             "collaboration-contracts",
             "collaboration-runtime",
             "collaboration-service",
+            // Tests read the stamped typed items the hub publishes (session-stream/DEL-12).
+            "switchboard-session-payloads",
         ],
     ),
     (
