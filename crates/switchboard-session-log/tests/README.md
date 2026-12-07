@@ -28,8 +28,10 @@ step; the test reopens the file and compares it with an independent record.
 A process kill proves atomicity, not physical power loss (V35, held).
 
 - `v21_crash_atomicity`: every cut of every save leaves the whole save or none
-  of it; a repair cut part way is finished once by the next start; the build
-  that confirms before its forced save fails the record.
+  of it; a repair cut part way is finished once by the next start; three
+  wrong builds fail the record: the one that confirms before its forced save,
+  the one that splits one save into several transactions, and the one that
+  writes its repair twice.
 - `v34_interval_saves`: a reply saved at every interval and cut mid-stream is
   recovered with exactly its last saved text and when it was taken; no draft
   save uses an event number; the end-only and naive-append builds fail.

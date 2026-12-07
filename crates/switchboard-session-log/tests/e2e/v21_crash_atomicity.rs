@@ -3,9 +3,9 @@
 //! open exactly once, and a repair stopped part way is finished by the next start.
 //! A process kill proves atomicity here; physical power loss is V35's, and held.
 
-use switchboard_session_log::{ItemState, SessionLogStore, WaitLocalState};
+use switchboard_session_log::{ItemState, SessionLogKey, SessionLogStore, WaitLocalState};
 
-use crate::crash_child::{Snapshot, read_snapshot, run_child};
+use crate::crash_child::{SESSION, Snapshot, read_snapshot, run_child};
 
 const STEPS: usize = 9;
 const SAVE_POINTS: [&str; 9] = [
@@ -203,6 +203,72 @@ async fn a_restart_repair_cut_part_way_is_finished_once_by_the_next_start() {
             assert!(first.items + first.turns + first.waits <= 3);
         }
     }
+}
+
+#[tokio::test]
+async fn the_wrong_build_that_splits_one_save_into_several_fails_the_record() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let log = folder
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+
+    // Step 2 saves the turn's start and its first item together; this build commits each
+    // event alone and is stopped after the first.
+    let run = run_child(&log, "v21", Some((2, "AfterCommit")), &["--split-commit"]);
+    let mut store = reopen(&log).await;
+    let seen = read_snapshot(&mut store).await;
+
+    assert!(run.aborted);
+    assert_eq!(run.confirmed, 1);
+    assert_eq!(seen.event_kinds, ["turnStarted"]);
+    assert_ne!(seen, after_steps(1), "the cut save is not absent");
+    assert_ne!(
+        seen,
+        after_steps(2),
+        "nor whole: the record rejects this build"
+    );
+}
+
+#[tokio::test]
+async fn the_wrong_build_that_writes_its_repair_twice_fails_the_record() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let log = folder
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let prefix = run_child(&log, "v21", Some((5, "GroupBegun")), &[]);
+    assert_eq!(
+        prefix.confirmed, 4,
+        "an open turn and an open item with a draft"
+    );
+
+    let repaired = run_child(&log, "repair-duplicate", None, &[]);
+    let mut store = reopen(&log).await;
+    let head = store
+        .head(&SessionLogKey::new(SESSION))
+        .await
+        .expect("head")
+        .expect("session log");
+    let kinds = store
+        .events_after(&head.history_id, 0, 100)
+        .await
+        .expect("events")
+        .into_iter()
+        .map(|event| event.record.payload.kind().to_owned())
+        .collect::<Vec<_>>();
+
+    assert!(!repaired.aborted);
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| *kind == "itemInterrupted")
+            .count(),
+        2
+    );
+    assert_ne!(
+        kinds,
+        after_repair(4).event_kinds,
+        "exactly one interrupted per open item and turn: the record rejects this build"
+    );
 }
 
 #[tokio::test]

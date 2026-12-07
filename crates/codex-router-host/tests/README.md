@@ -132,6 +132,24 @@ pagination, failed turns, timeouts, overlap, three retries, skipped disabled
 marks, and the inclusive schedule end. One `ManualClock` drives every mark and
 the live bearer renewals.
 
+`joined_approval_stack::v26_approval_custody` runs V26's custody, restart and
+merger half through the shipped `compose_approval_core`, the Router's
+session-log writer and a real local Central link. A wait reaches Central only
+after its private record is forced; while another connection holds the log's
+lock the ask is refused locally and Central sees nothing. The log file and its
+write-ahead file hold no offer or answer text. A restarted Router's repair
+closes an open wait as interrupted and raises nothing again. The approval-view
+merger is fed the real Central lists and log rows from both disagreement
+directions; the build that reads the log as the pending list fails. External
+`R56` serving is DEL-14's.
+
+The library case
+`session_owner_scripted_harness_test::recovery::recording` is V25's Host half:
+the real owner door and executor over a hub with a session-log writer. While a
+held lock keeps recording behind, the running turn's local stop reaches
+`begin_cancel` and `send_cancel`, and a new Prompt is refused before any offer
+reaches the harness. Once a save succeeds, a new Prompt is admitted.
+
 `collaboration_runtime::message_startup_cases` (library) starts the shipping
 Host composition. It checks that an unenrolled message front and a Router with
 no message link refuse custody and a served `message_send` with different

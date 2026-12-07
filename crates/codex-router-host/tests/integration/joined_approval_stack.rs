@@ -10,6 +10,8 @@ mod fixture;
 mod isolation_cases;
 #[path = "joined_approval_stack/lane_resume_cases.rs"]
 mod lane_resume_cases;
+#[path = "joined_approval_stack/v26_approval_custody.rs"]
+mod v26_approval_custody;
 
 use std::sync::Arc;
 

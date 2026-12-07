@@ -2,10 +2,15 @@
 //! e2e journeys name, and stops the process outright at a named fault point of a named step,
 //! so a test can restart the store and compare it against its own record (V21, V34, V37).
 //!
-//! Usage: `session-log-writer-child <log path> <workload> [<step> <fault point>] [--confirm-early]`
+//! Usage: `session-log-writer-child <log path> <workload> [<step> <fault point>]
+//! [--confirm-early] [--split-commit]`
 //!
-//! After each step's save is confirmed the child prints `confirmed <step>` on stdout. With
-//! `--confirm-early` it prints before saving: the wrong build that tells readers too soon.
+//! After each step's save is confirmed the child prints `confirmed <step>` on stdout. Wrong
+//! builds the e2e records must reject:
+//! - `--confirm-early` prints before saving: it tells readers too soon.
+//! - `--split-commit` saves each event of a step in its own transaction.
+//! - the `repair-duplicate` workload repairs, then writes the repair's events again without
+//!   checking what is already closed.
 
 use std::{
     io::Write as _,
@@ -33,6 +38,8 @@ const SESSION: &str = "crash-session";
 enum Step {
     Group(Vec<SessionLogGroupMember>),
     Repair,
+    /// Wrong build: the repair's events are written a second time.
+    DuplicateRepair,
 }
 
 fn main() -> ExitCode {
@@ -46,6 +53,9 @@ fn main() -> ExitCode {
     let confirm_early = arguments
         .iter()
         .any(|argument| argument == "--confirm-early");
+    let split_commit = arguments
+        .iter()
+        .any(|argument| argument == "--split-commit");
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -61,6 +71,7 @@ fn main() -> ExitCode {
         workload,
         kill_step.zip(kill_point),
         confirm_early,
+        split_commit,
     ))
 }
 
@@ -69,6 +80,7 @@ async fn run(
     workload: &str,
     kill: Option<(usize, SessionLogFaultPoint)>,
     confirm_early: bool,
+    split_commit: bool,
 ) -> ExitCode {
     let current_step = Arc::new(AtomicUsize::new(0));
     let probe_step = Arc::clone(&current_step);
@@ -95,6 +107,7 @@ async fn run(
         "v37-append" => v37_workload(&store, JournalLayouts::AppendWhenOnlyAdded),
         "v37-replace-as-append" => v37_workload(&store, JournalLayouts::WrongReplaceAsAppend),
         "repair" => vec![Step::Repair],
+        "repair-duplicate" => vec![Step::DuplicateRepair],
         other => {
             eprintln!("unknown workload {other}");
             return ExitCode::FAILURE;
@@ -107,8 +120,25 @@ async fn run(
             confirm(number);
         }
         let saved = match step {
+            Step::Group(members) if split_commit => {
+                let mut saved = true;
+                for part in split_into_single_events(members) {
+                    saved &= store.commit_group(&part, AT_MS).await.is_ok();
+                }
+                saved
+            }
             Step::Group(members) => store.commit_group(&members, AT_MS).await.is_ok(),
             Step::Repair => store.repair_open_work(AT_MS).await.is_ok(),
+            Step::DuplicateRepair => match store.repair_open_work(AT_MS).await {
+                Ok(report) => {
+                    let written = report
+                        .items
+                        .saturating_add(report.turns)
+                        .saturating_add(report.waits);
+                    write_last_events_again(&path, written).await.is_ok()
+                }
+                Err(_) => false,
+            },
         };
         if !saved {
             eprintln!("step {number} was not saved");
@@ -119,6 +149,64 @@ async fn run(
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Wrong build: one sealed group's events become one transaction each.
+fn split_into_single_events(
+    members: Vec<SessionLogGroupMember>,
+) -> Vec<Vec<SessionLogGroupMember>> {
+    let mut parts = Vec::new();
+    for member in members {
+        match member {
+            SessionLogGroupMember::Events {
+                session_key,
+                events,
+            } => {
+                for event in events {
+                    parts.push(vec![SessionLogGroupMember::Events {
+                        session_key: session_key.clone(),
+                        events: vec![event],
+                    }]);
+                }
+            }
+            other => parts.push(vec![other]),
+        }
+    }
+    parts
+}
+
+/// Wrong build: writes the newest `count` events of the one history again, straight into the
+/// table, as a repair that never checks what is already closed would.
+async fn write_last_events_again(path: &std::path::Path, count: u64) -> Result<(), sqlx::Error> {
+    use sqlx::Connection as _;
+    if count == 0 {
+        return Ok(());
+    }
+    let mut raw = sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display())).await?;
+    let count = i64::try_from(count).unwrap_or(i64::MAX);
+    let (history_id, newest): (String, i64) = sqlx::query_as(
+        "SELECT history_id, newest_event_number FROM session_histories WHERE replaced = 0",
+    )
+    .fetch_one(&mut raw)
+    .await?;
+    sqlx::query(
+        "INSERT INTO session_events (event_id, history_id, event_number, format_version, encoding, \
+         request_id, event_kind, item_id, turn_id, body, created_at, updated_at) \
+         SELECT event_id || '-again', history_id, event_number + ?, format_version, encoding, \
+                request_id, event_kind, item_id, turn_id, body, created_at, updated_at \
+         FROM session_events WHERE history_id = ? AND event_number > ?",
+    )
+    .bind(count)
+    .bind(&history_id)
+    .bind(newest - count)
+    .execute(&mut raw)
+    .await?;
+    sqlx::query("UPDATE session_histories SET newest_event_number = ? WHERE history_id = ?")
+        .bind(newest + count)
+        .bind(&history_id)
+        .execute(&mut raw)
+        .await?;
+    raw.close().await
 }
 
 fn confirm(step: usize) {
