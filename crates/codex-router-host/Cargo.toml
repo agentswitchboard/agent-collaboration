@@ -42,7 +42,6 @@ switchboard-approval-custody.workspace = true
 switchboard-approval-ports.workspace = true
 switchboard-credentials-store.workspace = true
 switchboard-session-events.workspace = true
-switchboard-session-payloads.workspace = true
 switchboard-session-store.workspace = true
 switchboard-message-custody.workspace = true
 switchboard-message-system.workspace = true

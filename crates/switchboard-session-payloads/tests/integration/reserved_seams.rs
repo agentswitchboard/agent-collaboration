@@ -134,3 +134,45 @@ fn an_event_names_its_format_and_encoding_and_refuses_unknown_encodings() {
     missing.as_object_mut().unwrap().remove("formatVersion");
     assert_parity::<SessionEventRecord>("missing format version", &missing, false);
 }
+
+#[test]
+fn the_format_version_schema_has_the_readers_u32_range_for_a_plain_validator() {
+    let schema = schema_for::<SessionEventRecord>();
+    let field = schema.pointer("/properties/formatVersion").unwrap();
+    assert_eq!(field["type"], json!("integer"));
+    assert_eq!(field["minimum"], json!(0));
+    assert_eq!(field["maximum"], json!(u32::MAX));
+    let plain = jsonschema::validator_for(&schema).unwrap();
+    let base = json!(event_record(""));
+    for (case, token, rust, plain_schema) in [
+        ("zero", "0", true, true),
+        ("u32 maximum", "4294967295", true, true),
+        ("one past u32 maximum", "4294967296", false, false),
+        ("negative", "-1", false, false),
+        ("fractional", "1.5", false, false),
+        // Integral float tokens are the declared event-format-version-integer-token limitation.
+        ("integral float", "1.0", false, true),
+        ("integral exponent", "1e0", false, true),
+    ] {
+        let wire = serde_json::to_string(&base).unwrap().replace(
+            r#""formatVersion":1"#,
+            &format!(r#""formatVersion":{token}"#),
+        );
+        assert_eq!(
+            serde_json::from_str::<SessionEventRecord>(&wire).is_ok(),
+            rust,
+            "{case}: Rust reader"
+        );
+        let parsed: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(
+            plain.is_valid(&parsed),
+            plain_schema,
+            "{case}: plain schema"
+        );
+        assert_eq!(
+            contract_validator(&schema).is_valid(&parsed),
+            plain_schema,
+            "{case}: contract schema"
+        );
+    }
+}

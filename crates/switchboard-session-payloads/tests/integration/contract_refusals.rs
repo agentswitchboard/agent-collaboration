@@ -5,7 +5,9 @@ use switchboard_session_payloads::{AssistantBody, FirstSeenAtMs, Item, SessionEv
 use super::{
     contract_artifacts::replace_field,
     contract_item_fixtures::{assistant_item, file_read_item, money_item, user_item, whole},
-    contract_manifest::{BOUNDED_TEXT_SIZE_EXCEPTION, TIMESTAMP_LEXICAL_EXCEPTION},
+    contract_manifest::{
+        BOUNDED_TEXT_SIZE_EXCEPTION, FORMAT_VERSION_LEXICAL_EXCEPTION, TIMESTAMP_LEXICAL_EXCEPTION,
+    },
     reserved_seams::event_record,
 };
 
@@ -259,6 +261,23 @@ pub(super) fn refused_event_records(validator: &jsonschema::Validator) -> Vec<Re
             "requestId",
             "invalid type: null",
         ),
+        changed(
+            "format-version-over-u32",
+            &event,
+            "/formatVersion",
+            json!(u64::from(u32::MAX) + 1),
+            "formatVersion",
+            "invalid value: integer `4294967296`, expected u32",
+        ),
+        changed(
+            "format-version-integral-float-token",
+            &event,
+            "/formatVersion",
+            json!(1.0),
+            "formatVersion",
+            "expected u32",
+        )
+        .schema_exception(FORMAT_VERSION_LEXICAL_EXCEPTION),
     ]
     .into_iter()
     .map(|refusal| refused::<SessionEventRecord>("SessionEventRecord", refusal, validator))

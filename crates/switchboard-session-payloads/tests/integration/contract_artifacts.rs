@@ -344,7 +344,12 @@ fn check_read_and_refusal_inventory(
             .iter()
             .map(|case| case.name)
             .collect::<Vec<_>>(),
-        ["request-id-required", "request-id-null"],
+        [
+            "request-id-required",
+            "request-id-null",
+            "format-version-over-u32",
+            "format-version-integral-float-token",
+        ],
     );
 }
 

@@ -1355,6 +1355,7 @@
     "formatVersion": {
       "description": "The event format this record was written in.",
       "format": "uint32",
+      "maximum": 4294967295,
       "minimum": 0,
       "type": "integer"
     },

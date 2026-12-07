@@ -1,11 +1,12 @@
 use serde_json::{Value, json};
 
 pub(super) const TIMESTAMP_LEXICAL_EXCEPTION: &str = "first-seen-integer-token";
+pub(super) const FORMAT_VERSION_LEXICAL_EXCEPTION: &str = "event-format-version-integer-token";
 pub(super) const BOUNDED_TEXT_SIZE_EXCEPTION: &str = "bounded-text-full-bytes-ge-utf8-len";
 
 /// The one revision named by the manifest and by every example file it covers.
 /// Advance the number whenever a published type or example changes.
-pub(super) const REVISION: &str = "session-read-contract-v1-r1";
+pub(super) const REVISION: &str = "session-read-contract-v1-r2";
 
 pub(super) const ROOTS: [&str; 4] = ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"];
 
@@ -37,6 +38,10 @@ pub(super) fn manifest() -> Value {
             {
                 "rule": TIMESTAMP_LEXICAL_EXCEPTION,
                 "detail": "JSON Schema accepts an integral JSON number such as 1.0. The Rust timestamp reader requires an integer token."
+            },
+            {
+                "rule": FORMAT_VERSION_LEXICAL_EXCEPTION,
+                "detail": "JSON Schema accepts an integral JSON number such as 1.0 or 1e0 for SessionEventRecord.formatVersion. The Rust reader and the generated consumer require an integer token from 0 to 4294967295."
             },
             {
                 "rule": BOUNDED_TEXT_SIZE_EXCEPTION,
@@ -87,7 +92,7 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
     assert_eq!(manifest.get("version"), Some(&json!(1)));
     assert_eq!(
         manifest.get("revision"),
-        Some(&json!("session-read-contract-v1-r1"))
+        Some(&json!("session-read-contract-v1-r2"))
     );
     assert_eq!(
         manifest.get("roots"),
@@ -137,6 +142,7 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
         [
             "checked-utf8-byte-limits",
             "first-seen-integer-token",
+            "event-format-version-integer-token",
             "bounded-text-full-bytes-ge-utf8-len"
         ]
     );

@@ -73,11 +73,15 @@
       "rule": "first-seen-integer-token"
     },
     {
+      "detail": "JSON Schema accepts an integral JSON number such as 1.0 or 1e0 for SessionEventRecord.formatVersion. The Rust reader and the generated consumer require an integer token from 0 to 4294967295.",
+      "rule": "event-format-version-integer-token"
+    },
+    {
       "detail": "JSON Schema checks that cut text has fullBytes and whole text has none, but cannot compare the decimal text of fullBytes with the UTF-8 byte length of text. The Rust reader and the generated consumer refuse fullBytes below the kept bytes.",
       "rule": "bounded-text-full-bytes-ge-utf8-len"
     }
   ],
-  "revision": "session-read-contract-v1-r1",
+  "revision": "session-read-contract-v1-r2",
   "roots": [
     "Item",
     "SessionEventRecord",

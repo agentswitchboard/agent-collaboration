@@ -1429,7 +1429,6 @@ dependencies = [
  "switchboard-message-custody",
  "switchboard-message-system",
  "switchboard-session-events",
- "switchboard-session-payloads",
  "switchboard-session-registration",
  "switchboard-session-store",
  "tempfile",
@@ -6512,6 +6511,14 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-session-read-version"
+version = "0.1.181"
+dependencies = [
+ "serde_json",
+ "switchboard-session-payloads",
 ]
 
 [[package]]
