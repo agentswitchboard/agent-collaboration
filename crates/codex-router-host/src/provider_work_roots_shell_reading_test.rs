@@ -435,6 +435,43 @@ fn arguments_are_expanded_with_their_quoting_before_programs_read_them() {
     }
 }
 
+/// Rule 1 (the Verifier's finding on c174750a7): an empty expansion with an
+/// empty quote beside it (`$EMPTY""`, `$EMPTY''`) stays one empty argument,
+/// so it reads cleanly; a wholly unquoted `$EMPTY` is dropped, shifting the
+/// arguments after it, and asks.
+#[test]
+fn an_empty_expansion_is_dropped_only_from_a_wholly_unquoted_word() {
+    // Arrange
+    let rig = rig();
+    let variables = [("EMPTY_X", "")];
+    let kept = [
+        "printf '%s\\n' $EMPTY_X\"\" done",
+        "printf '%s\\n' $EMPTY_X'' done",
+    ];
+    let dropped = "printf '%s\\n' $EMPTY_X done";
+    let judged = |command: &str| {
+        answer_with_env(
+            &rig,
+            std::slice::from_ref(&rig.inside),
+            &bash_call(&rig.inside, command),
+            &variables,
+        )
+    };
+
+    // Act
+    let kept_answers = kept.map(|command| (command, judged(command)));
+    let dropped_answer = judged(dropped);
+
+    // Assert
+    for (command, answered) in kept_answers {
+        assert_eq!(answered, Answered::Nothing, "no answer: {command}");
+    }
+    let Answered::Ask(reason) = dropped_answer else {
+        panic!("asks: {dropped}");
+    };
+    assert!(reason.contains(UNREADABLE), "{dropped}: {reason}");
+}
+
 /// Rule 2 (the Reviewer's finding 4 on aa1210509): an unquoted heredoc joins
 /// a backslash-newline before it looks for its delimiter and expands a line;
 /// a quoted one keeps both lines, so the same text never ends it.

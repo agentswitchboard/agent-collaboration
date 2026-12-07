@@ -50,17 +50,22 @@ type ShellWord = readonly WordCharacter[];
 /// One argument a program receives: its word after the shell's expansions.
 type Argument = { readonly text: string };
 /// One shell token: a word, a command separator, or a redirection operator
-/// (the file-descriptor number written before it dropped).
+/// (the file-descriptor number written before it dropped). A word is
+/// `quoted` when any quote or backslash was written in it, even one that
+/// left no character (`""`, `''`).
 type ShellToken =
-  | { readonly kind: "word"; readonly word: ShellWord }
+  | { readonly kind: "word"; readonly word: ShellWord; readonly quoted: boolean }
   | { readonly kind: "separator" }
   | { readonly kind: "redirection"; readonly operator: string };
 type Redirection = { readonly operator: string; readonly target: ShellWord };
+/// A word of a command, and whether any quoting was written in it: a word
+/// that expands to nothing is dropped only when it had none.
+type CommandWord = { readonly characters: ShellWord; readonly quoted: boolean };
 /// One simple command: the NAME=value assignments before its command word,
 /// its words, and its redirections.
 type SimpleCommand = {
   readonly assignments: readonly ShellWord[];
-  readonly words: readonly ShellWord[];
+  readonly words: readonly CommandWord[];
   readonly redirections: readonly Redirection[];
 };
 /// A heredoc whose body starts on the next line.
@@ -253,8 +258,13 @@ function commandPaths(command: SimpleCommand): string[] {
   for (const assignment of command.assignments)
     expandWord(assignment.slice(literal(assignment).indexOf("=") + 1), false);
   // Every word is expanded before any program reads it, so each argument is
-  // judged as the program receives it, options included.
-  const [program, ...args] = command.words.map((word) => expandWord(word, true));
+  // judged as the program receives it, options included. A wholly unquoted
+  // word that expands to nothing is dropped, shifting the arguments after it.
+  const [program, ...args] = command.words.map(({ characters, quoted }) => {
+    const text = expandWord(characters, true);
+    if (text === "" && !quoted) unreadable("an unquoted expansion that leaves no word");
+    return text;
+  });
   if (program === undefined) return paths;
   const addPath = (text: string): void => {
     const candidate = pathCandidate(text);
@@ -283,7 +293,7 @@ function commandPaths(command: SimpleCommand): string[] {
 function commandCouldWrite(commands: readonly SimpleCommand[]): boolean {
   return commands.some((command) => {
     const [name] = command.words;
-    if (name !== undefined && !READ_ONLY_PROGRAMS.has(literal(name))) return true;
+    if (name !== undefined && !READ_ONLY_PROGRAMS.has(literal(name.characters))) return true;
     return command.redirections.some((redirection) => {
       if (!WRITING_REDIRECTIONS.has(redirection.operator)) return false;
       const file = redirectionTarget(redirection);
@@ -430,8 +440,9 @@ function pathCandidate(text: string): string | undefined {
 /// other expansion; single-quoted and escaped text is literal. Where the
 /// shell then splits the word into fields (`splitsIntoFields`: a command's
 /// words and redirection targets), also throws when that could change the
-/// word's boundaries: an unquoted value with a blank or glob character, a
-/// brace expansion, or a wholly unquoted word that expands to nothing.
+/// word's boundaries: an unquoted value with a blank or glob character, or a
+/// brace expansion. (A word expanding to nothing is judged by its caller,
+/// which knows whether any quoting was written in it.)
 function expandWord(word: ShellWord, splitsIntoFields: boolean): string {
   let expanded = "";
   for (let index = 0; index < word.length; index += 1) {
@@ -456,8 +467,6 @@ function expandWord(word: ShellWord, splitsIntoFields: boolean): string {
       index += name[0].length;
     }
   }
-  if (splitsIntoFields && word.length > 0 && expanded === "" && word.every(({ quoting }) => quoting === "bare"))
-    unreadable("an unquoted expansion that leaves no word");
   // Quoted characters can't open, separate or close a brace expansion.
   const unquoted = word.map(({ character, quoting }) => (quoting === "bare" ? character : "\u0000")).join("");
   if (splitsIntoFields && /(^|[^$])\{[^{}]*(,|\.\.)[^{}]*\}/.test(unquoted)) unreadable("a brace expansion");
@@ -490,7 +499,7 @@ function shellTokens(command: string): ShellToken[] {
       heredocs.push({ delimiter: literal(word), expands: !wordQuoted, stripTabs: delimiterStripsTabs });
       delimiterStripsTabs = undefined;
     }
-    tokens.push({ kind: "word", word });
+    tokens.push({ kind: "word", word, quoted: wordQuoted });
     word = undefined;
     wordQuoted = false;
   };
@@ -614,7 +623,7 @@ function heredocLine(line: string): ShellWord {
 function simpleCommands(tokens: readonly ShellToken[]): SimpleCommand[] {
   const commands: SimpleCommand[] = [];
   let assignments: ShellWord[] = [];
-  let words: ShellWord[] = [];
+  let words: CommandWord[] = [];
   let redirections: Redirection[] = [];
   const endCommand = (): void => {
     if (assignments.length > 0 || words.length > 0 || redirections.length > 0)
@@ -631,7 +640,8 @@ function simpleCommands(tokens: readonly ShellToken[]): SimpleCommand[] {
       if (target?.kind !== "word") unreadable("a redirection with no target");
       redirections.push({ operator: token.operator, target: target.word });
       index += 1;
-    } else if (words.length > 0 || !/^[A-Za-z_][A-Za-z0-9_]*=/.test(literal(token.word))) words.push(token.word);
+    } else if (words.length > 0 || !/^[A-Za-z_][A-Za-z0-9_]*=/.test(literal(token.word)))
+      words.push({ characters: token.word, quoted: token.quoted });
     else assignments.push(token.word);
   }
   endCommand();
