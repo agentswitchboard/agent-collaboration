@@ -202,6 +202,22 @@ pub async fn run_person_session_list_parity_and_revocation(
     if both_ids != expected_both {
         return Err(format!("expected both allowed sessions, got {both:?}").into());
     }
+    // Each row carries its current attachment's generation: the moved
+    // session's second attachment, and bravo's first.
+    let moved_generation = AttachmentGeneration::try_from(2_u64)?;
+    if alpha_on_c.generation != moved_generation {
+        return Err(format!("the move answered generation {:?}", alpha_on_c.generation).into());
+    }
+    for listed in &both.sessions {
+        let expected = if listed.central_session_id == alpha.central_session_id {
+            moved_generation
+        } else {
+            AttachmentGeneration::INITIAL
+        };
+        if listed.attachment_generation != expected {
+            return Err(format!("expected generation {expected:?}, got {listed:?}").into());
+        }
+    }
     // Then withdraw B, and the Owner leaves the workspace.
     set_allowance(fixture, &machine_b.machine_id, &ws, "withdrawn").await?;
     leave_workspace(&mut owner_sock, &org, ws.clone(), 0xd2230, 0xd2231).await?;
@@ -211,6 +227,7 @@ pub async fn run_person_session_list_parity_and_revocation(
     };
     if listed.central_session_id != alpha.central_session_id
         || listed.read_address != alpha_on_c.address
+        || listed.attachment_generation != moved_generation
         || listed.title.as_ref().map(SessionTitle::as_str) != Some("Alpha moved 50%_done")
         || listed.session_state != PersonSessionState::Active
         || listed.agent_program != HarnessKind::Codex

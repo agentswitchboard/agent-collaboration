@@ -52,6 +52,7 @@ mod remote_create_registration;
 mod remote_create_submit;
 mod session_approval_status;
 mod session_title_calls;
+mod session_title_lanes;
 mod session_title_producer;
 mod session_title_projection;
 mod wake_link_refusal;
@@ -101,6 +102,8 @@ pub struct ProviderSessionRegistration {
     default_workspace: Result<Option<WorkspaceId>, RegistrationFailure>,
     read_custody: StartupReadCustody,
     local_records: LocalApprovalRecordCache,
+    /// Running title lanes; a lane is retired when its registration ends.
+    title_lanes: session_title_lanes::TitleLanes,
     #[cfg(any(test, feature = "test-support"))]
     before_initial: RegistrationPause,
     #[cfg(any(test, feature = "test-support"))]
@@ -211,6 +214,7 @@ impl ProviderSessionRegistration {
                 .map_err(|_| RegistrationFailure::RouterDefaultWorkspaceInvalid),
             read_custody: StartupReadCustody::default(),
             local_records: LocalApprovalRecordCache::default(),
+            title_lanes: session_title_lanes::TitleLanes::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_initial: RegistrationPause::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -516,6 +520,13 @@ impl ProviderSessionRegistration {
 
     fn now_ms(&self) -> i64 {
         self.clock.utc_now().timestamp_millis()
+    }
+
+    /// `target`'s registration has ended or been settled locally: forget its
+    /// local record and retire its title lane.
+    fn forget_registration(&self, target: &SessionRef) {
+        self.local_records.remove(target);
+        self.title_lanes.retire(target);
     }
 }
 

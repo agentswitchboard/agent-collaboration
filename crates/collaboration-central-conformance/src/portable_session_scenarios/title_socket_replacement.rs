@@ -6,9 +6,10 @@
 //! sends and is held at Central before its session turn. While it is held the
 //! same enrollment reconnects; the replacement Router counts from 1, learns
 //! Central's number from the stale answer and numbers its title past it. When
-//! the held update resumes, its socket is no longer current: the old socket
-//! ends without an answer, Central keeps the replacement's number, and a
-//! person reads the replacement's title.
+//! the held update resumes, its socket is no longer current. The test waits
+//! until that handler has left Central's turn before reading anything back:
+//! the old socket ends without an answer, Central keeps the replacement's
+//! number, and a person reads the replacement's title.
 use central_link_protocol::{
     CentralLinkRpc, DataFrame, LinkFrame, session_lifecycle_rpc::UpdateSessionTitleRpc,
 };
@@ -30,6 +31,9 @@ use crate::{
 
 /// Central's pause before a session mutation takes the organization turn.
 const BEFORE_SESSION_TURN: &str = "beforeSessionTransaction";
+/// Central's pause once a machine link's call has left the organization
+/// turn, answered or refused.
+const AFTER_CALL: &str = "afterCentralCallDispatch";
 const SUPERSEDED_TITLE: &str = "Title from the superseded socket";
 const REPLACEMENT_TITLE: &str = "Title from the replacement socket";
 /// The old socket's in-flight number, past every number the replacement sends.
@@ -129,9 +133,14 @@ pub async fn run_title_update_across_same_enrollment_replacement(
     )
     .await?;
 
-    // The held update resumes on a socket that is no longer current. Its
-    // termination orders the readbacks after the released handler.
+    // The held update resumes on a socket that is no longer current. The
+    // readbacks wait until that handler has left its central turn, so they
+    // are ordered after any write it could make. Armed only now, so the
+    // replacement's own updates above never stop here.
+    fixture.hold_central(AFTER_CALL).await?;
     fixture.release_central(BEFORE_SESSION_TURN).await?;
+    fixture.until_held_central(AFTER_CALL).await?;
+    fixture.release_central(AFTER_CALL).await?;
     match read_fixture_frame(&mut old_sock, "superseded socket termination").await? {
         None | Some(Ok(Message::Close { .. }) | Err(_)) => {}
         Some(Ok(frame)) => {

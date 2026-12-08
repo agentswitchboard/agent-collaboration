@@ -15,6 +15,7 @@ fn session(n: u64, id_bytes: usize, title: Option<String>) -> PersonSessionSumma
             machine_id: id(0x8001, n % 3).parse::<MachineId>().unwrap(),
             session_id: SessionId::try_from("s".repeat(id_bytes.max(1))).unwrap(),
         },
+        attachment_generation: AttachmentGeneration::try_from(n + 1).unwrap(),
         workspace_id: id(0x8002, n % 2).parse().unwrap(),
         agent_program: HarnessKind::Codex,
         title: title.map(|title| SessionTitle::try_from(title).unwrap()),
@@ -73,6 +74,7 @@ fn page_and_summary_round_trip_and_name_every_field() {
         json!({
             "centralSessionId": id(0x8000, 0xffff_ffff - 2),
             "readAddress": {"machineId": id(0x8001, 2), "sessionId": "ssssssss"},
+            "attachmentGeneration": 3,
             "workspaceId": id(0x8002, 0),
             "agentProgram": "codex",
             "title": null,
@@ -85,12 +87,20 @@ fn page_and_summary_round_trip_and_name_every_field() {
         serde_json::from_value::<PersonSessionPage>(encoded.clone()).unwrap(),
         page
     );
-    let mut missing_title = encoded;
-    missing_title["sessions"][1]
-        .as_object_mut()
-        .unwrap()
-        .remove("title");
-    assert!(serde_json::from_value::<PersonSessionPage>(missing_title).is_err());
+    for required in ["title", "attachmentGeneration"] {
+        let mut missing = encoded.clone();
+        missing["sessions"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove(required);
+        assert!(
+            serde_json::from_value::<PersonSessionPage>(missing).is_err(),
+            "{required} is required"
+        );
+    }
+    let mut zero_generation = encoded;
+    zero_generation["sessions"][1]["attachmentGeneration"] = json!(0);
+    assert!(serde_json::from_value::<PersonSessionPage>(zero_generation).is_err());
 }
 
 #[test]

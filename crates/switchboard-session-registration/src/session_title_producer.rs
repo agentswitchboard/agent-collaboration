@@ -8,19 +8,17 @@
 //! replaces the lane's newest title, so it never waits, and a lane that is
 //! waiting on Central sends only the newest title it has seen.
 //!
-//! A lane ends for good when Central accepts no more titles for the
-//! session's attachment, when the session is not a provider registration this
-//! Router holds, or when the producer stops; later titles for that session
-//! are dropped.
+//! A lane ends, and its entry in the registration's lane table goes with it,
+//! when the session's registration ends (the registration retires the lane),
+//! when Central accepts no more titles for the session's attachment, when the
+//! session is not a provider registration this Router holds, when the
+//! enrollment's work link is gone for good, or when the producer stops. A
+//! later title opens a new lane, which ends at once if none of that changed.
 
 use super::{CALL_BUDGET, LIVE_REGISTRATION_RETRY, ProviderSessionRegistration};
 use crate::session_title_projection::{SessionTitleProjection, TitleUpdateSettlement};
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{AttachmentGeneration, SessionTitle, SessionTitleError};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, PoisonError, Weak},
-};
 use switchboard_session_store::ProviderRegistrationState;
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -29,21 +27,9 @@ use workspace_ids::CentralSessionId;
 /// Sends each registered provider session's newest title to Central.
 #[derive(Clone)]
 pub struct SessionTitleProducer {
-    inner: Arc<ProducerInner>,
-}
-
-struct ProducerInner {
     registration: ProviderSessionRegistration,
-    lanes: Mutex<HashMap<SessionRef, TitleLane>>,
     tasks: TaskTracker,
     stopped: CancellationToken,
-}
-
-enum TitleLane {
-    /// A task projects the session's titles; this holds its newest one.
-    Running(watch::Sender<SessionTitle>),
-    /// The session's titles are no longer projected.
-    Ended,
 }
 
 /// Why a provider title was not taken for projection.
@@ -103,12 +89,9 @@ impl SessionTitleProducer {
         stopped: CancellationToken,
     ) -> Self {
         Self {
-            inner: Arc::new(ProducerInner {
-                registration,
-                lanes: Mutex::default(),
-                tasks,
-                stopped,
-            }),
+            registration,
+            tasks,
+            stopped,
         }
     }
 
@@ -128,50 +111,42 @@ impl SessionTitleProducer {
             .ok_or(IgnoredProviderTitle::Cleared)?
             .parse::<SessionTitle>()
             .map_err(IgnoredProviderTitle::Invalid)?;
-        let mut lanes = self
-            .inner
-            .lanes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        match lanes.get(target) {
-            Some(TitleLane::Running(newest)) => {
-                newest.send_replace(title);
-                return Ok(());
-            }
-            Some(TitleLane::Ended) => return Ok(()),
-            None if self.inner.stopped.is_cancelled() => return Ok(()),
-            None => {}
+        if self.stopped.is_cancelled() {
+            return Ok(());
         }
-        let (newest, titles) = watch::channel(title);
-        lanes.insert(target.clone(), TitleLane::Running(newest));
-        drop(lanes);
-        let producer = Arc::downgrade(&self.inner);
-        let registration = self.inner.registration.clone();
-        let stopped = self.inner.stopped.clone();
+        let lanes = &self.registration.title_lanes;
+        let Some(lane) = lanes.offer(target, title, &self.stopped) else {
+            return Ok(());
+        };
+        let registration = self.registration.clone();
         let target = target.clone();
-        self.inner.tasks.spawn(async move {
-            project_titles(&registration, &target, titles, &stopped).await;
-            end_lane(&producer, target);
+        self.tasks.spawn(async move {
+            project_titles(&registration, &target, lane.titles, &lane.retired).await;
+            registration.title_lanes.finish(&target, lane.id);
         });
         Ok(())
     }
-}
 
-fn end_lane(producer: &Weak<ProducerInner>, target: SessionRef) {
-    if let Some(producer) = producer.upgrade() {
-        producer
-            .lanes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(target, TitleLane::Ended);
+    /// Whether `target` has a running title lane.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn has_title_lane(&self, target: &SessionRef) -> bool {
+        self.registration.title_lanes.has_lane(target)
+    }
+
+    /// How many title lane tasks are running.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn running_title_lanes(&self) -> watch::Receiver<usize> {
+        self.registration.title_lanes.running_tasks()
     }
 }
 
 /// One session's lane: number each newest title, send it, and settle
 /// Central's answer. Returns when the session's titles can no longer be
-/// projected: Central stopped accepting them, the session is not a provider
-/// registration this Router holds, the work link is gone for good, or the
-/// producer stopped.
+/// projected: the lane was retired (its registration ended, or the producer
+/// stopped), Central stopped accepting them, the session is not a provider
+/// registration this Router holds, or the work link is gone for good.
 async fn project_titles(
     registration: &ProviderSessionRegistration,
     target: &SessionRef,

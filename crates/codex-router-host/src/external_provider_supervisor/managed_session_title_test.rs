@@ -1,14 +1,20 @@
-//! `sessions/DEL-22` R57/V21 through the live Router: a provider harness's
-//! own session title reaches Central over the real work link and a signed-in
-//! person reads it; after the Router restarts, the new process's first title,
-//! numbered from 1 again, is refused as stale, reissued past Central's number,
-//! and replaces the title the person reads.
+//! `sessions/DEL-22` R57/V21 through the live provider supervisor: a provider
+//! harness's own session title reaches Central over the real work link and a
+//! signed-in person reads it; after the supervisor restarts (the Mac's work
+//! link stays up), the new supervisor's first title, numbered from 1 again, is
+//! refused as stale, reissued past Central's number, and replaces the title
+//! the person reads; and when the session ends, its title lane ends with its
+//! registration.
+//!
+//! Waits are bounded by attempts, never by wall-clock time: every attempt is
+//! a real store read or Person link call, and running out fails the test.
 
 use std::{sync::Arc, time::Duration};
 
 use central_link_protocol::person_link_rpc::{
     WorkspaceMembershipReply, WorkspaceMembershipRequest,
 };
+use central_link_protocol::session_lifecycle_rpc::EndFleetSessionRpc;
 use central_person_link_client::{
     PersonLinkClient,
     memberships::WorkspaceMembershipOutcome,
@@ -30,11 +36,14 @@ use collaboration_protocol::{
     MessageContent, MessageDelivery, OperationId, ProviderIdentity, ProviderRequestedPolicy,
     ProviderRequestedSettings, RouterAccess, SessionRef,
 };
-use fleet_identity_protocol::SessionTitle;
-use router_clock::ManualClock;
+use fleet_identity_protocol::{
+    AttachmentGeneration, EndFleetSession, EndFleetSessionReply, EndSessionTarget, RouterEndCause,
+    SessionTitle,
+};
+use router_clock::{ManualClock, RuntimeClock};
 use serde_json::{Value, json};
 use switchboard_message_system::{
-    CloseReport,
+    CentralWorkOutcome, CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
 use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
@@ -48,8 +57,16 @@ const SESSION: &str = "titled-provider-session";
 const FIRST_TITLE: &str = "Title from the harness";
 const RESTARTED_TITLE: &str = "Title after the Router restarted";
 
+/// Store reads before a restarted supervisor must serve the session again.
+const STARTUP_VALIDATION_ATTEMPTS: usize = 10_000;
+/// Person link list calls before a title must be visible.
+const PERSON_READ_ATTEMPTS: usize = 1_000;
+/// Scheduler turns before a retired lane's task must have returned.
+const LANE_EXIT_ATTEMPTS: usize = 10_000;
+
 #[tokio::test]
-async fn a_harness_title_reaches_central_and_is_reissued_after_a_router_restart() {
+async fn a_harness_title_reaches_central_across_a_supervisor_restart_and_its_lane_ends_with_the_session()
+ {
     // Arrange: real Tokio Central, an enrolled Mac on its work link, and the
     // Owner signed in on a Person link as a member of the session workspace.
     let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
@@ -96,8 +113,8 @@ async fn a_harness_title_reaches_central_and_is_reissued_after_a_router_restart(
     let host_root = tempfile::tempdir().unwrap();
     let custody = fixture_session_key_custody(enrolled.root());
 
-    // Act 1: the first Router process creates the session and the harness
-    // names it during a turn.
+    // Act 1: the first supervisor creates the session and the harness names
+    // it during a turn.
     let host = HostConversationFixture::start_with_launch(
         host_root.path(),
         &mac.system,
@@ -127,8 +144,8 @@ async fn a_harness_title_reaches_central_and_is_reissued_after_a_router_restart(
     host.supervisor.shutdown().await.unwrap();
     drop(host);
 
-    // Act 2: a new Router process restores the session; its fresh projection
-    // numbers the harness's next title 1.
+    // Act 2: a new supervisor on the same root restores the session; its
+    // fresh projection numbers the harness's next title 1.
     let host = HostConversationFixture::start_with_launch(
         host_root.path(),
         &mac.system,
@@ -150,6 +167,31 @@ async fn a_harness_title_reaches_central_and_is_reissued_after_a_router_restart(
         stored_title(&central, &central_session_id).await,
         stored(RESTARTED_TITLE, 2)
     );
+
+    // Act 3: the session ends at Central and the Host's next reconciliation
+    // sweep settles its registration; no further title arrives.
+    let producer = host.supervisor.inner.title_producer.get().unwrap().clone();
+    let running = producer.running_title_lanes();
+    assert!(producer.has_title_lane(&target));
+    assert_eq!(*running.borrow(), 1, "the session's lane waits for a title");
+    end_at_central(&mac.system, &central_session_id, &clock).await;
+    let next_sweep = clock.monotonic_now().after(Duration::from_secs(30));
+    clock.not_due_check_now(next_sweep).await;
+    clock.advance(Duration::from_secs(30)).unwrap();
+
+    // Assert 3: the registration's end retires the lane: its task returns and
+    // its entry is gone, without another title or a supervisor shutdown.
+    until_no_title_lanes(&running).await;
+    assert!(!producer.has_title_lane(&target));
+    assert!(matches!(
+        host.store
+            .lock()
+            .await
+            .provider_registration_state(&target)
+            .await
+            .unwrap(),
+        Some(ProviderRegistrationState::Ended { .. })
+    ));
 
     host.supervisor.shutdown().await.unwrap();
     drop(host);
@@ -379,26 +421,67 @@ async fn registered_session(
     binding.central_session_id
 }
 
-/// Waits, bounded, until the restarted Router's startup reconciliation has
-/// validated the session's binding, so its registered row is served again.
+/// Waits, bounded by store reads, until the restarted supervisor's startup
+/// reconciliation has validated the session's binding, so its registered row
+/// is served again.
 async fn until_startup_validated(host: &HostConversationFixture, target: &SessionRef) {
-    let validated = tokio::time::timeout(Duration::from_secs(10), async {
-        while host
+    for _ in 0..STARTUP_VALIDATION_ATTEMPTS {
+        let record = host
             .store
             .lock()
             .await
             .session_record(target)
             .await
-            .unwrap()
-            .is_none()
-        {
-            tokio::task::yield_now().await;
+            .unwrap();
+        if record.is_some() {
+            return;
         }
-    })
-    .await;
-    assert!(
-        validated.is_ok(),
-        "the restarted Router never served the session"
+        tokio::task::yield_now().await;
+    }
+    panic!(
+        "the restarted supervisor never served the session within {STARTUP_VALIDATION_ATTEMPTS} store reads"
+    );
+}
+
+/// The person ends the session at Central over the Mac's registered work link.
+async fn end_at_central(
+    mac: &switchboard_message_system::MessageSystem,
+    session: &CentralSessionId,
+    clock: &ManualClock,
+) {
+    let calls = mac.central_calls();
+    let link = calls.registered_link().unwrap();
+    let organization_id = link.enrollment().organization_id.clone();
+    let ended = calls
+        .call_on::<EndFleetSessionRpc>(
+            &link,
+            organization_id,
+            EndFleetSession {
+                target: EndSessionTarget::CentralId {
+                    session_id: session.clone(),
+                    attachment_generation: AttachmentGeneration::INITIAL,
+                },
+                cause: RouterEndCause::EndedForGood {},
+            },
+            clock.monotonic_now().after(Duration::from_secs(5)),
+        )
+        .await;
+    let CentralWorkOutcome::Answered(EndFleetSessionReply::Settled { .. }) = ended else {
+        panic!("Central must settle the titled session");
+    };
+}
+
+/// Waits, bounded by scheduler turns, until no title lane task is running.
+async fn until_no_title_lanes(running: &tokio::sync::watch::Receiver<usize>) {
+    for _ in 0..LANE_EXIT_ATTEMPTS {
+        if *running.borrow() == 0 {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!(
+        "the ended session's title lane still runs after {LANE_EXIT_ATTEMPTS} scheduler turns ({} running)",
+        *running.borrow()
     );
 }
 
@@ -458,23 +541,20 @@ async fn join_session_workspace(person: &mut PersonLinkClient) {
     );
 }
 
-/// Waits, bounded, until the person's session list shows `title` for
-/// `session`. Each read is a full answered Person link call.
+/// Waits, bounded by Person link calls, until the person's session list shows
+/// `title` for `session`. Each attempt is a full answered list call.
 async fn until_listed(person: &mut PersonLinkClient, session: &CentralSessionId, title: &str) {
-    let listed = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let sessions = person.list_sessions(None).await.unwrap();
-            if sessions.iter().any(|listed| {
-                &listed.central_session_id == session
-                    && listed.title.as_ref().map(SessionTitle::as_str) == Some(title)
-            }) {
-                return;
-            }
-            tokio::task::yield_now().await;
+    for _ in 0..PERSON_READ_ATTEMPTS {
+        let sessions = person.list_sessions(None).await.unwrap();
+        if sessions.iter().any(|listed| {
+            &listed.central_session_id == session
+                && listed.title.as_ref().map(SessionTitle::as_str) == Some(title)
+        }) {
+            return;
         }
-    })
-    .await;
-    assert!(listed.is_ok(), "the person never read the title {title:?}");
+        tokio::task::yield_now().await;
+    }
+    panic!("the person never read the title {title:?} within {PERSON_READ_ATTEMPTS} list calls");
 }
 
 fn stored(title: &str, title_seq: i64) -> Vec<Vec<SqlValue>> {

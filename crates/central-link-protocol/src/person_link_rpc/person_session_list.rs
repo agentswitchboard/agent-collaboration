@@ -8,7 +8,9 @@
 //! allowance withdrawn between pages leaves nothing of it on later pages, and
 //! `next` only ever names a session the page carried.
 
-use fleet_identity_protocol::{HarnessKind, OrganizationId, SessionTime, SessionTitle};
+use fleet_identity_protocol::{
+    AttachmentGeneration, HarnessKind, OrganizationId, SessionTime, SessionTitle,
+};
 use fleet_rpc::{IndependentReplyRpc, Rpc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -136,13 +138,17 @@ pub struct PersonSessionPage {
 }
 
 /// One session as a person's list shows it. `read_address` is where the
-/// session is attached now; `gw/DEL-08` introduces a reader to that machine.
-/// Central holds no session text.
+/// session is attached now and `attachment_generation` is that attachment's
+/// generation, so together they name the session's current stream and tell a
+/// reattached session apart from its earlier attachment at the same address;
+/// `gw/DEL-08` introduces a reader to that machine. Central holds no session
+/// text.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonSessionSummary {
     pub central_session_id: CentralSessionId,
     pub read_address: SessionRef,
+    pub attachment_generation: AttachmentGeneration,
     pub workspace_id: WorkspaceId,
     pub agent_program: HarnessKind,
     #[serde(deserialize_with = "Option::deserialize")]

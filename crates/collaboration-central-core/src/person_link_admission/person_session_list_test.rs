@@ -11,7 +11,7 @@ use central_link_protocol::{
         PersonSessionSummary,
     },
 };
-use fleet_identity_protocol::{HarnessKind, OrganizationId, SessionTitle};
+use fleet_identity_protocol::{AttachmentGeneration, HarnessKind, OrganizationId, SessionTitle};
 use fleet_rpc::Envelope;
 use hegel::generators as gs;
 use workspace_ids::{MachineId, SessionId, SessionRef};
@@ -41,6 +41,7 @@ fn session(n: u64, id_bytes: usize, title: Option<String>) -> PersonSessionSumma
             machine_id: id(0x8001, n % 3).parse::<MachineId>().unwrap(),
             session_id: SessionId::try_from("s".repeat(id_bytes.max(1))).unwrap(),
         },
+        attachment_generation: AttachmentGeneration::INITIAL,
         workspace_id: id(0x8002, n % 2).parse().unwrap(),
         agent_program: HarnessKind::Codex,
         title: title.map(|title| SessionTitle::try_from(title).unwrap()),
@@ -51,11 +52,13 @@ fn session(n: u64, id_bytes: usize, title: Option<String>) -> PersonSessionSumma
 }
 
 /// The largest summary the wire allows: a 4096-byte agent session id of
-/// characters JSON escapes to two bytes, and a 1 KiB title of control
-/// characters JSON escapes to six bytes apiece.
+/// characters JSON escapes to two bytes, a 1 KiB title of control
+/// characters JSON escapes to six bytes apiece, and the largest generation.
 fn largest(n: u64) -> PersonSessionSummary {
     let mut summary = session(n, 1, Some("\u{1}".repeat(1024)));
     summary.read_address.session_id = SessionId::try_from("\"".repeat(4096)).unwrap();
+    summary.attachment_generation =
+        AttachmentGeneration::try_from(AttachmentGeneration::MAX).unwrap();
     summary.session_state = PersonSessionState::Ended;
     summary.settled_at = Some("2030-03-17T17:00:01.000Z".to_owned().try_into().unwrap());
     summary
@@ -225,12 +228,33 @@ fn hegel_paging_reaches_every_session_once_within_every_frame() {
         "single_page",
         "largest_session_sent",
     ]);
+    // More of the largest sessions than one reply frame holds, and fewer than
+    // a full page: a walk of them at Central's page limit splits by bytes.
+    let past_one_frame = u64::try_from(
+        LINK_MAX_EGRESS_TEXT_BYTES / serde_json::to_vec(&largest(0)).unwrap().len() + 1,
+    )
+    .unwrap();
+    assert!(past_one_frame < u64::from(PERSON_SESSION_PAGE_LIMIT));
     hegel::Hegel::new(|case: hegel::TestCase| {
-        let count = case.draw(gs::integers::<u64>().max_value(260));
-        let limit = usize::from(case.draw(gs::integers::<u16>().min_value(1).max_value(100)));
-        // Half the walks hold only the largest sessions, so pages also fill
-        // by bytes before they fill by count.
+        // Half the walks hold only the largest sessions, more than one frame
+        // holds, at Central's page limit, so pages fill by bytes before they
+        // fill by count. The rest mix sizes under any limit.
         let only_largest = case.draw(gs::booleans());
+        let (count, limit) = if only_largest {
+            (
+                case.draw(
+                    gs::integers::<u64>()
+                        .min_value(past_one_frame)
+                        .max_value(260),
+                ),
+                usize::from(PERSON_SESSION_PAGE_LIMIT),
+            )
+        } else {
+            (
+                case.draw(gs::integers::<u64>().max_value(260)),
+                usize::from(case.draw(gs::integers::<u16>().min_value(1).max_value(100))),
+            )
+        };
         let all: Vec<_> = (0..count)
             .map(|n| match case.draw(gs::integers::<u8>().max_value(3)) {
                 _ if only_largest => largest(n),

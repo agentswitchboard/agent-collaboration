@@ -411,7 +411,7 @@ impl ProviderSessionRegistration {
             .settle_provider_registration(target, attachment, &ending, self.now_ms())
             .await
             .map_err(|_| RegistrationFailure::Store)?;
-        self.local_records.remove(target);
+        self.forget_registration(target);
         Ok(())
     }
 
@@ -432,7 +432,7 @@ impl ProviderSessionRegistration {
             )
             .await
             .map_err(|_| RegistrationFailure::Store)?;
-        self.local_records.remove(target);
+        self.forget_registration(target);
         Ok(())
     }
 }
