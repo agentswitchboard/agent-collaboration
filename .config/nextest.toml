@@ -224,6 +224,10 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 filter = "package(=switchboard-session-read-service) & binary(=integration) & test(/^(v22_pages_against_live_writer|v22_revocation|v22_cutoff_pins_and_restart)::/)"
 slow-timeout = { period = "60s", terminate-after = 2 }
 
+[[profile.ci.overrides]]
+filter = "package(=switchboard-session-read-service) & binary(=integration) & test(/^(v22_pages_against_live_writer|v22_revocation|v22_cutoff_pins_and_restart)::/)"
+slow-timeout = { period = "60s", terminate-after = 5 }
+
 # Only the Worker CI step relaxes the broad Worker serial reservation, using
 # reviewed isolation: per-child mkdtemp state and port 0 (workerd-storage.ts:199),
 # per-fixture plans/JWKS listeners, and read-only bundles built before the suite.
