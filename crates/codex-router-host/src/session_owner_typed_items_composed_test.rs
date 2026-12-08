@@ -198,7 +198,8 @@ async fn live_and_replay_typed_items_reach_the_stamped_hub_and_flat_events_are_u
         Some("live answer")
     );
     assert!(matches!(&tool_call(&items[4]).expect("live edit").action,
-        ToolAction::FileChange { changes } if changes[0].path == "/repo/a.rs"));
+        ToolAction::FileChange { changes, omitted_changes: None }
+            if changes[0].path == BoundedText::whole("/repo/a.rs")));
     for item in items {
         uuid_v7(item);
     }
@@ -562,14 +563,18 @@ async fn every_stamped_item_from_oversized_acp_updates_fits_one_frame() {
     // Assert: every file listed in the agent's order with its path and change kind; the
     // first three diffs whole, the fourth (the first over the 192 KiB diff budget) and the
     // small fifth after it kept only as their full size.
-    let ToolAction::FileChange { changes } = &tool_call(edit).expect("edit").action else {
-        panic!("the five-file edit");
+    let ToolAction::FileChange {
+        changes,
+        omitted_changes: None,
+    } = &tool_call(edit).expect("edit").action
+    else {
+        panic!("the five-file edit, every file listed");
     };
     let expected_changes = files
         .iter()
         .enumerate()
         .map(|(index, file)| FileChange {
-            path: file.path.to_owned(),
+            path: BoundedText::whole(file.path),
             change: if file.old.is_some() {
                 FileChangeKind::Changed
             } else {
@@ -650,7 +655,7 @@ fn change_summary(change: &FileChange) -> String {
         Some(FileDiff::Cut { bytes }) => format!("cut({} bytes)", bytes.get()),
         None => "no diff".to_owned(),
     };
-    format!("{} {:?} {diff}", change.path, change.change)
+    format!("{} {:?} {diff}", change.path.text(), change.change)
 }
 
 /// One file of the five-file edit, as the agent reports it.

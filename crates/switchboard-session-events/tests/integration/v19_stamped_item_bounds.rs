@@ -44,19 +44,33 @@ fn turn_started() -> HubPublicationFact {
     })
 }
 
-/// A five-file change: diffs kept whole in the agent's order while they fit 192 KiB
-/// together, the rest cut to their size; output at 64 KiB; title at 1 KiB; locations
-/// at 4 KiB each, with the remainder counted.
+/// The bytes a listed file adds to the change list apart from its kept diff text, with
+/// the comma that separates it from the next.
+fn listed_bytes(change: &FileChange) -> usize {
+    let kept_diff = match &change.diff {
+        Some(FileDiff::Texts { new, .. }) => serde_json::to_string(new).expect("encode").len() - 2,
+        _ => 0,
+    };
+    serde_json::to_vec(change).expect("encode").len() + 1 - kept_diff
+}
+
+/// A file change at every cap: five files whose diffs are kept whole in the agent's order
+/// while they fit 192 KiB together, the rest cut to their size, then files with paths cut
+/// at 4 KiB while the list fits its 64 KiB, the remainder counted; output at 64 KiB; name
+/// and title at 1 KiB; locations at 4 KiB each, with the remainder counted.
 fn tool_at_its_caps() -> DraftItemBody {
-    let diff_text = |index: usize| format!("{index}{}", "+line\n".repeat(60 * KIB / 6));
-    let changes = (0..5)
+    // Each diff encodes to just under 64 KiB ("\n" takes two bytes), so three fill the
+    // 192 KiB diff budget, measured encoded as the projection measures it.
+    let diff_text = |index: usize| format!("{index}{}", "+line\n".repeat((64 * KIB - 1) / 7));
+    let encoded_text = |text: &str| serde_json::to_string(text).expect("encode").len() - 2;
+    let mut changes = (0..5)
         .map(|index| {
             let new = diff_text(index);
-            let kept_so_far = index * new.len();
+            let kept_so_far = index * encoded_text(&new);
             FileChange {
-                path: format!("src/file_{index}.rs"),
+                path: BoundedText::whole(format!("src/file_{index}.rs")),
                 change: FileChangeKind::Changed,
-                diff: Some(if kept_so_far + new.len() <= 192 * KIB {
+                diff: Some(if kept_so_far + encoded_text(&new) <= 192 * KIB {
                     FileDiff::Texts { old: None, new }
                 } else {
                     FileDiff::Cut {
@@ -65,13 +79,31 @@ fn tool_at_its_caps() -> DraftItemBody {
                 }),
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let mut list_used = changes.iter().map(listed_bytes).sum::<usize>();
+    for index in 0.. {
+        let long = FileChange {
+            path: cut(format!("{index}{}", "d/".repeat(2 * KIB - 1)), 9_000),
+            change: FileChangeKind::Added,
+            diff: Some(FileDiff::Cut {
+                bytes: DecimalCount::from(70_000),
+            }),
+        };
+        if list_used + listed_bytes(&long) > 64 * KIB {
+            break;
+        }
+        list_used += listed_bytes(&long);
+        changes.push(long);
+    }
     DraftItemBody::Assistant(AssistantBody::ToolCall {
         call: Box::new(ToolCall {
-            source_name: Some("Edit".to_owned()),
+            source_name: Some(cut(escape_heavy_text(KIB), 4 * KIB as u64)),
             kind: ToolKind::Edit,
             title: Some(cut(escape_heavy_text(KIB), 4 * KIB as u64)),
-            action: ToolAction::FileChange { changes },
+            action: ToolAction::FileChange {
+                changes,
+                omitted_changes: Some(DecimalCount::from(1_000)),
+            },
             state: ToolState::Completed {
                 output: Some(cut(escape_heavy_text(64 * KIB), 640 * KIB as u64)),
                 exit_code: Some(0),
@@ -123,10 +155,15 @@ async fn items_at_their_caps_fit_once_stamped() {
     else {
         panic!("expected the tool call, got {:?}", tool.body);
     };
-    let ToolAction::FileChange { changes } = &call.action else {
-        panic!("expected the file change");
+    let ToolAction::FileChange {
+        changes,
+        omitted_changes: Some(omitted),
+    } = &call.action
+    else {
+        panic!("expected the counted file change");
     };
-    assert_eq!(changes.len(), 5, "every file stays listed");
+    assert!(changes.len() > 5, "the list is filled to its budget");
+    assert_eq!(omitted.get(), 1_000);
     assert!(matches!(changes[4].diff, Some(FileDiff::Cut { .. })));
     for item in [message, tool] {
         assert!(

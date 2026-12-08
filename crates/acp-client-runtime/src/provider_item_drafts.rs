@@ -13,14 +13,15 @@ use agent_client_protocol::schema::v1::{
 use serde_json::Value;
 use session_event_model::{DraftItemBody, ItemFamily};
 use switchboard_session_payloads::{
-    AssistantBody, BoundedText, DecimalCount, FileChange, FileChangeKind, FileDiff, FileLocation,
-    PlanEntry, PlanEntryPriority, PlanEntryState, RawInput, SessionBody, ToolAction, ToolCall,
-    ToolKind, ToolState, UserBody,
+    AssistantBody, BoundedText, DecimalCount, FileChangeKind, FileLocation, PlanEntry,
+    PlanEntryPriority, PlanEntryState, RawInput, SessionBody, ToolAction, ToolCall, ToolKind,
+    ToolState, UserBody,
 };
 
 use crate::item_size_bounds::{
-    COMMAND_CAP, KeptOutput, METADATA_BUDGET, PATH_CAP, STAMPED_ENVELOPE_HEADROOM, TITLE_CAP,
-    bounded_file_changes, bounded_head, bounded_raw_input, encoded_text_bytes, locations_within,
+    COMMAND_CAP, KeptFileChanges, KeptOutput, METADATA_BUDGET, PATH_CAP, ReportedFileChange,
+    SHORT_FIELD_CAP, STAMPED_ENVELOPE_HEADROOM, TITLE_CAP, bounded_file_changes, bounded_head,
+    bounded_raw_input, encoded_text_bytes, locations_within,
 };
 
 /// Whether the tool's requested input reaches the item. Only the debug-build drop control
@@ -50,7 +51,7 @@ impl ToolInputReport {
 #[derive(Clone, Debug)]
 struct KeptInput {
     command: Option<BoundedText>,
-    folder: Option<String>,
+    folder: Option<BoundedText>,
     raw: RawInput,
 }
 
@@ -68,12 +69,13 @@ struct KeptRawOutput {
 /// the tool's results, a record never holds more than its caps.
 #[derive(Clone, Debug)]
 pub(crate) struct AcpToolCallRecord {
-    name: Option<String>,
+    name: Option<BoundedText>,
     kind: AcpKind,
     title: Option<BoundedText>,
     status: AcpStatus,
-    /// The latest content's diffs, within the item's diff budget.
-    changes: Vec<FileChange>,
+    /// The latest content's changed files that fit the item's change list and diff
+    /// budgets, and how many more it reported.
+    changes: KeptFileChanges,
     /// The latest content's text blocks, joined, when it has any.
     content_output: Option<KeptOutput>,
     /// The locations that fit the whole metadata budget, and how many more were reported.
@@ -86,7 +88,7 @@ pub(crate) struct AcpToolCallRecord {
 impl AcpToolCallRecord {
     pub(crate) fn started(call: &AcpToolCall) -> Self {
         let mut record = Self::unannounced();
-        record.name.clone_from(&call.name);
+        record.set_name(call.name.as_deref());
         record.kind = call.kind;
         record.set_title(&call.title);
         record.status = call.status;
@@ -104,7 +106,7 @@ impl AcpToolCallRecord {
             kind: AcpKind::Other,
             title: None,
             status: AcpStatus::Pending,
-            changes: Vec::new(),
+            changes: KeptFileChanges::default(),
             content_output: None,
             locations: Vec::new(),
             omitted_locations: 0,
@@ -116,7 +118,7 @@ impl AcpToolCallRecord {
     /// Replace only the fields the update carries; earlier fields stay.
     pub(crate) fn merge(&mut self, fields: &ToolCallUpdateFields) {
         if let Some(name) = &fields.name {
-            self.name = Some(name.clone());
+            self.set_name(Some(name));
         }
         if let Some(kind) = fields.kind {
             self.kind = kind;
@@ -141,32 +143,29 @@ impl AcpToolCallRecord {
         }
     }
 
+    fn set_name(&mut self, name: Option<&str>) {
+        self.name = name.map(|name| bounded_head(name, SHORT_FIELD_CAP));
+    }
+
     fn set_title(&mut self, title: &str) {
         self.title = (!title.is_empty()).then(|| bounded_head(title, TITLE_CAP));
     }
 
     /// A file change when the agent sent diffs, and the output its text blocks carry.
     fn set_content(&mut self, content: &[ToolCallContent]) {
-        self.changes = bounded_file_changes(
-            content
-                .iter()
-                .filter_map(|content| match content {
-                    ToolCallContent::Diff(diff) => Some(FileChange {
-                        path: diff.path.to_string_lossy().into_owned(),
-                        change: if diff.old_text.is_some() {
-                            FileChangeKind::Changed
-                        } else {
-                            FileChangeKind::Added
-                        },
-                        diff: Some(FileDiff::Texts {
-                            old: diff.old_text.clone(),
-                            new: diff.new_text.clone(),
-                        }),
-                    }),
-                    _ => None,
-                })
-                .collect(),
-        );
+        self.changes = bounded_file_changes(content.iter().filter_map(|content| match content {
+            ToolCallContent::Diff(diff) => Some(ReportedFileChange {
+                path: diff.path.to_string_lossy(),
+                change: if diff.old_text.is_some() {
+                    FileChangeKind::Changed
+                } else {
+                    FileChangeKind::Added
+                },
+                old: diff.old_text.as_deref(),
+                new: &diff.new_text,
+            }),
+            _ => None,
+        }));
         let texts = content
             .iter()
             .filter_map(|content| match content {
@@ -202,11 +201,16 @@ impl AcpToolCallRecord {
             .title
             .as_ref()
             .map_or(0, |title| encoded_text_bytes(title.text()))
-            + self.name.as_deref().map_or(0, encoded_text_bytes)
+            + self
+                .name
+                .as_ref()
+                .map_or(0, |name| encoded_text_bytes(name.text()))
             + match &action {
                 ToolAction::Shell { command, folder } => {
                     encoded_text_bytes(command.text())
-                        + folder.as_deref().map_or(0, encoded_text_bytes)
+                        + folder
+                            .as_ref()
+                            .map_or(0, |folder| encoded_text_bytes(folder.text()))
                 }
                 _ => 0,
             };
@@ -231,9 +235,11 @@ impl AcpToolCallRecord {
     /// A file change when the agent sent diffs; a shell command when an execute tool named
     /// its command; otherwise the raw input as "other", or "not reported" when absent.
     fn action(&self) -> ToolAction {
-        if !self.changes.is_empty() {
+        let KeptFileChanges { changes, omitted } = &self.changes;
+        if !changes.is_empty() || *omitted > 0 {
             return ToolAction::FileChange {
-                changes: self.changes.clone(),
+                changes: changes.clone(),
+                omitted_changes: (*omitted > 0).then(|| DecimalCount::from(*omitted)),
             };
         }
         match &self.input {
@@ -280,18 +286,21 @@ impl AcpToolCallRecord {
     /// The text bytes this record holds, for checking that it stays within its caps.
     #[cfg(test)]
     pub(crate) fn retained_bytes(&self) -> usize {
+        use switchboard_session_payloads::{FileChange, FileDiff};
+
         let text = |text: &BoundedText| text.text().len();
         let diff_bytes = |change: &FileChange| match &change.diff {
             Some(FileDiff::Texts { old, new }) => old.as_ref().map_or(0, String::len) + new.len(),
             Some(FileDiff::UnifiedPatch { patch }) => patch.len(),
             Some(FileDiff::Cut { .. }) | None => 0,
         };
-        self.name.as_ref().map_or(0, String::len)
+        self.name.as_ref().map_or(0, text)
             + self.title.as_ref().map_or(0, text)
             + self
                 .changes
+                .changes
                 .iter()
-                .map(|change| change.path.len() + diff_bytes(change))
+                .map(|change| text(&change.path) + diff_bytes(change))
                 .sum::<usize>()
             + self
                 .content_output
@@ -304,7 +313,7 @@ impl AcpToolCallRecord {
                 .sum::<usize>()
             + self.input.as_ref().map_or(0, |input| {
                 input.command.as_ref().map_or(0, text)
-                    + input.folder.as_ref().map_or(0, String::len)
+                    + input.folder.as_ref().map_or(0, text)
                     + match &input.raw {
                         RawInput::Value { value } => value.to_string().len(),
                         RawInput::NotReported | RawInput::TooLarge { .. } => 0,
@@ -320,7 +329,10 @@ impl AcpToolCallRecord {
 fn kept_input(input: &Value) -> KeptInput {
     KeptInput {
         command: shell_command(input).map(|command| bounded_head(&command, COMMAND_CAP)),
-        folder: input.get("cwd").and_then(Value::as_str).map(str::to_owned),
+        folder: input
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(|folder| bounded_head(folder, PATH_CAP)),
         raw: bounded_raw_input(Some(input)),
     }
 }

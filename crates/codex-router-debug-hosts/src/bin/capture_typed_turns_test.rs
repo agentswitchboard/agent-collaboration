@@ -160,13 +160,14 @@ fn the_witness_checks_are_exact_and_the_control_needs_the_withheld_call() {
         ToolKind::Edit,
         ToolAction::FileChange {
             changes: vec![FileChange {
-                path: scratch.join(WITNESS_FILE).display().to_string(),
+                path: BoundedText::whole(scratch.join(WITNESS_FILE).display().to_string()),
                 change: FileChangeKind::Added,
                 diff: Some(FileDiff::Texts {
                     old: None,
                     new: WITNESS_CONTENT.to_owned(),
                 }),
             }],
+            omitted_changes: None,
         },
         completed("", None),
     );

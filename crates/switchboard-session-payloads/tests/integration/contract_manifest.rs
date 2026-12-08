@@ -6,7 +6,7 @@ pub(super) const BOUNDED_TEXT_SIZE_EXCEPTION: &str = "bounded-text-full-bytes-ge
 
 /// The one revision named by the manifest and by every example file it covers.
 /// Advance the number whenever a published type or example changes.
-pub(super) const REVISION: &str = "session-read-contract-v1-r2";
+pub(super) const REVISION: &str = "session-read-contract-v1-r3";
 
 pub(super) const ROOTS: [&str; 4] = ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"];
 
@@ -92,7 +92,7 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
     assert_eq!(manifest.get("version"), Some(&json!(1)));
     assert_eq!(
         manifest.get("revision"),
-        Some(&json!("session-read-contract-v1-r2"))
+        Some(&json!("session-read-contract-v1-r3"))
     );
     assert_eq!(
         manifest.get("roots"),

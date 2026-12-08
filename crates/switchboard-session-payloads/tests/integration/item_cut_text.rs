@@ -170,7 +170,9 @@ fn every_cuttable_text_field_uses_the_bounded_text_schema() {
     let defs = schema.get("$defs").unwrap();
     for (definition, pointer) in [
         ("ToolCall", "/properties/title"),
+        ("ToolCall", "/properties/sourceName"),
         ("FileLocation", "/properties/path"),
+        ("FileChange", "/properties/path"),
     ] {
         let field = defs.pointer(&format!("/{definition}{pointer}")).unwrap();
         let text = serde_json::to_string(field).unwrap();
@@ -199,6 +201,18 @@ fn every_cuttable_text_field_uses_the_bounded_text_schema() {
             "{definition}.{variant}.{field}"
         );
     }
+    let shell = defs
+        .pointer("/ToolAction/oneOf")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .find(|branch| branch.pointer("/properties/kind/const") == Some(&json!("shell")))
+        .unwrap();
+    let folder = serde_json::to_string(shell.pointer("/properties/folder").unwrap()).unwrap();
+    assert!(
+        folder.contains("#/$defs/BoundedText"),
+        "ToolAction.shell.folder: {folder}"
+    );
     let bounded = defs.get("BoundedText").unwrap();
     assert_eq!(bounded["required"], json!(["text", "cut"]));
     assert_eq!(bounded["then"], json!({"required": ["fullBytes"]}));

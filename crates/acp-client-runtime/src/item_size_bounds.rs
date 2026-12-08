@@ -4,9 +4,11 @@
 //! over its limit, and every cut keeps its full size or count. Cuts fall on UTF-8
 //! character boundaries. The hub's last guard (an oversized notice) is not applied here.
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 use switchboard_session_payloads::{
-    BoundedText, DecimalCount, FileChange, FileDiff, FileLocation, RawInput,
+    BoundedText, DecimalCount, FileChange, FileChangeKind, FileDiff, FileLocation, RawInput,
 };
 
 const KIB: usize = 1024;
@@ -18,8 +20,10 @@ pub(crate) const MESSAGE_TEXT_TAIL: usize = 64 * KIB;
 pub(crate) const TITLE_CAP: usize = KIB;
 /// A shell command, as shown, keeps 16 KiB (D47).
 pub(crate) const COMMAND_CAP: usize = 16 * KIB;
-/// Each touched file's path keeps 4 KiB (D47).
+/// Each touched file's path, and a shell command's folder, keeps 4 KiB (D47).
 pub(crate) const PATH_CAP: usize = 4 * KIB;
+/// The agent's own name for a tool keeps 1 KiB, as a title does (D47).
+pub(crate) const SHORT_FIELD_CAP: usize = KIB;
 /// Everything in an item other than its content: title, command, names, locations (D47).
 pub(crate) const METADATA_BUDGET: usize = 64 * KIB;
 /// What the hub adds when it stamps an item at the largest sizes it allows: a 256-byte
@@ -34,6 +38,22 @@ pub(crate) const RUNNING_OUTPUT_TAIL: usize = 16 * KIB;
 pub(crate) const RAW_INPUT_CAP: usize = 64 * KIB;
 /// All diffs of one item together keep 192 KiB (D22).
 pub(crate) const DIFF_BUDGET: usize = 192 * KIB;
+/// The changed files' entries other than their kept diff texts (paths, kinds, cut diffs
+/// and separators) keep 64 KiB together. The rest are counted, not listed.
+pub(crate) const CHANGE_LIST_BUDGET: usize = 64 * KIB;
+/// The item limit of D22, which the hub's last guard enforces.
+const ITEM_LIMIT: usize = 384 * KIB;
+
+// A file-change item at every cap is exactly the item limit: its metadata, its finished
+// output, its kept diffs and its list of changed files.
+const _: () = assert!(
+    METADATA_BUDGET
+        + FINISHED_OUTPUT_HEAD
+        + FINISHED_OUTPUT_TAIL
+        + DIFF_BUDGET
+        + CHANGE_LIST_BUDGET
+        == ITEM_LIMIT
+);
 
 /// The bytes a character takes inside a JSON string, as `serde_json` writes it.
 const fn escaped_char_bytes(character: char) -> usize {
@@ -125,49 +145,75 @@ pub(crate) fn bounded_raw_input(input: Option<&Value>) -> RawInput {
     }
 }
 
-fn encoded_diff_bytes(diff: &FileDiff) -> usize {
-    match diff {
-        FileDiff::Texts { old, new } => {
-            old.as_deref().map_or(0, encoded_text_bytes) + encoded_text_bytes(new)
-        }
-        FileDiff::UnifiedPatch { patch } => encoded_text_bytes(patch),
-        FileDiff::Cut { .. } => 0,
-    }
+/// One changed file as the agent reported it, before any cut.
+pub(crate) struct ReportedFileChange<'report> {
+    pub(crate) path: Cow<'report, str>,
+    pub(crate) change: FileChangeKind,
+    pub(crate) old: Option<&'report str>,
+    pub(crate) new: &'report str,
 }
 
-fn diff_full_bytes(diff: &FileDiff) -> u64 {
-    let bytes = match diff {
-        FileDiff::Texts { old, new } => old.as_deref().map_or(0, str::len) + new.len(),
-        FileDiff::UnifiedPatch { patch } => patch.len(),
-        FileDiff::Cut { bytes } => return bytes.get(),
-    };
-    u64::try_from(bytes).unwrap_or(u64::MAX)
+/// The changed files an item lists, in the agent's order, and how many more it reported.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct KeptFileChanges {
+    pub(crate) changes: Vec<FileChange>,
+    pub(crate) omitted: u64,
 }
 
-/// Files keep the agent's order and every file stays listed. Diffs are kept whole while
+/// Files keep the agent's order. Each path is cut to its cap. Diffs are kept whole while
 /// they fit the item's diff budget together; the first that does not fit and every one
-/// after it keeps only its size (V19).
-pub(crate) fn bounded_file_changes(changes: Vec<FileChange>) -> Vec<FileChange> {
-    let mut used = 0usize;
-    let mut over_budget = false;
-    changes
-        .into_iter()
-        .map(|mut change| {
-            if let Some(diff) = change.diff.take() {
-                let bytes = encoded_diff_bytes(&diff);
-                over_budget = over_budget || used.saturating_add(bytes) > DIFF_BUDGET;
-                change.diff = Some(if over_budget {
-                    FileDiff::Cut {
-                        bytes: DecimalCount::from(diff_full_bytes(&diff)),
-                    }
-                } else {
-                    used += bytes;
-                    diff
-                });
-            }
-            change
-        })
-        .collect()
+/// after it keeps only its size (V19). Files are listed while their entries, apart from
+/// their kept diff texts, fit the change list budget together; the first that does not
+/// fit and every one after it is only counted. A file that is not listed is never copied.
+pub(crate) fn bounded_file_changes<'report>(
+    reported: impl IntoIterator<Item = ReportedFileChange<'report>>,
+) -> KeptFileChanges {
+    let mut kept = KeptFileChanges::default();
+    let mut diff_used = 0usize;
+    let mut diffs_over_budget = false;
+    let mut list_used = 0usize;
+    for change in reported {
+        if kept.omitted > 0 {
+            kept.omitted += 1;
+            continue;
+        }
+        let diff_bytes = change.old.map_or(0, encoded_text_bytes) + encoded_text_bytes(change.new);
+        let keeps_diff = !diffs_over_budget && diff_used.saturating_add(diff_bytes) <= DIFF_BUDGET;
+        // The entry as listed, with a kept diff's texts left empty: what it adds to the
+        // list besides those texts, plus the comma that separates it from the next.
+        let mut entry = FileChange {
+            path: bounded_head(&change.path, PATH_CAP),
+            change: change.change,
+            diff: Some(if keeps_diff {
+                FileDiff::Texts {
+                    old: change.old.map(|_| String::new()),
+                    new: String::new(),
+                }
+            } else {
+                let full = change.old.map_or(0, str::len) + change.new.len();
+                FileDiff::Cut {
+                    bytes: DecimalCount::from(u64::try_from(full).unwrap_or(u64::MAX)),
+                }
+            }),
+        };
+        let list_bytes = serde_json::to_vec(&entry).map_or(usize::MAX, |encoded| encoded.len()) + 1;
+        if list_used.saturating_add(list_bytes) > CHANGE_LIST_BUDGET {
+            kept.omitted = 1;
+            continue;
+        }
+        list_used += list_bytes;
+        if keeps_diff {
+            diff_used += diff_bytes;
+            entry.diff = Some(FileDiff::Texts {
+                old: change.old.map(str::to_owned),
+                new: change.new.to_owned(),
+            });
+        } else {
+            diffs_over_budget = true;
+        }
+        kept.changes.push(entry);
+    }
+    kept
 }
 
 /// The leading locations whose encodings fit `budget` together, in the agent's order, and

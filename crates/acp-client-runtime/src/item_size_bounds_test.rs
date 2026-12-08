@@ -1,12 +1,16 @@
+use std::borrow::Cow;
+
 use hegel::generators as gs;
 use serde_json::json;
-use switchboard_session_payloads::{FileChange, FileChangeKind, FileDiff, FileLocation, RawInput};
+use switchboard_session_payloads::{
+    BoundedText, FileChange, FileChangeKind, FileDiff, FileLocation, RawInput,
+};
 
 use super::{
-    DIFF_BUDGET, FINISHED_OUTPUT_HEAD, FINISHED_OUTPUT_TAIL, KeptOutput, MESSAGE_TEXT_HEAD,
-    MESSAGE_TEXT_TAIL, MessageTextSoFar, PATH_CAP, RAW_INPUT_CAP, RUNNING_OUTPUT_TAIL,
-    bounded_file_changes, bounded_head, bounded_head_and_tail, bounded_raw_input, bounded_tail,
-    encoded_text_bytes, locations_within,
+    CHANGE_LIST_BUDGET, DIFF_BUDGET, FINISHED_OUTPUT_HEAD, FINISHED_OUTPUT_TAIL, KeptFileChanges,
+    KeptOutput, MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL, MessageTextSoFar, PATH_CAP, RAW_INPUT_CAP,
+    RUNNING_OUTPUT_TAIL, ReportedFileChange, bounded_file_changes, bounded_head,
+    bounded_head_and_tail, bounded_raw_input, bounded_tail, encoded_text_bytes, locations_within,
 };
 
 fn location(path: &str, line: Option<u32>) -> FileLocation {
@@ -108,15 +112,56 @@ fn a_400_kib_reply_keeps_its_first_256_and_last_64_kib() {
     );
 }
 
-fn change(index: usize, kib: usize) -> FileChange {
-    FileChange {
-        path: format!("src/file_{index}.rs"),
-        change: FileChangeKind::Changed,
-        diff: Some(FileDiff::Texts {
-            old: Some("old\n".to_owned()),
-            new: format!("{index}{}", "x".repeat(kib * 1024)),
-        }),
+/// A changed file as an agent reports it: its path, and its old and new text.
+struct SentChange {
+    path: String,
+    old: Option<String>,
+    new: String,
+}
+
+impl SentChange {
+    fn reported(&self) -> ReportedFileChange<'_> {
+        ReportedFileChange {
+            path: Cow::Borrowed(&self.path),
+            change: if self.old.is_some() {
+                FileChangeKind::Changed
+            } else {
+                FileChangeKind::Added
+            },
+            old: self.old.as_deref(),
+            new: &self.new,
+        }
     }
+
+    fn full_diff_bytes(&self) -> u64 {
+        (self.old.as_deref().map_or(0, str::len) + self.new.len()) as u64
+    }
+}
+
+fn bounded(sent: &[SentChange]) -> KeptFileChanges {
+    bounded_file_changes(sent.iter().map(SentChange::reported))
+}
+
+fn change(index: usize, kib: usize) -> SentChange {
+    SentChange {
+        path: format!("src/file_{index}.rs"),
+        old: Some("old\n".to_owned()),
+        new: format!("{index}{}", "x".repeat(kib * 1024)),
+    }
+}
+
+/// The bytes of the kept diff texts, and of the listed entries apart from those texts.
+fn kept_diff_and_list_bytes(kept: &KeptFileChanges) -> (usize, usize) {
+    kept.changes.iter().fold((0, 0), |(diffs, list), change| {
+        let diff = match &change.diff {
+            Some(FileDiff::Texts { old, new }) => {
+                old.as_deref().map_or(0, serde_encoded) + serde_encoded(new)
+            }
+            _ => 0,
+        };
+        let entry = serde_json::to_vec(change).expect("encode").len() + 1;
+        (diffs + diff, list + entry - diff)
+    })
 }
 
 /// Five files whose diffs together exceed the budget: early diffs whole, the first that
@@ -126,7 +171,7 @@ fn change(index: usize, kib: usize) -> FileChange {
 #[test]
 fn five_large_diffs_share_one_budget_in_the_agents_order() {
     // Arrange: the fifth is small enough to fit on its own, but comes after a cut.
-    let changes = vec![
+    let sent = [
         change(0, 60),
         change(1, 60),
         change(2, 60),
@@ -135,36 +180,101 @@ fn five_large_diffs_share_one_budget_in_the_agents_order() {
     ];
 
     // Act
-    let bounded = bounded_file_changes(changes.clone());
+    let kept = bounded(&sent);
 
     // Assert
-    assert_eq!(bounded.len(), 5);
-    for (index, (kept, original)) in bounded.iter().zip(&changes).enumerate() {
-        assert_eq!(kept.path, original.path);
-        assert_eq!(kept.change, original.change);
+    assert_eq!(kept.changes.len(), 5);
+    assert_eq!(kept.omitted, 0);
+    for (index, (kept, original)) in kept.changes.iter().zip(&sent).enumerate() {
+        assert_eq!(kept.path, BoundedText::whole(original.path.as_str()));
+        assert_eq!(kept.change, FileChangeKind::Changed);
         if index < 3 {
-            assert_eq!(kept.diff, original.diff, "diff {index} is kept whole");
+            assert_eq!(
+                kept.diff,
+                Some(FileDiff::Texts {
+                    old: original.old.clone(),
+                    new: original.new.clone()
+                }),
+                "diff {index} is kept whole"
+            );
         } else {
-            let Some(FileDiff::Texts { old, new }) = &original.diff else {
-                panic!("the arranged diff is a texts diff");
-            };
-            let full = (old.as_deref().map_or(0, str::len) + new.len()) as u64;
             assert!(
-                matches!(kept.diff, Some(FileDiff::Cut { bytes }) if bytes.get() == full),
+                matches!(kept.diff, Some(FileDiff::Cut { bytes }) if bytes.get() == original.full_diff_bytes()),
                 "diff {index} keeps only its size"
             );
         }
     }
-    let kept_bytes: usize = bounded
-        .iter()
-        .filter_map(|change| match &change.diff {
-            Some(FileDiff::Texts { old, new }) => {
-                Some(old.as_deref().map_or(0, serde_encoded) + serde_encoded(new))
+    assert!(kept_diff_and_list_bytes(&kept).0 <= DIFF_BUDGET);
+}
+
+/// However many files an agent reports, with whatever paths and diffs, the item lists a
+/// leading run of them in the agent's order, each path cut to its cap with its size, and
+/// counts the rest. The listed entries fit the change list budget, the kept diffs fit the
+/// diff budget, and the next file, had it been listed, would not have fit.
+#[hegel::test]
+fn a_change_list_keeps_the_leading_files_that_fit_and_counts_the_rest(case: hegel::TestCase) {
+    let count = usize::from(case.draw(gs::integers::<u8>().max_value(80)));
+    let sent = (0..count)
+        .map(|index| {
+            let path_length = usize::from(case.draw(gs::integers::<u16>().max_value(6000)));
+            let diff_kib = usize::from(case.draw(gs::integers::<u8>().max_value(90)));
+            SentChange {
+                path: format!("{index}/{}", "p".repeat(path_length)),
+                old: case
+                    .draw(gs::booleans())
+                    .then(|| "o".repeat(diff_kib * 512)),
+                new: "n".repeat(diff_kib * 512),
             }
-            _ => None,
         })
-        .sum();
-    assert!(kept_bytes <= DIFF_BUDGET);
+        .collect::<Vec<_>>();
+
+    let kept = bounded(&sent);
+
+    assert_eq!(kept.changes.len() as u64 + kept.omitted, count as u64);
+    // Oracle: V19's diff rule walked file by file. A diff is whole while no earlier diff
+    // was cut and it fits the diff budget with the whole ones before it.
+    let mut whole_so_far = 0;
+    let mut cut_seen = false;
+    let mut as_listed = |original: &SentChange, keep_texts: bool| {
+        let bytes = original.old.as_deref().map_or(0, serde_encoded) + serde_encoded(&original.new);
+        let whole = !cut_seen && whole_so_far + bytes <= DIFF_BUDGET;
+        if whole {
+            whole_so_far += bytes;
+        } else {
+            cut_seen = true;
+        }
+        let reported = original.reported();
+        FileChange {
+            path: bounded_head(&original.path, PATH_CAP),
+            change: reported.change,
+            diff: Some(match (whole, keep_texts) {
+                (true, true) => FileDiff::Texts {
+                    old: original.old.clone(),
+                    new: original.new.clone(),
+                },
+                (true, false) => FileDiff::Texts {
+                    old: original.old.as_ref().map(|_| String::new()),
+                    new: String::new(),
+                },
+                (false, _) => FileDiff::Cut {
+                    bytes: original.full_diff_bytes().into(),
+                },
+            }),
+        }
+    };
+    for (listed, original) in kept.changes.iter().zip(&sent) {
+        assert_eq!(*listed, as_listed(original, true));
+        assert!(serde_encoded(listed.path.text()) <= PATH_CAP);
+    }
+    let (diff_bytes, list_bytes) = kept_diff_and_list_bytes(&kept);
+    assert!(diff_bytes <= DIFF_BUDGET);
+    assert!(list_bytes <= CHANGE_LIST_BUDGET);
+    if kept.omitted > 0 {
+        // The first omitted file, listed as it would have been, does not fit the list.
+        let next = as_listed(&sent[kept.changes.len()], false);
+        let next_bytes = serde_json::to_vec(&next).expect("encode").len() + 1;
+        assert!(list_bytes + next_bytes > CHANGE_LIST_BUDGET);
+    }
 }
 
 #[test]

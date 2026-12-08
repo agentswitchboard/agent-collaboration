@@ -271,11 +271,16 @@ fn a_file_edit_carries_its_path_and_change() {
 
     // Assert
     let call = latest_tool(&sink, "edit-1");
-    let ToolAction::FileChange { changes } = &call.action else {
+    let ToolAction::FileChange {
+        changes,
+        omitted_changes,
+    } = &call.action
+    else {
         panic!("expected a file change, got {:?}", call.action);
     };
     assert_eq!(changes.len(), 2);
-    assert_eq!(changes[0].path, "/repo/src/main.rs");
+    assert_eq!(*omitted_changes, None);
+    assert_eq!(changes[0].path, BoundedText::whole("/repo/src/main.rs"));
     assert_eq!(changes[0].change, FileChangeKind::Changed);
     assert_eq!(
         changes[0].diff,

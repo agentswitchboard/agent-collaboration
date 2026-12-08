@@ -81,7 +81,7 @@
       "rule": "bounded-text-full-bytes-ge-utf8-len"
     }
   ],
-  "revision": "session-read-contract-v1-r2",
+  "revision": "session-read-contract-v1-r3",
   "roots": [
     "Item",
     "SessionEventRecord",

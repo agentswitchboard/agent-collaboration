@@ -15,7 +15,7 @@ use crate::hub_stand::{HubStand, drafted, handle, named};
 fn approval_tool() -> DraftItemBody {
     DraftItemBody::Assistant(AssistantBody::ToolCall {
         call: Box::new(ToolCall {
-            source_name: Some("Bash".to_owned()),
+            source_name: Some(BoundedText::whole("Bash")),
             kind: ToolKind::Execute,
             title: Some(BoundedText::whole("Run tests")),
             action: ToolAction::Shell {
@@ -104,7 +104,7 @@ async fn a_reload_keeps_agent_named_ids_and_renames_the_rest() {
     assert!(matches!(
         &after.items[2].body,
         ItemBody::Assistant { body: AssistantBody::ToolCall { call }, .. }
-            if call.source_name.as_deref() == Some("Bash")
+            if call.source_name.as_ref().map(BoundedText::text) == Some("Bash")
     ));
 }
 

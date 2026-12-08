@@ -509,8 +509,9 @@ fn judge(items: &[Item], scratch: &Path, drop_input_control: bool) -> Value {
     let on_disk = std::fs::read_to_string(&witness_path).ok();
     let file_on_disk = on_disk.as_deref() == Some(WITNESS_CONTENT);
     let change_seen = calls.iter().any(|call| match &call.action {
-        ToolAction::FileChange { changes } => changes.iter().any(|change| {
-            Some(change.path.as_str()) == witness_path.to_str()
+        ToolAction::FileChange { changes, .. } => changes.iter().any(|change| {
+            !change.path.is_cut()
+                && Some(change.path.text()) == witness_path.to_str()
                 && matches!(&change.diff, Some(FileDiff::Texts { new, .. })
                     if on_disk.as_deref() == Some(new.as_str()))
         }),
