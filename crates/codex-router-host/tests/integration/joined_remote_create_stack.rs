@@ -4,6 +4,12 @@
 
 #[path = "joined_remote_create_stack/fixture.rs"]
 mod fixture;
+#[path = "joined_remote_create_stack/fixture_admissions.rs"]
+mod fixture_admissions;
+#[path = "joined_remote_create_stack/fixture_central_rows.rs"]
+mod fixture_central_rows;
+#[path = "joined_remote_create_stack/full_access_approval_cases.rs"]
+mod full_access_approval_cases;
 #[path = "joined_remote_create_stack/hardening_cases.rs"]
 mod hardening_cases;
 #[path = "joined_remote_create_stack/interactive_admission_address_case.rs"]
@@ -14,6 +20,8 @@ mod interactive_admission_cases;
 mod interactive_admission_cli_case;
 #[path = "joined_remote_create_stack/interactive_admission_guard_cases.rs"]
 mod interactive_admission_guard_cases;
+#[path = "joined_remote_create_stack/interactive_admission_recovery_case.rs"]
+mod interactive_admission_recovery_case;
 #[path = "joined_remote_create_stack/parent_approval_cases.rs"]
 mod parent_approval_cases;
 #[path = "joined_remote_create_stack/parent_approval_cli_case.rs"]
@@ -418,6 +426,7 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
                 }),
                 work_roots: Vec::new(),
                 target_machine_id: Some(stack.mac_a.machine_id.to_string()),
+                full_access_approval_id: None,
             },
             delegate_creator,
             None,
@@ -460,6 +469,7 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
         }),
         work_roots: Vec::new(),
         target_machine_id: Some(stack.mac_b.machine_id.to_string()),
+        full_access_approval_id: None,
     };
     let denied_cross = stack
         .mac_a

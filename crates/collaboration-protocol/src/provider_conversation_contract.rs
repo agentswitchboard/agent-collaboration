@@ -608,6 +608,11 @@ pub struct ConversationCreateRequest {
     /// cross-Mac session creation (kept distinct from Host `endpoint.service_id`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_machine_id: Option<String>,
+    /// The Mac owner's approved `session_full_access` for this exact create
+    /// (D119, P1). A full-access mode without one is refused; with one, the
+    /// Host uses it once at Central before anything launches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_access_approval_id: Option<workspace_ids::SessionApprovalId>,
 }
 
 #[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]

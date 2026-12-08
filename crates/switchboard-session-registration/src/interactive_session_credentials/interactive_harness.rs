@@ -49,6 +49,19 @@ impl InteractiveHarness {
         }
     }
 
+    /// The agent the Router itself starts for this harness, whose sessions a
+    /// full-access create or elevation can name; Codex runs through the
+    /// app-server, not as a Router-started provider.
+    #[must_use]
+    pub const fn provider_kind(self) -> Option<collaboration_protocol::ProviderKind> {
+        match self {
+            Self::Antigravity => Some(collaboration_protocol::ProviderKind::Antigravity),
+            Self::Claude => Some(collaboration_protocol::ProviderKind::ClaudeCode),
+            Self::Cursor => Some(collaboration_protocol::ProviderKind::Cursor),
+            Self::Codex => None,
+        }
+    }
+
     pub(super) const fn harness_kind(self) -> HarnessKind {
         match self {
             Self::Antigravity => HarnessKind::Antigravity,

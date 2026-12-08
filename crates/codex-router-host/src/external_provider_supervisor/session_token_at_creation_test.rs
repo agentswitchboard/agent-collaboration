@@ -126,6 +126,7 @@ impl CreatedSessionFixture {
             work_roots: Vec::new(),
 
             target_machine_id: None,
+            full_access_approval_id: None,
         };
         Self {
             backend,

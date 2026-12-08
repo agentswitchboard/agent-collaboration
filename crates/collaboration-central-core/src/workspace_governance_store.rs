@@ -6,6 +6,7 @@
 pub(crate) mod caller;
 pub(crate) mod join_request_store;
 pub(crate) mod membership_store;
+pub(crate) mod session_approval_store;
 pub(crate) mod workspace_access;
 
 pub use caller::GovernanceCaller;

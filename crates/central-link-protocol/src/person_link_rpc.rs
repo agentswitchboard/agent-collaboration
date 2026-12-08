@@ -6,7 +6,8 @@ mod closed_wire_test_support;
 mod machine_management;
 mod machine_revocation;
 mod org_workspace_settings;
-mod person_wire_codec;
+pub(crate) mod person_wire_codec;
+mod session_approvals;
 #[cfg(test)]
 #[path = "person_link_rpc_test.rs"]
 mod tests;
@@ -43,6 +44,13 @@ pub use org_workspace_settings::{
     UpdateOrgWorkspaceSettingsRefusal, UpdateOrgWorkspaceSettingsReply,
     UpdateOrgWorkspaceSettingsRpc,
 };
+pub use session_approvals::{
+    FULL_ACCESS_TARGET_TEXT_MAX_BYTES, FullAccessTargetText, InvalidFullAccessTargetText,
+    PersonSessionApprovalOp, PersonSessionApprovalRefusal, PersonSessionApprovalReply,
+    PersonSessionApprovalRpc, SessionActionApprovalRecord, SessionApprovalCursor,
+    SessionApprovalKind, SessionApprovalOutcomeError, SessionApprovalSubject,
+    SessionFullAccessTarget,
+};
 pub use workspace_directory_list::{
     CallerWorkspaceMembership, OrganizationWorkspaceListEntry, OrganizationWorkspacePage,
 };
@@ -63,6 +71,11 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use workspace_ids::{RequestId, WorkspaceId};
 use workspace_model::Description;
+/// The approval states, resolutions and notes the session approval and join
+/// request records carry, so a reader of those records needs only this crate.
+pub use workspace_model::workspace_membership::{
+    JoinNote, JoinRequestResolution, JoinRequestState,
+};
 pub use workspace_model::{PostText, ResourceName};
 
 pub const PERSON_WORKSPACE_PAGE_LIMIT: u16 = 100;

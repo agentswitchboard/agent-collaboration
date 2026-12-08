@@ -108,9 +108,13 @@ stored_code! {
 
 stored_code! {
     /// The kind of one shared durable Central action approval (`initiative/D119`).
-    /// 0028 introduces only `workspace_join`; later kinds join this list.
+    /// The 0028 table holds every kind; each kind's reader filters on it.
     pub enum DurableActionKind {
         WorkspaceJoin => "workspace_join",
+        /// Admitting a directly opened interactive chat to Central.
+        SessionAdmission => "session_admission",
+        /// A full-access create, or a running session's elevation into it.
+        SessionFullAccess => "session_full_access",
     }
 }
 
@@ -128,6 +132,8 @@ stored_code! {
     pub enum GovernanceSubjectKind {
         JoinRequest => "join_request",
         OrgWorkspaceSettings => "org_workspace_settings",
+        /// A `session_admission` or `session_full_access` approval.
+        SessionApproval => "session_approval",
     }
 }
 
@@ -141,6 +147,12 @@ stored_code! {
         JoinExpired => "join_expired",
         JoinSuperseded => "join_superseded",
         OrgSettingsUpdated => "org_settings_updated",
+        SessionApprovalRequested => "session_approval_requested",
+        SessionApprovalApproved => "session_approval_approved",
+        SessionApprovalDeclined => "session_approval_declined",
+        SessionApprovalWithdrawn => "session_approval_withdrawn",
+        SessionApprovalExpired => "session_approval_expired",
+        SessionApprovalConsumed => "session_approval_consumed",
     }
 }
 

@@ -6,6 +6,7 @@ mod organization_rules;
 mod read_rules;
 mod reference_rules;
 mod role_rules;
+pub mod session_approval_machine;
 mod statement_plans;
 mod status_rules;
 mod thread_rules;

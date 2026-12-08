@@ -198,6 +198,120 @@ fn tool_schemas_match_known_runtime_defaults_and_conditional_requirements() {
     }
 }
 
+/// D119 P1: `conversation_create` publishes an optional `fullAccessApprovalId`,
+/// decodes it into the create the Router forwards to its provider create, and
+/// the client publishes it again exactly when it was given.
+#[test]
+fn conversation_create_carries_an_optional_full_access_approval_id() {
+    // Arrange
+    let approval = "019f0000-0000-7000-8000-000000000a51";
+    let tool = CollaborationMcpServer::every_endpoint_tools()
+        .into_iter()
+        .find(|tool| tool.name == "conversation_create")
+        .expect("create tool");
+    let schema = Value::Object(tool.input_schema.as_ref().clone());
+    let validator = jsonschema::validator_for(&schema).expect("advertised input schema");
+    let plain = serde_json::json!({
+        "operationId":"019f0000-0000-7000-8000-000000000a50",
+        "endpoint":{"serviceId":FIXTURE_SERVICE_ID,"endpointId":"claude-local"},
+        "workingDirectory":"/tmp/project","access":"workspace-write",
+        "createdBy":{"kind":"human","humanId":"fixture-owner"},"mode":"bypassPermissions"
+    });
+    let mut approved = plain.clone();
+    approved["fullAccessApprovalId"] = serde_json::json!(approval);
+
+    // Act
+    let decoded: ConversationCreateToolRequest =
+        serde_json::from_value(approved.clone()).expect("typed approved create");
+    let without: ConversationCreateToolRequest =
+        serde_json::from_value(plain.clone()).expect("typed plain create");
+    let republished = serde_json::to_value(&decoded.create).expect("published create");
+    let republished_plain = serde_json::to_value(&without.create).expect("published create");
+
+    // Assert
+    assert!(
+        schema["properties"]["fullAccessApprovalId"].is_object(),
+        "{schema}"
+    );
+    assert!(
+        !schema["required"]
+            .as_array()
+            .expect("required fields")
+            .contains(&serde_json::json!("fullAccessApprovalId"))
+    );
+    assert!(validator.is_valid(&approved) && validator.is_valid(&plain));
+    assert_eq!(
+        decoded
+            .create
+            .full_access_approval_id
+            .as_ref()
+            .map(|id| id.as_str()),
+        Some(approval)
+    );
+    assert_eq!(without.create.full_access_approval_id, None);
+    assert_eq!(
+        republished["fullAccessApprovalId"],
+        serde_json::json!(approval)
+    );
+    assert!(republished_plain.get("fullAccessApprovalId").is_none());
+    let mut not_an_id = plain;
+    not_an_id["fullAccessApprovalId"] = serde_json::json!("not-an-approval");
+    assert!(serde_json::from_value::<ConversationCreateToolRequest>(not_an_id).is_err());
+}
+
+/// D119 P1: a cross-Mac `conversation_create` naming `fullAccessApprovalId` is
+/// refused at validation, with no effect, before authentication or dispatch;
+/// the same create without it, or a local create with it, passes this check.
+#[test]
+fn cross_mac_create_refuses_a_full_access_approval_before_dispatch() {
+    // Arrange
+    let operation = "019f0000-0000-7000-8000-000000000a60";
+    let local = serde_json::json!({
+        "operationId":operation,
+        "endpoint":{"serviceId":FIXTURE_SERVICE_ID,"endpointId":"claude-local"},
+        "workingDirectory":"/tmp/project","access":"workspace-write",
+        "createdBy":{"kind":"human","humanId":"fixture-owner"},"mode":"bypassPermissions",
+        "fullAccessApprovalId":"019f0000-0000-7000-8000-000000000a61"
+    });
+    let mut remote = local.clone();
+    remote["targetMachineId"] = serde_json::json!("019f0000-0000-7000-8000-000000000a62");
+    let mut remote_plain = remote.clone();
+    remote_plain
+        .as_object_mut()
+        .expect("create object")
+        .remove("fullAccessApprovalId");
+    let decode = |value: Value| -> ConversationCreateToolRequest {
+        serde_json::from_value(value).expect("typed create")
+    };
+
+    // Act
+    let refused = decode(remote).remote_input_refusal();
+    let remote_plain = decode(remote_plain).remote_input_refusal();
+    let local = decode(local).remote_input_refusal();
+
+    // Assert
+    assert!(remote_plain.is_ok() && local.is_ok());
+    let response = conversation_create_tool_result(
+        Err(refused.expect_err("cross-Mac approval refused")),
+        OperationId::try_from(operation.to_owned()).expect("operation id"),
+    );
+    assert_eq!(response.is_error, Some(true));
+    let content = response.structured_content.expect("structured error");
+    assert_eq!(
+        (&content["kind"], &content["stage"], &content["effect"]),
+        (
+            &serde_json::json!("invalidRequest"),
+            &serde_json::json!("validation"),
+            &serde_json::json!("none")
+        )
+    );
+    assert_eq!(content["operationId"], serde_json::json!(operation));
+    assert_eq!(
+        content["message"],
+        "fullAccessApprovalId is not supported on cross-Mac remote session creation"
+    );
+}
+
 #[test]
 fn provider_create_schemas_accept_settings_and_keep_endpoint_specific_refusals() {
     for tool_name in ["conversation_create", "conversation_create_and_prompt"] {

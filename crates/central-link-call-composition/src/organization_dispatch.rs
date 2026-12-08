@@ -316,6 +316,9 @@ where
                 | CentralCall::WorkspaceMembership(_)
                 | CentralCall::WorkspaceJoinRequest(_)
                 | CentralCall::UpdateOrgWorkspaceSettings(_)
+                | CentralCall::PersonSessionApproval(_)
+                // Answered by the runtime's governance store before dispatch.
+                | CentralCall::SessionActionApproval(_)
                 | CentralCall::RecordOwnerDecision(_) => Ok(TypedCallResult::Refused {
                     reason: LinkCallRefusal::NotPermitted,
                 }

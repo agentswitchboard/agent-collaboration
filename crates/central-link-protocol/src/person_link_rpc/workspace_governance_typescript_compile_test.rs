@@ -13,6 +13,11 @@ use super::{
     WorkspaceJoinRequestRecord, WorkspaceJoinRequestReply, WorkspaceMemberRecord,
     WorkspaceMembershipRefusal, WorkspaceMembershipReply, WorkspaceMembershipRequest,
 };
+use super::{
+    JoinRequestDecision, PersonSessionApprovalOp, PersonSessionApprovalRefusal,
+    PersonSessionApprovalReply, SessionActionApprovalRecord, SessionApprovalCursor,
+    SessionApprovalKind, SessionApprovalSubject, SessionFullAccessTarget,
+};
 use serde_json::{Value, json};
 use std::{fmt::Write, fs, path::Path, process::Output};
 use workspace_model::workspace_membership::{
@@ -174,6 +179,135 @@ fn positive_specimens() -> Vec<(&'static str, Value)> {
     ]
 }
 
+const APPROVAL: &str = "01890f2e-7b4c-7cc0-98c4-0000000000f1";
+const MACHINE: &str = "01890f2e-7b4c-7cc0-98c4-0000000000f2";
+const ENROLLMENT: &str = "01890f2e-7b4c-7cc0-98c4-0000000000f3";
+
+/// A pending `session_admission`, as the Mac owner lists it.
+fn admission_record() -> SessionActionApprovalRecord {
+    SessionActionApprovalRecord {
+        approval_id: parse(APPROVAL),
+        workspace_id: parse(WORKSPACE),
+        machine_id: parse(MACHINE),
+        enrollment_id: parse(ENROLLMENT),
+        owner_person_id: parse(PERSON),
+        subject: SessionApprovalSubject::SessionAdmission {
+            agent_session_id: parse("agent-chat-1"),
+            harness: fleet_identity_protocol::HarnessKind::Claude,
+        },
+        state: JoinRequestState::Pending,
+        resolution_reason: None,
+        decided_by_person_id: None,
+        decided_at: None,
+        consumed_at: None,
+        expires_at: EXPIRES_AT.parse().unwrap(),
+        created_at: CREATED_AT.parse().unwrap(),
+        updated_at: CREATED_AT.parse().unwrap(),
+    }
+}
+
+/// An approved, used `session_full_access` for one create.
+fn full_access_record() -> SessionActionApprovalRecord {
+    SessionActionApprovalRecord {
+        subject: SessionApprovalSubject::SessionFullAccess {
+            target: SessionFullAccessTarget::CreateSession {
+                endpoint_id: parse("claude-local"),
+                operation_id: parse(OPERATION),
+                mode: parse("bypassPermissions"),
+            },
+            requested_by_session_id: None,
+            note: Some(parse("ship the release")),
+        },
+        state: JoinRequestState::Approved,
+        resolution_reason: Some(JoinRequestResolution::ManagerApproved),
+        decided_by_person_id: Some(parse(PERSON)),
+        decided_at: Some(UPDATED_AT.parse().unwrap()),
+        consumed_at: Some(UPDATED_AT.parse().unwrap()),
+        updated_at: UPDATED_AT.parse().unwrap(),
+        ..admission_record()
+    }
+}
+
+/// The Mac owner's session approval calls and records (D119, P1).
+fn session_approval_specimens() -> Vec<(&'static str, Value)> {
+    vec![
+        ("SessionActionApprovalRecord", wire(&admission_record())),
+        ("SessionActionApprovalRecord", wire(&full_access_record())),
+        (
+            "PersonSessionApprovalOp",
+            wire(&PersonSessionApprovalOp::ListMyMachineSessionApprovals {
+                workspace_id: Some(parse(WORKSPACE)),
+                kind: Some(SessionApprovalKind::SessionAdmission),
+                after: Some(SessionApprovalCursor {
+                    owner_person_id: parse(PERSON),
+                    approval_id: parse(APPROVAL),
+                }),
+                limit: 25.try_into().unwrap(),
+            }),
+        ),
+        (
+            "PersonSessionApprovalOp",
+            wire(&PersonSessionApprovalOp::DecideSessionApproval {
+                operation_id: parse(OPERATION),
+                approval_id: parse(APPROVAL),
+                decision: JoinRequestDecision::Approve,
+            }),
+        ),
+        (
+            "PersonSessionApprovalOp",
+            wire(&PersonSessionApprovalOp::WithdrawSessionApproval {
+                operation_id: parse(OPERATION),
+                approval_id: parse(APPROVAL),
+            }),
+        ),
+        (
+            "PersonSessionApprovalReply",
+            wire(&PersonSessionApprovalReply::Page {
+                approvals: vec![admission_record()],
+                next: None,
+            }),
+        ),
+        (
+            "PersonSessionApprovalReply",
+            wire(&PersonSessionApprovalReply::Decided {
+                approval: Box::new(full_access_record()),
+            }),
+        ),
+        (
+            "PersonSessionApprovalReply",
+            wire(&PersonSessionApprovalReply::Refused {
+                reason: PersonSessionApprovalRefusal::SecondFactorRequired {
+                    within_seconds: 900.try_into().unwrap(),
+                },
+            }),
+        ),
+    ]
+}
+
+/// Session approval forms Rust refuses: a stored kind spelling, an omitted
+/// nullable field, a pinned revision the wire never discloses, and a decision
+/// spelling outside the closed set.
+fn session_approval_negative_specimens() -> Vec<(&'static str, Value)> {
+    let mut stored_kind = wire(&admission_record());
+    stored_kind["subject"]["kind"] = json!("session_admission");
+    let mut omitted_consumed = wire(&admission_record());
+    omitted_consumed
+        .as_object_mut()
+        .unwrap()
+        .remove("consumedAt");
+    let mut pinned_revision = wire(&admission_record());
+    pinned_revision["requesterOrgRevision"] = json!(3);
+    vec![
+        ("SessionActionApprovalRecord", stored_kind),
+        ("SessionActionApprovalRecord", omitted_consumed),
+        ("SessionActionApprovalRecord", pinned_revision),
+        (
+            "PersonSessionApprovalOp",
+            json!({"operation": "decideSessionApproval", "operationId": OPERATION, "approvalId": APPROVAL, "decision": "approved"}),
+        ),
+    ]
+}
+
 fn workspace() -> OrganizationWorkspace {
     OrganizationWorkspace {
         workspace_id: parse(WORKSPACE),
@@ -283,7 +417,10 @@ fn rust_written_governance_wire_typechecks_in_both_typescript_phases() {
     )
     .unwrap();
     let mut assignments = String::from(IMPORT);
-    for (root, value) in positive_specimens() {
+    for (root, value) in positive_specimens()
+        .into_iter()
+        .chain(session_approval_specimens())
+    {
         for phase in ["_Serialize", "_Deserialize"] {
             let alias = phase_alias(&declarations, root, phase);
             writeln!(assignments, "({value} satisfies Wire.{alias});").unwrap();
@@ -306,7 +443,10 @@ fn refused_governance_forms_fail_typescript_at_each_specimen() {
     .unwrap();
     let mut assignments = String::from(IMPORT);
     let mut expected_lines = Vec::new();
-    for (root, value) in negative_specimens() {
+    for (root, value) in negative_specimens()
+        .into_iter()
+        .chain(session_approval_negative_specimens())
+    {
         let alias = phase_alias(&declarations, root, "_Deserialize");
         expected_lines.push(assignments.lines().count() + 1);
         writeln!(assignments, "({value} satisfies Wire.{alias});").unwrap();

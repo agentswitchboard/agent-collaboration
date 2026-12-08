@@ -46,6 +46,7 @@ async fn a_refused_admission_answers_one_failed_terminal_with_the_reason_and_no_
         session_id: "chat-1".to_owned(),
         workspace_id: "019f0000-0000-7000-8000-000000000701".to_owned(),
         harness: Some("claude".to_owned()),
+        approval_id: None,
     };
     let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
 
@@ -55,6 +56,7 @@ async fn a_refused_admission_answers_one_failed_terminal_with_the_reason_and_no_
             session_id: "chat-1".to_owned(),
             workspace_id: "019f0000-0000-7000-8000-000000000701".to_owned(),
             harness: Some("claude".to_owned()),
+            approval_id: None,
         },
         request.clone(),
         snapshot(),

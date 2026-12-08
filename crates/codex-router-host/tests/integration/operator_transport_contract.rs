@@ -133,6 +133,7 @@ fn session_admission_is_read_only_and_its_wire_is_exact() -> Result<(), Box<dyn 
         session_id: "chat-1".to_owned(),
         workspace_id: "019f0000-0000-7000-8000-000000000701".to_owned(),
         harness: Some("claude".to_owned()),
+        approval_id: None,
     };
     check(
         !request.is_mutating(),
@@ -151,8 +152,48 @@ fn session_admission_is_read_only_and_its_wire_is_exact() -> Result<(), Box<dyn 
             session_id: "chat-1".to_owned(),
             workspace_id: "w".to_owned(),
             harness: None,
+            approval_id: None,
         },
         "an omitted harness decodes as absent",
+    )?;
+    let approved = OperatorRequest::AdmitSession {
+        session_id: "chat-1".to_owned(),
+        workspace_id: "w".to_owned(),
+        harness: None,
+        approval_id: Some("019f0000-0000-7000-8000-000000000a01".to_owned()),
+    };
+    check_equal(
+        String::from_utf8(encode_operator_request(&approved)?)?,
+        "{\"protocol_version\":1,\"request\":{\"admit_session\":{\"session_id\":\"chat-1\",\"workspace_id\":\"w\",\"approval_id\":\"019f0000-0000-7000-8000-000000000a01\"}}}\n".to_owned(),
+        "an approved admission carries its approval id",
+    )?;
+    let pending = OperatorFrame::terminal(
+        HostTerminalResponse::new(
+            approved,
+            TerminalClassification::Succeeded,
+            ready_snapshot(),
+            "waits for approval".to_owned(),
+        )
+        .with_pending_session_admission(
+            codex_router_host::PendingSessionAdmissionSummary {
+                approval_id: "019f0000-0000-7000-8000-000000000a01".to_owned(),
+                session_id: "chat-1".to_owned(),
+                workspace_id: "w".to_owned(),
+                harness: "claude".to_owned(),
+                endpoint_id: "claude-local".to_owned(),
+                expires_at: "2030-03-17T18:01:40.000Z".to_owned(),
+            },
+        ),
+    );
+    let OperatorFrame::Terminal(decoded_pending) =
+        decode_operator_frame(&encode_operator_frame(&pending)?)?
+    else {
+        return Err("pending admission must stay a terminal".into());
+    };
+    check(
+        decoded_pending.pending_session_admission().is_some()
+            && decoded_pending.admitted_session().is_none(),
+        "a pending admission carries its approval and no admitted session",
     )?;
 
     let plain = OperatorFrame::terminal(HostTerminalResponse::new(

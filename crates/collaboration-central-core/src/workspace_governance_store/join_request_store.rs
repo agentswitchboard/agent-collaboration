@@ -12,7 +12,7 @@ use fleet_runtime_ports::{
     workspace_decode_error::corrupt,
 };
 use serde::{Deserialize, Serialize};
-use workspace_ids::{JoinRequestId, PersonId, WorkspaceId};
+use workspace_ids::{JoinRequestId, PersonId, SessionApprovalId, WorkspaceId};
 use workspace_model::Timestamp;
 use workspace_model::workspace_membership::{
     DurableActionKind, GovernanceActorKind, GovernanceEventAction, GovernanceSubjectKind, JoinNote,
@@ -109,9 +109,10 @@ pub(crate) async fn read_join_request(
     host: &impl CentralStore,
     id: &JoinRequestId,
 ) -> Result<Option<JoinRequestRow>, StoreFailure> {
+    // Session approvals share the envelope; their ids are never join requests.
     let rows = read(
         host,
-        select_join_requests!(" WHERE approval_id=?"),
+        select_join_requests!(" WHERE approval_id=? AND kind='workspace_join'"),
         vec![text(id)],
     )
     .await?;
@@ -246,9 +247,10 @@ fn parse<T: std::str::FromStr>(value: &str, field: &'static str) -> Result<T, St
 
 fn decode_row(rows: &ReadOutcome, row: &[SqlValue]) -> Result<JoinRequestRow, StoreFailure> {
     let code = |name: &str| string(rows, row, name);
-    // 0028 holds only workspace_join; any other kind is not a join request.
-    DurableActionKind::from_stored(code("kind")?)
-        .map_err(|_| corrupt("durable_action_approvals.kind"))?;
+    // Every read filters on workspace_join; any other kind here is damage.
+    if DurableActionKind::from_stored(code("kind")?) != Ok(DurableActionKind::WorkspaceJoin) {
+        return Err(corrupt("durable_action_approvals.kind"));
+    }
     let state = JoinRequestState::from_stored(code("state")?)
         .map_err(|_| corrupt("durable_action_approvals.state"))?;
     let resolution = optional(rows, row, "resolution_reason")?
@@ -357,6 +359,12 @@ pub(crate) enum GovernanceActor<'actor> {
 pub(crate) enum GovernanceSubject<'subject> {
     JoinRequest(&'subject JoinRequestRow),
     OrgWorkspaceSettings,
+    /// A session approval; its id is recorded in `join_request_id`, the
+    /// envelope's approval id column, and its Mac owner as the requester.
+    SessionApproval {
+        id: &'subject SessionApprovalId,
+        owner: &'subject PersonId,
+    },
 }
 
 pub(crate) fn plan_governance_event(
@@ -383,6 +391,11 @@ pub(crate) fn plan_governance_event(
             GovernanceSubjectKind::OrgWorkspaceSettings,
             SqlValue::Null,
             SqlValue::Null,
+        ),
+        GovernanceSubject::SessionApproval { id, owner } => (
+            GovernanceSubjectKind::SessionApproval,
+            text(id),
+            text(owner),
         ),
     };
     let detail = serde_json::to_string(detail)

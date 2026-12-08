@@ -341,6 +341,7 @@ impl CacheWarmHost {
                 },
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             },
         )
         .await
@@ -457,6 +458,7 @@ impl CacheWarmHost {
                 target: target.clone(),
                 actor: self.owner.clone(),
                 setting: ProviderSettingName::Effort,
+                full_access_approval_id: None,
                 value: value.to_owned(),
             })
             .await

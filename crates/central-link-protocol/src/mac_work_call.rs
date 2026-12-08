@@ -1,4 +1,4 @@
-//! Rust-only projection of the eleven Central calls a Mac can start as work.
+//! Rust-only projection of the Central calls a Mac can start as work.
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use std::fmt;
@@ -13,6 +13,7 @@ use crate::{
     },
     keep_warm_rpc::KeepWarmCommandRpc,
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
+    session_action_approval_rpc::SessionActionApprovalRpc,
     session_create_rpc::CreateSessionRpc,
     session_lifecycle_rpc::{
         EndFleetSessionRpc, EndedSessionsSinceRpc, ReattachSessionRpc, RegisterFleetSessionRpc,
@@ -161,6 +162,7 @@ mac_work_calls! {
     ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc, CorrelatedCheck),
     WaitWakeFirstFire(WaitWakeFirstFireRpc, CorrelatedCheck),
     KeepWarmCommand(KeepWarmCommandRpc, CorrelatedCheck),
+    SessionActionApproval(SessionActionApprovalRpc, IndependentCheck),
 }
 
 impl MacReplyExpectation {
@@ -212,6 +214,9 @@ impl MacReplyExpectation {
             CentralCall::KeepWarmCommand(request) => {
                 Check::KeepWarmCommand(CorrelatedCheck::from_request(request))
             }
+            CentralCall::SessionActionApproval(request) => {
+                Check::SessionActionApproval(IndependentCheck::from_request(request))
+            }
             CentralCall::RegisterRun(_) => return Err(NonMacWorkCall::Registration),
             CentralCall::ListOrganizationWorkspaces(_)
             | CentralCall::CreateOrganizationWorkspace(_)
@@ -229,6 +234,7 @@ impl MacReplyExpectation {
             | CentralCall::WorkspaceMembership(_)
             | CentralCall::WorkspaceJoinRequest(_)
             | CentralCall::UpdateOrgWorkspaceSettings(_)
+            | CentralCall::PersonSessionApproval(_)
             | CentralCall::AuthorizeSessionReattachment(_) => {
                 return Err(NonMacWorkCall::Person);
             }

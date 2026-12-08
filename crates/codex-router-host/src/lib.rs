@@ -190,6 +190,10 @@ pub use lifecycle_owner::HostRuntime;
 pub use lifecycle_owner::ManagedChildLaunchPlans;
 pub use lifecycle_owner::ManagedUpdateInputs;
 pub use lifecycle_owner::PreExecTelemetry;
+/// One `host.sock` exchange through the lifecycle owner's real accept and
+/// dispatch path, for tests that drive the operator socket.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use lifecycle_owner::operator_exchange_test_support::serve_one_operator_exchange;
 pub use lifecycle_state::AppServerCondition;
 pub use lifecycle_state::ExecutableRelation;
 pub use lifecycle_state::HostOperation;
@@ -203,6 +207,7 @@ pub use lifecycle_state::RecoveryBudget;
 pub use lifecycle_state::RemoteControlCondition;
 pub use lifecycle_state::RemoteControlIdentity;
 pub use lifecycle_state::RouterCondition;
+pub use operator_messages::FullAccessTargetRequest;
 pub use operator_messages::HostProgress;
 pub use operator_messages::HostTerminalResponse;
 pub use operator_messages::MAX_OPERATOR_FRAME_BYTES;
@@ -235,7 +240,10 @@ pub use router_executable_observation::{
 pub use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
 };
-pub use switchboard_session_registration::AdmittedSessionSummary;
+pub use switchboard_session_registration::{
+    AdmittedSessionSummary, PendingSessionAdmissionSummary, SessionApprovalAction,
+    SessionApprovalStanding, SessionApprovalSummary,
+};
 mod backend_publication;
 pub use backend_publication::BackendPublication;
 mod collaboration_runtime;
