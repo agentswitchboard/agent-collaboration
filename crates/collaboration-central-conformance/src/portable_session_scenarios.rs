@@ -51,9 +51,11 @@ pub mod owner_membership_fencing;
 pub mod owner_witness;
 pub mod parent_approval_move;
 pub mod person_create_fencing;
+pub mod person_session_list;
 pub mod post_issuance_standing;
 pub mod removed_manager_refusals;
 pub mod starting_schedule_and_backlog;
+pub mod title_socket_replacement;
 
 pub const MACHINE_B: &str = "019f0000-0000-7000-8000-00000000d112";
 pub const MACHINE_C: &str = "019f0000-0000-7000-8000-00000000d113";
@@ -494,6 +496,7 @@ pub async fn register_ordinary(
             session_kind: SessionKind::Ordinary {},
             creator: SessionCreator::RouterOperator {},
             mode: RegisterMode::Initial {},
+            title: None,
         },
         key,
     )
@@ -547,6 +550,7 @@ pub async fn register_delegate(
                 },
             },
             mode: RegisterMode::Initial {},
+            title: None,
         },
         key,
     )

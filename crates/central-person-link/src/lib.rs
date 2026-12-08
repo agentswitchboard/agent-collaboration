@@ -76,9 +76,10 @@ use central_link_protocol::{
     owner_decision_rpc::OwnerDecisionRequest,
     person_link_rpc::{
         CreateOrganizationWorkspace, ListOrganizationMachines, ListOrganizationWorkspaces,
-        LookupOrganizationWorkspace, PersonSessionApprovalOp, ReadOrganizationChangeRecords,
-        RevokeOrganizationMachineEnrollment, SetMachineWorkspaceAllowance,
-        UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp, WorkspaceMembershipRequest,
+        ListPersonSessions, LookupOrganizationWorkspace, PersonSessionApprovalOp,
+        ReadOrganizationChangeRecords, RevokeOrganizationMachineEnrollment,
+        SetMachineWorkspaceAllowance, UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp,
+        WorkspaceMembershipRequest,
     },
     session_create_rpc::CreateRemoteSessionRequest,
 };
@@ -144,6 +145,10 @@ pub enum PersonFrame {
     PersonSessionApproval {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, PersonSessionApprovalOp>,
+    },
+    ListSessions {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, ListPersonSessions>,
     },
     Approval {
         correlation: CorrelationId,
@@ -308,6 +313,17 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
+            // Which sessions the person may read is decided from their live
+            // workspace memberships and machine allowances, so another
+            // organization is the only refusal before the read.
+            CentralCall::ListPersonSessions(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::ListSessions {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
             CentralCall::ListPersonApprovals(request) => approval(
                 connection,
                 correlation_id,
@@ -390,6 +406,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::WorkspaceJoinRequest(_)
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
+            | CentralCall::ListPersonSessions(_)
             | CentralCall::SessionActionApproval(_)
             | CentralCall::AuthorizeSessionReattachment(_)
             | CentralCall::RegisterRun(_)
@@ -402,6 +419,7 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::RegisterFleetSession(_)
             | CentralCall::EndFleetSession(_)
             | CentralCall::EndedSessionsSince(_)
+            | CentralCall::UpdateSessionTitle(_)
             | CentralCall::ReattachSession(_)
             | CentralCall::WakeCommand(_)
             | CentralCall::ScheduleCommand(_)

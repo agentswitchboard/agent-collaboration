@@ -20,6 +20,7 @@ use central_link_protocol::{
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc},
     session_lifecycle_rpc::{
         ENDED_SESSIONS_PAGE_BYTES, EndedSessionsSinceRpc, RegisterFleetSessionRpc,
+        UpdateSessionTitleRpc,
     },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -333,6 +334,7 @@ where
                 | CentralCall::ListPersonApprovals(_)
                 | CentralCall::ReadPersonApproval(_)
                 | CentralCall::DecidePersonApproval(_)
+                | CentralCall::ListPersonSessions(_)
                 | CentralCall::AuthorizeSessionReattachment(_) => Ok(TypedCallResult::Refused {
                     reason: LinkCallRefusal::WrongTarget,
                 }
@@ -415,6 +417,23 @@ where
                                             )
                                             .await,
                                     )
+                                })
+                                .await
+                                .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))
+                            })
+                        },
+                    )
+                    .await
+                    .map(CentralCallWork::from),
+                CentralCall::UpdateSessionTitle(request) => self
+                    .apply::<UpdateSessionTitleRpc>(
+                        machine,
+                        request,
+                        |request, loan, machine, _inputs, time| {
+                            Box::pin(async move {
+                                dispatch_fallible_central_call(request, |body| async {
+                                    let mut service = SessionService::in_transaction(loan);
+                                    session_reply(service.update_title(&machine, body, time).await)
                                 })
                                 .await
                                 .map(|reply| SessionApplySuccess::Answered(Box::new(reply)))

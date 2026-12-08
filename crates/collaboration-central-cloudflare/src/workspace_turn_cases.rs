@@ -21,6 +21,7 @@ pub(super) async fn control(
                     | Point::BeforeMachineLinkWelcome
                     | Point::AfterMachineLinkWelcome
                     | Point::BeforeSessionTransaction
+                    | Point::AfterCentralCallDispatch
                     | Point::ApprovalEndingNeverReached
                     | Point::ApprovalEndingAnswerApplied
                     | Point::BeforeApprovalEndingWrite

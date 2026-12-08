@@ -5,6 +5,7 @@ mod machine_management;
 mod machine_revocation;
 mod organization_workspaces;
 mod owner_decision;
+mod person_session_list;
 mod replies;
 mod session_create;
 mod session_reattachment;
@@ -22,7 +23,7 @@ use central_link_protocol::{
     LinkCallRefusal, LinkFrame, TypedCallResult,
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, ListOrganizationMachinesRpc, ListOrganizationWorkspacesRpc,
-        LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
+        ListPersonSessionsRpc, LookupOrganizationWorkspaceRpc, ReadOrganizationChangeRecordsRpc,
         RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
     },
     session_lifecycle_rpc::AuthorizeSessionReattachmentRpc,
@@ -348,6 +349,20 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 self.lookup_workspace_on_person_link(connection, request.body)
                     .await,
             ),
+            PersonFrame::ListSessions {
+                correlation,
+                request,
+            } => {
+                let page = self
+                    .read_person_session_page(
+                        connection,
+                        request.body,
+                        &correlation,
+                        &request.target,
+                    )
+                    .await;
+                organization_read_reply::<ListPersonSessionsRpc>(correlation, request.target, page)
+            }
             PersonFrame::ReadChangeRecords {
                 correlation,
                 request,

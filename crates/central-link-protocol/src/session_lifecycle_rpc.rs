@@ -6,7 +6,8 @@ use fleet_identity_protocol::{
     CheckedRegisterReply, EndFleetSession, EndFleetSessionReply, EndReplyContext,
     EndSessionOutcome, EndedSessionsPage, EndedSessionsSince, OrganizationId, ReattachReplyContext,
     ReattachReplyMismatch, ReattachSession, ReattachSessionReply, RegisterFleetSession,
-    RegisterFleetSessionReply, RegisterReplyContext, SessionReplyMismatch,
+    RegisterFleetSessionReply, RegisterReplyContext, SessionReplyMismatch, UpdateSessionTitle,
+    UpdateSessionTitleReply,
 };
 use fleet_rpc::{CorrelatedRpc, IndependentReplyRpc, Rpc};
 
@@ -112,6 +113,19 @@ impl Rpc for EndedSessionsSinceRpc {
 }
 
 impl IndependentReplyRpc for EndedSessionsSinceRpc {}
+
+/// A Router's ordered update of one of its sessions' titles (R57). Repeating
+/// an applied update answers `StaleTitleSeq` with the stored number and changes
+/// nothing.
+pub struct UpdateSessionTitleRpc;
+
+impl Rpc for UpdateSessionTitleRpc {
+    type Target = OrganizationId;
+    type Request = UpdateSessionTitle;
+    type Reply = UpdateSessionTitleReply;
+}
+
+impl IndependentReplyRpc for UpdateSessionTitleRpc {}
 
 /// Signed person-link call from an Organization Owner authorizing one scoped,
 /// single-use reattachment of a non-terminal Central session (D111 Option A).

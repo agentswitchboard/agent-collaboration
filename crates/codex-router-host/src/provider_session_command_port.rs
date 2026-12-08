@@ -666,7 +666,9 @@ fn protocol_endpoint(endpoint: &SessionEndpointRef) -> Result<EndpointRef, Comma
     })
 }
 
-fn protocol_session(session: &message_board::SessionRef) -> Result<SessionRef, CommandFailure> {
+pub(crate) fn protocol_session(
+    session: &message_board::SessionRef,
+) -> Result<SessionRef, CommandFailure> {
     Ok(SessionRef {
         endpoint: protocol_endpoint(&session.endpoint)?,
         session_id: SessionId::try_from(session.session_id.as_str().to_owned())

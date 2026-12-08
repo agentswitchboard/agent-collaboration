@@ -564,6 +564,10 @@ mod permission_fixture;
 mod managed_workspace_tests;
 
 #[cfg(test)]
+#[path = "managed_session_title_test.rs"]
+mod managed_session_title_tests;
+
+#[cfg(test)]
 #[path = "managed_secret_test.rs"]
 mod managed_secret_tests;
 

@@ -34,6 +34,7 @@ fn grant_request(
         session_kind,
         creator: SessionCreator::CentralGrant { grant },
         mode,
+        title: None,
     }
 }
 

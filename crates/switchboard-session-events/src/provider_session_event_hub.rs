@@ -31,6 +31,10 @@ use inventory_metadata::SessionInventoryMetadata;
 #[path = "provider_session_event_hub_inbox.rs"]
 pub mod owner_inbox;
 
+#[path = "provider_session_title_observer.rs"]
+mod title_observer;
+pub use title_observer::SessionTitleObserver;
+
 #[path = "provider_session_typed_items.rs"]
 mod typed_items;
 use typed_items::TypedItemView;
@@ -44,6 +48,7 @@ pub struct ProviderSessionEventHub {
     histories: Mutex<BTreeMap<SessionRef, Arc<Mutex<SessionHistory>>>>,
     owner_inboxes: std::sync::Mutex<BTreeMap<SessionRef, owner_inbox::HubSessionInbox>>,
     subscriber_capacity: usize,
+    title_observer: std::sync::OnceLock<Arc<dyn SessionTitleObserver>>,
     /// The Router's one session-log writer. Startup composition always attaches it; a hub
     /// built without one serves only tests of the in-memory hub, and saves nothing.
     session_log: Option<Arc<crate::SessionLogWriter>>,
@@ -280,6 +285,7 @@ impl ProviderSessionEventHub {
             histories: Mutex::new(BTreeMap::new()),
             owner_inboxes: std::sync::Mutex::default(),
             subscriber_capacity: subscriber_capacity.max(1),
+            title_observer: std::sync::OnceLock::new(),
             session_log: None,
         }
     }
@@ -352,7 +358,10 @@ impl ProviderSessionEventHub {
         let next_sequence = sequence
             .checked_add(1)
             .ok_or(SessionEventHubError::Unavailable)?;
-        if let Err(projection_failure) = history.project(&event) {
+        let projected = history.project(&event);
+        // The inventory keeps a title even from an event the projection rejects.
+        self.tell_title_change(&session, &mut history);
+        if let Err(projection_failure) = projected {
             tracing::warn!(
                 ?session,
                 ?projection_failure,

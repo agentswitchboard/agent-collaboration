@@ -162,6 +162,7 @@ impl CompositionStore {
             session_kind: SessionKind::Ordinary {},
             creator: SessionCreator::RouterOperator {},
             mode: RegisterMode::Initial {},
+            title: None,
         };
         let ids = CountingIds(AtomicU64::new(0x9000 + 0x100 * u64::from(number)));
         let mut engine_ids = TestEngineIds(&ids);

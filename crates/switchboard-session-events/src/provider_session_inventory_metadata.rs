@@ -6,6 +6,8 @@ use session_event_model::{SessionItem, SessionItemKind};
 pub(super) struct SessionInventoryMetadata {
     first_user_item: Option<SessionItem>,
     session_name: Option<String>,
+    /// The name changed since the hub last told its title observer.
+    name_changed: bool,
     latest_activity_at_seconds: Option<i64>,
 }
 
@@ -37,7 +39,10 @@ impl SessionInventoryMetadata {
                         Ok(SessionTitleMetadata {
                             title: SessionTitleUpdate::Replace(title),
                         }) => {
-                            self.session_name = title;
+                            if self.session_name != title {
+                                self.session_name = title;
+                                self.name_changed = true;
+                            }
                         }
                         Ok(SessionTitleMetadata {
                             title: SessionTitleUpdate::Unchanged,
@@ -59,6 +64,12 @@ impl SessionInventoryMetadata {
 
     pub(super) fn name(&self) -> Option<&str> {
         self.session_name.as_deref()
+    }
+
+    /// The current name, once per change since the last call (`Some(None)`
+    /// when the provider cleared it).
+    pub(super) fn take_name_change(&mut self) -> Option<Option<&str>> {
+        std::mem::take(&mut self.name_changed).then_some(self.session_name.as_deref())
     }
 }
 

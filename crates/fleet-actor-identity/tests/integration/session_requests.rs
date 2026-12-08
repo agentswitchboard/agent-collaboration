@@ -17,6 +17,7 @@ pub fn register(agent_session: &str) -> RegisterFleetSession {
         session_kind: SessionKind::Ordinary {},
         creator: SessionCreator::RouterOperator {},
         mode: RegisterMode::Initial {},
+        title: None,
     }
 }
 
@@ -41,6 +42,7 @@ pub fn delegate(
             },
         },
         mode: RegisterMode::Initial {},
+        title: None,
     }
 }
 

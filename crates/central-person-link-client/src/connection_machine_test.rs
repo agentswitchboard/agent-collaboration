@@ -7,14 +7,15 @@ use central_link_protocol::{
     owner_decision_rpc::{OwnerDecisionReply, OwnerDecisionRequest, RecordOwnerDecisionRpc},
     person_link_rpc::{
         CreateOrganizationWorkspace, CreateOrganizationWorkspaceRefusal,
-        CreateOrganizationWorkspaceResult, CreateOrganizationWorkspaceRpc, MachineAllowanceState,
-        OrganizationMachinePage, OrganizationMachineStateFilter, OrganizationWorkspacePage,
-        PersonMachinePageLimit, PersonWorkspacePageLimit, SetMachineWorkspaceAllowanceRefusal,
-        SetMachineWorkspaceAllowanceResult, WorkspaceBotOperation, WorkspaceBotResult,
-        WorkspaceBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
-        WorkspaceCollaborationRpc, WorkspaceCreateDescription, WorkspaceCreateName,
-        WorkspaceMembershipRefusal, WorkspaceMembershipReply, WorkspaceMembershipRequest,
-        WorkspaceMembershipRpc,
+        CreateOrganizationWorkspaceResult, CreateOrganizationWorkspaceRpc, ListPersonSessions,
+        ListPersonSessionsRpc, MachineAllowanceState, OrganizationMachinePage,
+        OrganizationMachineStateFilter, OrganizationWorkspacePage, PersonMachinePageLimit,
+        PersonSessionPage, PersonSessionPageLimit, PersonWorkspacePageLimit,
+        SetMachineWorkspaceAllowanceRefusal, SetMachineWorkspaceAllowanceResult,
+        WorkspaceBotOperation, WorkspaceBotResult, WorkspaceBotRpc,
+        WorkspaceCollaborationOperation, WorkspaceCollaborationResult, WorkspaceCollaborationRpc,
+        WorkspaceCreateDescription, WorkspaceCreateName, WorkspaceMembershipRefusal,
+        WorkspaceMembershipReply, WorkspaceMembershipRequest, WorkspaceMembershipRpc,
     },
     session_create_rpc::{CreateRemoteSessionRefusal, CreateRemoteSessionReply, CreateSessionRpc},
 };
@@ -47,7 +48,7 @@ fn correlation(serial: u16) -> CorrelationId {
         .unwrap()
 }
 
-fn person_calls() -> [PersonCall; 11] {
+fn person_calls() -> [PersonCall; 12] {
     let request_id: ApprovalRequestId = "019f0000-0000-7000-8000-00000000c813".parse().unwrap();
     [
         PersonCall::ListWorkspaces(ListOrganizationWorkspaces {
@@ -86,6 +87,11 @@ fn person_calls() -> [PersonCall; 11] {
             machine_id: "019f0000-0000-7000-8000-00000000c818".parse().unwrap(),
             workspace_id: "019f0000-0000-7000-8000-00000000c819".parse().unwrap(),
             state: MachineAllowanceState::Active,
+        }),
+        PersonCall::ListSessions(ListPersonSessions {
+            title_contains: None,
+            after: None,
+            limit: PersonSessionPageLimit::default(),
         }),
         PersonCall::WorkspaceCollaboration(WorkspaceCollaborationOperation::List {
             workspace_id: "019f0000-0000-7000-8000-00000000c819".parse().unwrap(),
@@ -161,6 +167,13 @@ fn reply(call: &PersonCall, serial: u16, target: OrganizationId) -> Event {
                 },
             })
         }
+        PersonCall::ListSessions(_) => ListPersonSessionsRpc::reply(Envelope {
+            target,
+            body: PersonSessionPage {
+                sessions: Vec::new(),
+                next: None,
+            },
+        }),
         PersonCall::WorkspaceCollaboration(_) => WorkspaceCollaborationRpc::reply(Envelope {
             target,
             body: Box::new(WorkspaceCollaborationResult::Conflict {}),
@@ -340,6 +353,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         decide,
         machine_list,
         machine_allowance,
+        session_list,
         workspace_collaboration,
         owner_decision,
         workspace_bot,
@@ -357,6 +371,7 @@ fn decide_rejects_a_correlated_reply_of_another_call_type() {
         approval_read,
         machine_list,
         machine_allowance,
+        session_list,
         workspace_collaboration,
         owner_decision,
         workspace_bot,

@@ -5,7 +5,9 @@
 //! The machine and enrollment of every call come from the authenticated link,
 //! never from the request.
 
-use crate::{AttachmentGeneration, HarnessKind, SessionCreateGrant, SessionSecret, SessionTime};
+use crate::{
+    AttachmentGeneration, HarnessKind, SessionCreateGrant, SessionSecret, SessionTime, SessionTitle,
+};
 use serde::{Deserialize, Deserializer, de::value::StrDeserializer};
 use workspace_ids::{CentralSessionId, SessionApprovalId, SessionId, SessionRef, WorkspaceId};
 
@@ -46,6 +48,11 @@ pub struct RegisterFleetSession {
     pub session_kind: SessionKind,
     pub creator: SessionCreator,
     pub mode: RegisterMode,
+    /// The title the Router knows when it registers, stored with a new
+    /// session at title sequence 0 (R57). Omitted or `null` when it knows
+    /// none; a crash-recovery register leaves the stored title as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<SessionTitle>,
 }
 
 impl<'de> Deserialize<'de> for RegisterFleetSession {
@@ -65,6 +72,8 @@ impl<'de> Deserialize<'de> for RegisterFleetSession {
             session_kind: SessionKind,
             creator: SessionCreator,
             mode: RegisterMode,
+            #[serde(default)]
+            title: Option<SessionTitle>,
         }
         RegisterFields::deserialize(crate::named_wire_record::NamedMap(decoder))
     }

@@ -75,6 +75,7 @@ async fn a_damaged_owner_membership_fails_the_grant_registration_loudly() {
                     session_kind: SessionKind::Ordinary {},
                     creator: SessionCreator::CentralGrant { grant },
                     mode: RegisterMode::Initial {},
+                    title: None,
                 },
                 2_000,
                 grants.as_ref(),

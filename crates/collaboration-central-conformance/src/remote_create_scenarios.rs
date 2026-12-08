@@ -225,6 +225,7 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
                 grant: exec_env.body.grant.clone(),
             },
             mode: RegisterMode::Initial {},
+            title: None,
         },
     )
     .await?;
@@ -251,6 +252,7 @@ pub async fn remote_create_grant_roundtrip_replay_and_endpoint_parity(
                 grant: exec_env.body.grant.clone(),
             },
             mode: RegisterMode::Initial {},
+            title: None,
         },
     )
     .await?;

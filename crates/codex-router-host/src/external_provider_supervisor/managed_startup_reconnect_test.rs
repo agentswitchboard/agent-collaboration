@@ -96,6 +96,7 @@ async fn host_retries_startup_recovery_when_the_selected_carrier_retires_before_
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},
+                title: None,
             },
             clock.monotonic_now().after(Duration::from_secs(5)),
         )

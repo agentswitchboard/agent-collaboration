@@ -244,6 +244,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::UpdateOrgWorkspaceSettings { .. }
             | PersonFrame::PersonSessionApproval { .. }
             | PersonFrame::AuthorizeSessionReattachment { .. }
+            | PersonFrame::ListSessions { .. }
             | PersonFrame::Approval { .. } => Ok(PersonLinkReply::ProtocolViolation),
         }
     }

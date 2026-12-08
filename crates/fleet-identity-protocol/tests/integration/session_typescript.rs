@@ -2,7 +2,7 @@
 
 use fleet_identity_protocol::{
     EndFleetSession, EndFleetSessionReply, EndedSessionsPage, EndedSessionsSince,
-    RegisterFleetSession, RegisterFleetSessionReply,
+    RegisterFleetSession, RegisterFleetSessionReply, UpdateSessionTitle, UpdateSessionTitleReply,
 };
 use specta::Types;
 use std::{fs, path::Path};
@@ -15,7 +15,9 @@ fn session_lifecycle_types_match_generated_typescript() {
         .register::<EndFleetSession>()
         .register::<EndFleetSessionReply>()
         .register::<EndedSessionsSince>()
-        .register::<EndedSessionsPage>();
+        .register::<EndedSessionsPage>()
+        .register::<UpdateSessionTitle>()
+        .register::<UpdateSessionTitleReply>();
     let exported = specta_typescript::Typescript::default()
         .export(&roots, specta_serde::PhasesFormat)
         .expect("export session lifecycle wire types");

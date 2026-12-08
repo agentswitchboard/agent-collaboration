@@ -6,6 +6,7 @@ mod closed_wire_test_support;
 mod machine_management;
 mod machine_revocation;
 mod org_workspace_settings;
+mod person_session_list;
 pub(crate) mod person_wire_codec;
 mod session_approvals;
 #[cfg(test)]
@@ -43,6 +44,11 @@ pub use org_workspace_settings::{
     FieldPatch, OrgWorkspaceTargetState, UpdateOrgWorkspaceSettings,
     UpdateOrgWorkspaceSettingsRefusal, UpdateOrgWorkspaceSettingsReply,
     UpdateOrgWorkspaceSettingsRpc,
+};
+pub use person_session_list::{
+    InvalidPersonSessionPageLimit, ListPersonSessions, ListPersonSessionsRpc,
+    PERSON_SESSION_PAGE_LIMIT, PersonSessionCursor, PersonSessionPage,
+    PersonSessionPageBudgetError, PersonSessionPageLimit, PersonSessionState, PersonSessionSummary,
 };
 pub use session_approvals::{
     FULL_ACCESS_TARGET_TEXT_MAX_BYTES, FullAccessTargetText, InvalidFullAccessTargetText,

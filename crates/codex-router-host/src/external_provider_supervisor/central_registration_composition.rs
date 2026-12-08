@@ -99,6 +99,7 @@ impl ExternalProviderSupervisor {
         let Some(registrar) = self.inner.central_start_admission.get().cloned() else {
             return;
         };
+        self.start_session_title_producer(&registrar);
         let inner = Arc::downgrade(&self.inner);
         let stopped = self.inner.central_registration_stop.clone();
         let started = registrar

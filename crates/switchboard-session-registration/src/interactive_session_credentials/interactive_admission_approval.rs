@@ -162,6 +162,7 @@ impl InteractiveSessionCredentials {
                     session_kind: SessionKind::Ordinary {},
                     creator: SessionCreator::SessionAdmissionApproval { approval_id },
                     mode,
+                    title: None,
                 },
                 self.clock.monotonic_now().after(CALL_BUDGET),
             )

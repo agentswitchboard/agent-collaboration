@@ -51,6 +51,7 @@ mod provider_full_access_guard;
 mod provider_session_inspection;
 mod provider_session_lifecycle;
 mod provider_session_scratch;
+mod provider_session_title_forwarding;
 pub(crate) use provider_session_scratch::PrepareProviderScratch;
 mod provider_settings_control;
 pub(crate) mod restore_failure_text;
@@ -123,6 +124,9 @@ struct SupervisorInner {
     clock: Arc<dyn router_clock::RuntimeClock>,
     central_start_admission:
         Arc<std::sync::OnceLock<switchboard_session_registration::ProviderSessionRegistration>>,
+    /// Sends registered sessions' provider titles to Central once Central
+    /// registration starts (`sessions/DEL-22`).
+    title_producer: std::sync::OnceLock<switchboard_session_registration::SessionTitleProducer>,
     owner_human_id: std::sync::OnceLock<message_board::HumanId>,
     central_registration_stop: CancellationToken,
     session_token_at_creation: Arc<dyn SessionTokenAtCreation>,

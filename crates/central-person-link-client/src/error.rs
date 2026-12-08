@@ -121,6 +121,8 @@ pub enum PersonLinkError {
     ApprovalCursor,
     #[error("Central returned a machine page cursor that did not advance")]
     MachineCursor,
+    #[error("Central returned a session page cursor that did not advance")]
+    SessionCursor,
     /// The allowance change was sent and its answer never arrived. Another
     /// command mints a new operation ID, so it is a new change, not a replay.
     #[error(
