@@ -7822,6 +7822,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "workspace-capability-ticket"
+version = "0.1.194"
+dependencies = [
+ "base64 0.22.1",
+ "hegeltest",
+ "thiserror 2.0.18",
+ "uuid",
+]
+
+[[package]]
 name = "workspace-ids"
 version = "0.1.194"
 dependencies = [
