@@ -80,6 +80,80 @@ fn thinking_a_running_tool_and_router_notices_are_never_searchable() {
     assert_eq!(searchable_words(&notice), None);
 }
 
+#[tokio::test]
+async fn the_local_owner_scope_reaches_local_only_and_granted_workspaces_but_never_another() {
+    use crate::{
+        SearchReadScope, SessionLogEventPayload, SessionLogGroupMember, SessionLogKey,
+        SessionLogSessionInput,
+        session_log_test_support::{AT_MS, event, opened_store},
+    };
+    let granted: workspace_ids::WorkspaceId = "01a22cbe-5137-73dd-920f-768512de55a1"
+        .parse()
+        .expect("workspace");
+    let other: workspace_ids::WorkspaceId = "01a22e91-11fc-771b-87f1-339246386a04"
+        .parse()
+        .expect("workspace");
+    let central: workspace_ids::CentralSessionId = "01a22cbe-5137-73dd-920f-768512de55a2"
+        .parse()
+        .expect("central id");
+    let (_folder, mut store) = opened_store().await;
+    for (name, workspace) in [
+        ("local", None),
+        ("granted", Some(&granted)),
+        ("other", Some(&other)),
+    ] {
+        let key = SessionLogKey::new(name);
+        store
+            .ensure_session(
+                &SessionLogSessionInput {
+                    session_key: key.clone(),
+                    agent_kind: None,
+                    agent_session_id: None,
+                },
+                AT_MS,
+            )
+            .await
+            .expect("session");
+        if workspace.is_some() {
+            store
+                .bind_registration(&key, &central, workspace, AT_MS)
+                .await
+                .expect("bind");
+        }
+        let item = user_message(&format!("ask-{name}"), 1, "heron sighting");
+        let events = vec![event(&store, SessionLogEventPayload::ItemFinished { item })];
+        store
+            .commit_group(
+                &[SessionLogGroupMember::Events {
+                    session_key: key,
+                    events,
+                }],
+                AT_MS,
+            )
+            .await
+            .expect("commit");
+    }
+
+    let mut found: Vec<String> = store
+        .search(
+            "heron",
+            &SearchReadScope::LocalOnlyAndWorkspaces(vec![granted]),
+            10,
+        )
+        .await
+        .expect("search")
+        .into_iter()
+        .map(|hit| {
+            assert_eq!((hit.event_number, hit.place), (1, 1));
+            assert!(hit.snippet.contains("heron"), "{}", hit.snippet);
+            hit.session_key
+        })
+        .collect();
+    found.sort();
+
+    assert_eq!(found, vec!["granted".to_owned(), "local".to_owned()]);
+}
+
 #[test]
 fn query_words_are_quoted_so_no_query_text_is_read_as_fts_syntax() {
     assert_eq!(

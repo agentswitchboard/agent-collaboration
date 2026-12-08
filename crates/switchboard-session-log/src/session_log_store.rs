@@ -10,6 +10,7 @@ use crate::{
     DraftBounds, SessionLogCodec, SessionLogEventId, SessionLogEventPayload, SessionLogEventRecord,
     SessionLogHistoryId, SessionLogIdMint, SessionLogKey, SessionLogStoreError,
     draft_journal::{DraftText, current_history, item_draft_texts},
+    pinned_reads::{self, HistoryStanding, ItemAsOf, PlaceWindow},
     restart_recovery::{self, SessionLogRepairReport},
     schema::{
         ItemState, SessionLogDurability, WaitLocalState, decode_kind, open_writer_connection,
@@ -411,6 +412,42 @@ impl SessionLogStore {
         limit: u32,
     ) -> Result<Vec<SearchHit>, SessionLogStoreError> {
         search_index::search(&mut self.connection, query, scope, limit).await
+    }
+
+    /// The items of `history_id` as of saved event `as_of`, inside `window` (R52).
+    pub async fn items_as_of(
+        &mut self,
+        history_id: &SessionLogHistoryId,
+        as_of: u64,
+        window: PlaceWindow,
+    ) -> Result<Vec<ItemAsOf>, SessionLogStoreError> {
+        pinned_reads::items_as_of(&mut self.connection, &self.codec, history_id, as_of, window)
+            .await
+    }
+
+    /// One item of `history_id` as of saved event `as_of`.
+    pub async fn item_as_of(
+        &mut self,
+        history_id: &SessionLogHistoryId,
+        item_id: &str,
+        as_of: u64,
+    ) -> Result<Option<ItemAsOf>, SessionLogStoreError> {
+        pinned_reads::item_as_of(
+            &mut self.connection,
+            &self.codec,
+            history_id,
+            item_id,
+            as_of,
+        )
+        .await
+    }
+
+    /// Whether `history_id` exists, its newest number, and whether it was replaced.
+    pub async fn history_standing(
+        &mut self,
+        history_id: &SessionLogHistoryId,
+    ) -> Result<Option<HistoryStanding>, SessionLogStoreError> {
+        pinned_reads::history_standing(&mut self.connection, history_id).await
     }
 
     /// The session an approval wait was opened in, if the log keeps it.

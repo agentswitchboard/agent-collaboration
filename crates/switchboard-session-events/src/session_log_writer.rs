@@ -178,6 +178,14 @@ const fn events_not_queued(error: mpsc::error::TrySendError<()>) -> SessionLogCo
 #[path = "pending_save_work.rs"]
 mod pending_save_work;
 pub(crate) use pending_save_work::PendingSaveWork;
+#[path = "session_log_live.rs"]
+mod session_log_live;
+pub use session_log_live::{
+    LivePartKind, LiveTextAddition, LiveTextRefusal, OpenPartText, SessionLiveChange,
+    SessionLiveCut,
+};
+#[path = "session_log_reads.rs"]
+mod session_log_reads;
 
 /// The one writer of the Router's session log, shared by every session owner and custody.
 pub struct SessionLogWriter {
@@ -189,6 +197,8 @@ pub struct SessionLogWriter {
     budget: RecordingBudget,
     known_sessions: Mutex<BTreeMap<SessionLogKey, SessionLogHistoryId>>,
     ids: SessionLogIdMint,
+    /// Saved events and live text, published in the order a reader joins (M20).
+    live: session_log_live::SessionLogLive,
 }
 
 /// The writer's task; the composition root spawns it once.
@@ -242,6 +252,7 @@ impl SessionLogWriter {
             budget,
             known_sessions: Mutex::default(),
             ids: SessionLogIdMint::new(),
+            live: session_log_live::SessionLogLive::default(),
         });
         let task = SessionLogWriterTask {
             writer: Arc::clone(&writer),
@@ -529,58 +540,6 @@ impl SessionLogWriter {
             .map(|_| ())
     }
 
-    /// A session's current history and newest saved number, if it has a log.
-    pub async fn head(
-        &self,
-        session: &SessionLogKey,
-    ) -> Result<Option<SessionLogHead>, SessionLogReadError> {
-        self.check_ready()?;
-        Ok(self.store.lock().await.head(session).await?)
-    }
-
-    /// The committed durable cut of a session: its history and every event after `after`.
-    pub async fn durable_cut(
-        &self,
-        session: &SessionLogKey,
-        after: u64,
-    ) -> Result<Option<SessionLogDurableCut>, SessionLogReadError> {
-        self.check_ready()?;
-        let mut store = self.store.lock().await;
-        let Some(head) = store.head(session).await? else {
-            return Ok(None);
-        };
-        let mut events = Vec::new();
-        let mut cursor = after;
-        while cursor < head.newest_event_number {
-            let page = store.events_after(&head.history_id, cursor, 512).await?;
-            let Some(last) = page.last() else { break };
-            cursor = last.event_number;
-            events.extend(page);
-        }
-        Ok(Some(SessionLogDurableCut {
-            history_id: head.history_id,
-            events_after: after,
-            durable_end: head.newest_event_number,
-            events,
-        }))
-    }
-
-    /// The saved events of a history after `after`, in order, at most `limit`.
-    pub async fn events_after(
-        &self,
-        history_id: &SessionLogHistoryId,
-        after: u64,
-        limit: u32,
-    ) -> Result<Vec<StoredSessionLogEvent>, SessionLogReadError> {
-        self.check_ready()?;
-        Ok(self
-            .store
-            .lock()
-            .await
-            .events_after(history_id, after, limit)
-            .await?)
-    }
-
     fn check_ready(&self) -> Result<(), SessionLogReadError> {
         if *self.ready.borrow() {
             Ok(())
@@ -727,13 +686,22 @@ impl SessionLogWriterTask {
                     result => break result,
                 }
             };
+            // Saved events reach the live stream before the store is released (M20).
             match result {
-                Ok(outcomes) => Ok(answer_at
-                    .iter()
-                    .map(|index| outcomes.get(*index).cloned())
-                    .collect::<Vec<_>>()),
+                Ok(outcomes) => {
+                    let outcomes = answer_at
+                        .iter()
+                        .map(|index| outcomes.get(*index).cloned())
+                        .collect::<Vec<_>>();
+                    writer.live.publish_saved(&group, &outcomes);
+                    Ok(outcomes)
+                }
                 Err(SessionLogGroupError::Uncertain(error)) => {
-                    Err(reconcile_uncertain(&mut store, &group, error).await)
+                    let failure = reconcile_uncertain(&mut store, &group, error).await;
+                    if let GroupFailure::Reconciled { landed, .. } = &failure {
+                        writer.live.publish_saved(&group, landed);
+                    }
+                    Err(failure)
                 }
                 Err(error) => Err(GroupFailure::NotSaved(error)),
             }

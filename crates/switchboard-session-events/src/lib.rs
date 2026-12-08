@@ -29,9 +29,10 @@ pub use recording_health::{
 pub use registration_lookup::RegistrationLookup;
 pub use session_log_facts::lasting_log_facts;
 pub use session_log_writer::{
-    ApprovalWaitRecord, DraftSaveFailure, RecoveryReadinessGate, SessionLogCommitFailure,
-    SessionLogCommitted, SessionLogDurableCut, SessionLogReadError, SessionLogWriter,
-    SessionLogWriterTask,
+    ApprovalWaitRecord, DraftSaveFailure, LivePartKind, LiveTextAddition, LiveTextRefusal,
+    OpenPartText, RecoveryReadinessGate, SessionLiveChange, SessionLiveCut,
+    SessionLogCommitFailure, SessionLogCommitted, SessionLogDurableCut, SessionLogReadError,
+    SessionLogWriter, SessionLogWriterTask,
 };
 /// The refusal [`SessionLogCommitFailure::Refused`] carries.
 pub use switchboard_session_log::SessionLogEventRefusal;

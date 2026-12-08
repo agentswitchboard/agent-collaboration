@@ -1,0 +1,324 @@
+use std::sync::Arc;
+
+use router_clock::{ManualClock, RuntimeClock};
+use switchboard_session_log::{SessionLogEventPayload, SessionLogKey, SessionLogSessionInput};
+use switchboard_session_payloads::{
+    AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
+};
+use tokio::sync::broadcast::error::TryRecvError;
+use tokio_util::sync::CancellationToken;
+
+use super::{LivePartKind, LiveTextAddition, LiveTextRefusal, SessionLiveChange};
+use crate::SessionLogWriter;
+
+struct Rig {
+    writer: Arc<SessionLogWriter>,
+    session: SessionLogKey,
+    stop: CancellationToken,
+    _folder: tempfile::TempDir,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
+}
+
+async fn rig() -> Rig {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (writer, task) = SessionLogWriter::open(
+        &folder
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+        clock as Arc<dyn RuntimeClock>,
+        crate::RecordingBudget::default(),
+    )
+    .await
+    .expect("open writer");
+    writer.run_startup_recovery().await.expect("repair");
+    let stop = CancellationToken::new();
+    tokio::spawn(task.run(stop.clone()));
+    let session = SessionLogKey::new("live");
+    writer
+        .ensure_session(&SessionLogSessionInput {
+            session_key: session.clone(),
+            agent_kind: None,
+            agent_session_id: None,
+        })
+        .await
+        .expect("session");
+    Rig {
+        writer,
+        session,
+        stop,
+        _folder: folder,
+    }
+}
+
+fn reply(id: &str, place: u64, text: &str) -> Item {
+    Item {
+        id: id.parse().expect("item id"),
+        turn: None,
+        order: ItemOrder::from(place),
+        first_seen_at_ms: FirstSeenAtMs::try_from(1_000).expect("first seen"),
+        body: ItemBody::Assistant {
+            group: GroupPlace {
+                id: "group-1".parse().expect("group id"),
+                order: ItemOrder::from(place),
+            },
+            body: AssistantBody::Message {
+                text: BoundedText::whole(text),
+            },
+        },
+    }
+}
+
+impl Rig {
+    async fn save(&self, payload: SessionLogEventPayload) -> u64 {
+        self.writer
+            .commit_events(
+                self.session.clone(),
+                None,
+                vec![self.writer.new_event(payload)],
+            )
+            .await
+            .expect("saved")
+            .durable_end()
+            .expect("one event")
+    }
+
+    fn addition(&self, id: &str, revision: u32, from: u32, text: &str) -> LiveTextAddition {
+        LiveTextAddition {
+            item_id: id.parse().expect("item id"),
+            part_id: "text".parse().expect("part id"),
+            part_revision: revision,
+            from_byte: from,
+            text: text.to_owned(),
+        }
+    }
+
+    fn begin(&self, id: &str, revision: u32) -> Result<(), LiveTextRefusal> {
+        let (item_id, part_id) = part_of(id);
+        self.writer.begin_live_part(
+            &self.session,
+            &item_id,
+            &part_id,
+            LivePartKind::Text,
+            revision,
+        )
+    }
+}
+
+/// The item and its one text part.
+fn part_of(
+    id: &str,
+) -> (
+    switchboard_session_payloads::ItemId,
+    switchboard_session_payloads::PartId,
+) {
+    (
+        id.parse().expect("item id"),
+        "text".parse().expect("part id"),
+    )
+}
+
+fn saved_number(change: &SessionLiveChange) -> Option<u64> {
+    match change {
+        SessionLiveChange::Saved(event) => Some(event.event_number),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_join_racing_forced_saves_sees_every_saved_event_exactly_once() {
+    let rig = Arc::new(rig().await);
+    const SAVES: u64 = 60;
+    let saver = {
+        let rig = Arc::clone(&rig);
+        tokio::spawn(async move {
+            for index in 0..SAVES {
+                rig.save(SessionLogEventPayload::ItemFinished {
+                    item: reply(&format!("item-{index}"), index + 1, "done"),
+                })
+                .await;
+            }
+        })
+    };
+    let mut joins = Vec::new();
+    for _ in 0..12 {
+        joins.push(
+            rig.writer
+                .capture_head_and_subscribe(&rig.session)
+                .await
+                .expect("join")
+                .expect("session"),
+        );
+        tokio::task::yield_now().await;
+    }
+    saver.await.expect("saver");
+
+    let held = rig
+        .writer
+        .live
+        .joins_holding_store
+        .lock()
+        .expect("probe")
+        .clone();
+    assert!(
+        held.len() == 12 && held.iter().all(|held| *held),
+        "every join holds the store from its head to its subscribe, so no save falls between: {held:?}"
+    );
+    for mut cut in joins {
+        let mut seen: Vec<u64> = (1..=cut.durable_head).collect();
+        loop {
+            match cut.changes.try_recv() {
+                Ok(change) => seen.extend(saved_number(&change)),
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                Err(TryRecvError::Lagged(missed)) => panic!("lagged by {missed}"),
+            }
+        }
+        assert_eq!(
+            seen,
+            (1..=SAVES).collect::<Vec<_>>(),
+            "the head and the stream together hold each saved event once, in order (head {})",
+            cut.durable_head
+        );
+    }
+}
+
+#[tokio::test]
+async fn text_of_an_item_whose_opening_event_is_not_saved_is_held_until_it_is() {
+    let rig = rig().await;
+    let mut cut = rig
+        .writer
+        .capture_head_and_subscribe(&rig.session)
+        .await
+        .expect("join")
+        .expect("session");
+    rig.begin("reply", 1).expect("part");
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 0, "early "))
+        .expect("held");
+    assert!(
+        matches!(cut.changes.try_recv(), Err(TryRecvError::Empty)),
+        "no reader sees text before its item's opening event is saved"
+    );
+
+    let opened_at = rig
+        .save(SessionLogEventPayload::ItemOpened {
+            item: reply("reply", 1, ""),
+        })
+        .await;
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 6, "words"))
+        .expect("visible");
+
+    let changes: Vec<_> = std::iter::from_fn(|| cut.changes.try_recv().ok()).collect();
+    assert_eq!(saved_number(&changes[0]), Some(opened_at));
+    assert!(matches!(
+        &changes[1],
+        SessionLiveChange::PartRevision {
+            part_revision: 1,
+            ..
+        }
+    ));
+    assert_eq!(
+        changes[2],
+        SessionLiveChange::TextAdded(rig.addition("reply", 1, 0, "early "))
+    );
+    assert_eq!(
+        changes[3],
+        SessionLiveChange::TextAdded(rig.addition("reply", 1, 6, "words"))
+    );
+}
+
+#[tokio::test]
+async fn a_join_mid_part_gets_the_text_so_far_and_only_later_additions() {
+    let rig = rig().await;
+    rig.save(SessionLogEventPayload::ItemOpened {
+        item: reply("reply", 1, ""),
+    })
+    .await;
+    rig.begin("reply", 1).expect("part");
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 0, "so far"))
+        .expect("text");
+    let mut cut = rig
+        .writer
+        .capture_head_and_subscribe(&rig.session)
+        .await
+        .expect("join")
+        .expect("session");
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 6, " and more"))
+        .expect("text");
+
+    assert_eq!(cut.durable_head, 1);
+    assert_eq!(cut.open_parts.len(), 1);
+    assert_eq!(cut.open_parts[0].text, "so far");
+    assert_eq!(
+        cut.changes.try_recv().expect("addition"),
+        SessionLiveChange::TextAdded(rig.addition("reply", 1, 6, " and more"))
+    );
+    assert!(matches!(cut.changes.try_recv(), Err(TryRecvError::Empty)));
+}
+
+#[tokio::test]
+async fn finished_stale_and_misplaced_text_is_refused() {
+    let rig = rig().await;
+    rig.save(SessionLogEventPayload::ItemOpened {
+        item: reply("reply", 1, ""),
+    })
+    .await;
+    rig.begin("reply", 2).expect("part");
+    assert_eq!(rig.begin("reply", 2), Err(LiveTextRefusal::StaleRevision));
+    assert_eq!(
+        rig.writer
+            .append_live_text(&rig.session, rig.addition("reply", 1, 0, "old")),
+        Err(LiveTextRefusal::StaleRevision)
+    );
+    assert_eq!(
+        rig.writer
+            .append_live_text(&rig.session, rig.addition("reply", 2, 3, "gap")),
+        Err(LiveTextRefusal::OffsetMismatch)
+    );
+    rig.save(SessionLogEventPayload::ItemFinished {
+        item: reply("reply", 1, "final"),
+    })
+    .await;
+    assert_eq!(
+        rig.writer
+            .append_live_text(&rig.session, rig.addition("reply", 2, 0, "late")),
+        Err(LiveTextRefusal::ItemFinished)
+    );
+    assert_eq!(rig.begin("reply", 3), Err(LiveTextRefusal::ItemFinished));
+}
+
+#[tokio::test]
+async fn replacing_the_history_tells_joined_readers_to_start_again() {
+    let rig = rig().await;
+    rig.save(SessionLogEventPayload::ItemFinished {
+        item: reply("reply", 1, "final"),
+    })
+    .await;
+    let mut cut = rig
+        .writer
+        .capture_head_and_subscribe(&rig.session)
+        .await
+        .expect("join")
+        .expect("session");
+    let replaced = rig
+        .writer
+        .replace_history(&rig.session, false)
+        .await
+        .expect("replace");
+
+    assert_ne!(replaced, cut.history_id);
+    assert_eq!(
+        cut.changes.try_recv().expect("change"),
+        SessionLiveChange::HistoryReplaced {
+            history_id: replaced
+        }
+    );
+}

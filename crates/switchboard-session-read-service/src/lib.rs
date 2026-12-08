@@ -1,0 +1,37 @@
+//! The Router's in-process session read service (M20): inspect, page, follow, search and
+//! waiting approvals over the session log, for verified callers only.
+//!
+//! It implements `switchboard-session-ports`' read port directly over the session log's one
+//! writer: pages read as of a pinned saved event, follows join the writer's live stream at one
+//! atomic cut, search reads the log's index under the caller's scope, and every reply passes
+//! one revocation barrier. It never starts or loads a session, and serves no network itself.
+
+mod approval_history;
+mod attempt_client;
+mod follow_queue;
+mod follow_stream;
+mod live_text_batcher;
+mod page_reader;
+mod pin_table;
+mod read_authorization;
+mod read_connection;
+mod read_core;
+mod read_limits;
+mod read_service;
+mod read_service_ports;
+#[cfg(feature = "test-support")]
+mod release_hold;
+mod revocation_gate;
+mod search_reader;
+mod text_bounds;
+
+pub use attempt_client::{AttemptTicket, FollowAttemptOutcome, FollowReader, ReadAttempts};
+pub use follow_stream::ReadFollow;
+pub use read_connection::ReadConnection;
+pub use read_core::ReadServiceParts;
+pub use read_limits::ReadLimits;
+pub use read_service::SessionReadService;
+pub use read_service_ports::{ApprovalWaitDisclosure, ReadSessionDirectory, SessionDirectoryEntry};
+#[cfg(feature = "test-support")]
+pub use release_hold::{HeldReleases, ReleaseHold};
+pub use revocation_gate::{ReleaseFence, RevocationGate, Revoked};
