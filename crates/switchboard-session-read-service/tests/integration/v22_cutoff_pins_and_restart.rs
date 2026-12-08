@@ -5,17 +5,20 @@
 
 use std::time::Duration;
 
+use switchboard_session_calls::PageResponse;
 use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowEnd, FollowFrame, FollowStart, PageRequest, PageSelector,
     ReadContractVersion, SessionCallResponse, SessionPosition, SessionReadEnding,
     SessionTargetError, StartAgainReason,
 };
 use switchboard_session_payloads::ItemOrder;
-use switchboard_session_ports::{FollowFrames, SessionReadPort};
-use workspace_ids::RouterRunId;
+use switchboard_session_ports::{FollowFrames, SessionReadPort, VerifiedReadPrincipal};
+use switchboard_session_read_service::{ReadConnection, ReadLimits};
+use workspace_ids::{PinId, RouterRunId};
 
 use crate::support::{
-    RUN, Rig, body_of, drain, finished, limit, newest_page, person, ticket_reader, workspace,
+    RUN, Rig, TestSession, body_of, drain, finished, limit, newest_page, person, ticket_reader,
+    workspace,
 };
 use crate::v22_pages_against_live_writer::{follow_from, older_page, saved_events_through};
 
@@ -87,8 +90,47 @@ async fn a_slow_reader_is_cut_off_while_the_writer_and_a_fast_reader_carry_on() 
     assert_eq!(rest.last().map(|event| event.0), Some(last));
 }
 
+async fn older_than(
+    connection: &ReadConnection,
+    reader: &VerifiedReadPrincipal,
+    session: &TestSession,
+    pin_id: &PinId,
+) -> PageResponse {
+    connection
+        .page(
+            reader,
+            PageRequest {
+                address: session.address.clone(),
+                selector: PageSelector::OlderThan {
+                    pin_id: pin_id.clone(),
+                    before: ItemOrder::from(10),
+                },
+                limit: limit(5),
+                max_bytes: limit(1 << 20),
+                read_version: ReadContractVersion::FIRST,
+            },
+        )
+        .await
+}
+
+fn start_again(session: &TestSession, reason: StartAgainReason) -> PageResponse {
+    SessionCallResponse::Ending {
+        ending: SessionReadEnding::Authorized {
+            ending: AuthorizedSessionEnding::StartAgain {
+                address: session.address.clone(),
+                reason,
+            },
+        },
+    }
+}
+
 #[tokio::test]
-async fn a_pin_keeps_its_fixed_expiry_and_its_caps() {
+async fn a_pin_keeps_its_fixed_five_minute_expiry_and_its_caps() {
+    assert_eq!(
+        ReadLimits::default().pin_lifetime,
+        Duration::from_secs(300),
+        "A16: a pin lasts five minutes"
+    );
     let rig = Rig::open().await;
     let a = workspace(1);
     let reader = ticket_reader(person(2), &[&a]);
@@ -97,35 +139,27 @@ async fn a_pin_keeps_its_fixed_expiry_and_its_caps() {
     let connection = rig.connect();
     let pin = body_of(newest_page(&connection, &reader, &session, 5).await);
 
-    rig.clock.advance(Duration::from_secs(50)).expect("advance");
+    rig.clock
+        .advance(Duration::from_secs(290))
+        .expect("advance");
     older_page(&connection, &reader, &session, &pin).await;
     rig.clock.advance(Duration::from_secs(11)).expect("advance");
-    let expired = connection
-        .page(
-            &reader,
-            PageRequest {
-                address: session.address.clone(),
-                selector: PageSelector::OlderThan {
-                    pin_id: pin.pin_id.clone(),
-                    before: ItemOrder::from(10),
-                },
-                limit: limit(5),
-                max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
-            },
-        )
-        .await;
     assert_eq!(
-        expired,
-        SessionCallResponse::Ending {
-            ending: SessionReadEnding::Authorized {
-                ending: AuthorizedSessionEnding::StartAgain {
-                    address: session.address.clone(),
-                    reason: StartAgainReason::PinExpired,
-                },
-            },
-        },
-        "using a pin at 50 s does not extend it past 60 s"
+        older_than(&connection, &reader, &session, &pin.pin_id).await,
+        start_again(&session, StartAgainReason::PinExpired),
+        "using a pin at 290 s does not extend it past 300 s"
+    );
+
+    // An expired pin collected when a later pin is taken still reads "start again".
+    let collected = body_of(newest_page(&connection, &reader, &session, 5).await);
+    rig.clock
+        .advance(Duration::from_secs(301))
+        .expect("advance");
+    body_of(newest_page(&connection, &reader, &session, 5).await);
+    assert_eq!(
+        older_than(&connection, &reader, &session, &collected.pin_id).await,
+        start_again(&session, StartAgainReason::PinExpired),
+        "a pin collected after its expiry is answered start again, not refused"
     );
 
     let full = rig.connect();
@@ -153,7 +187,10 @@ async fn a_restart_honours_saved_positions_and_starts_in_memory_and_unknown_ones
     let session = rig.add_session("restart", Some(&a), true).await;
     rig.save(&session, finished("one", 1, "one")).await;
     rig.save(&session, finished("two", 2, "two")).await;
-    let page = body_of(newest_page(&rig.connect(), &reader, &session, 5).await);
+    // The connection that took the pin stays open across the restart, so only the restart
+    // can be what ends the pin.
+    let original = rig.connect();
+    let page = body_of(newest_page(&original, &reader, &session, 5).await);
     let rig = rig.restart(true).await;
     let connection = rig.connect();
 
@@ -211,26 +248,11 @@ async fn a_restart_honours_saved_positions_and_starts_in_memory_and_unknown_ones
         );
     }
     assert_eq!(
-        connection
-            .page(
-                &reader,
-                PageRequest {
-                    address: session.address.clone(),
-                    selector: PageSelector::OlderThan {
-                        pin_id: page.pin_id.clone(),
-                        before: ItemOrder::from(10),
-                    },
-                    limit: limit(5),
-                    max_bytes: limit(1 << 20),
-                    read_version: ReadContractVersion::FIRST,
-                },
-            )
-            .await,
-        SessionCallResponse::Ending {
-            ending: SessionReadEnding::Refused
-        },
-        "pins are memory-only: the old run's pin is unknown"
+        older_than(&connection, &reader, &session, &page.pin_id).await,
+        start_again(&session, StartAgainReason::PinExpired),
+        "pins are memory-only: the old run's pin is answered start again (R52)"
     );
+    drop(original);
 }
 
 #[tokio::test]

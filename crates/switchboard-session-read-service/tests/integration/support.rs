@@ -413,6 +413,23 @@ pub async fn next_stepping_clock<Frames: FollowFrames>(
     panic!("no frame arrived");
 }
 
+/// The next frame if it arrives within `turns` scheduler turns, without moving any clock;
+/// `None` when the stream has nothing to say promptly.
+pub async fn next_within_turns<Frames: FollowFrames>(
+    frames: &mut Frames,
+    turns: usize,
+) -> Option<FollowFrame> {
+    let mut next = std::pin::pin!(frames.next_frame());
+    for _ in 0..turns {
+        tokio::select! {
+            biased;
+            frame = &mut next => return frame,
+            () = tokio::task::yield_now() => {}
+        }
+    }
+    None
+}
+
 /// Saves an item finished at `place` with `text`.
 pub fn finished(id: &str, place: u64, text: &str) -> SessionLogEventPayload {
     SessionLogEventPayload::ItemFinished {

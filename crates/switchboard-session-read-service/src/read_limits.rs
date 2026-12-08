@@ -10,7 +10,8 @@ pub struct ReadLimits {
     pub pins_per_connection: usize,
     /// Pins the whole Router may hold at once, across connections (A17).
     pub pins_total: usize,
-    /// How long a pin lasts from when it was taken. Using it never extends it (A16).
+    /// How long a pin lasts from when it was taken: five minutes (A16). Using it never
+    /// extends it.
     pub pin_lifetime: Duration,
     /// The most hits one search result set keeps (A18: 2,000).
     pub search_hit_cap: usize,
@@ -35,7 +36,7 @@ impl Default for ReadLimits {
         Self {
             pins_per_connection: 8,
             pins_total: 512,
-            pin_lifetime: Duration::from_secs(60),
+            pin_lifetime: Duration::from_secs(300),
             search_hit_cap: 2_000,
             search_page_hits: 50,
             search_result_lifetime: Duration::from_secs(30),

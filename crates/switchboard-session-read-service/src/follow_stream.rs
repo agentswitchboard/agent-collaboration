@@ -16,11 +16,12 @@ use switchboard_session_calls::{
     StartAgainReason, UnavailableReason,
 };
 use switchboard_session_events::{
-    LivePartKind, OpenPartText, SessionLiveChange, SessionLiveCut, SessionLogWriter,
+    LivePartKind, LiveTextAddition, OpenPartText, SessionLiveChange, SessionLiveCut,
+    SessionLogWriter,
 };
 use switchboard_session_log::{PlaceWindow, SessionLogEventPayload, SessionLogHistoryId};
 use switchboard_session_payloads::{
-    BoundedText, SessionEventEncoding, SessionEventPayload, SessionEventRecord,
+    BoundedText, ItemId, SessionEventEncoding, SessionEventPayload, SessionEventRecord,
 };
 use switchboard_session_ports::FollowFrames;
 use tokio::sync::broadcast::error::RecvError;
@@ -31,7 +32,7 @@ use crate::follow_queue::{FollowQueue, FrameBody, StreamEnding};
 use crate::live_text_batcher::LiveTextBatcher;
 use crate::read_limits::ReadLimits;
 use crate::revocation_gate::{ReleaseFence, RevocationGate};
-use crate::text_bounds::bounded;
+use crate::text_bounds::bounded_tail;
 
 /// Where an admitted follow starts, already checked against the join.
 pub(crate) enum FollowFrom {
@@ -394,10 +395,11 @@ fn event_frame(
     })
 }
 
-/// An open part's whole text so far; a running tool's output is cut at its cap.
+/// An open part's whole text so far; a running tool's output keeps its newest window, marked
+/// cut with its full size (D22).
 fn open_text(part: &OpenPartText, tool_output_cap: usize) -> FrameBody {
     let text = match part.kind {
-        LivePartKind::ToolOutput => bounded(&part.text, tool_output_cap),
+        LivePartKind::ToolOutput => bounded_tail(&part.text, tool_output_cap),
         LivePartKind::Text => BoundedText::whole(part.text.clone()),
     };
     FrameBody::OpenText {
@@ -425,7 +427,13 @@ impl LivePump {
         mut changes: tokio::sync::broadcast::Receiver<SessionLiveChange>,
         stop: CancellationToken,
     ) {
+        // Subscribed first, then checked: an advance after the follow was admitted and before
+        // this subscription is caught here, and any later one wakes the select below.
         let mut advances = self.gate.advances();
+        if !self.gate.holds(&self.fence) {
+            self.end(StreamEnding::Refused);
+            return;
+        }
         loop {
             let send_at = self.batcher.next_send();
             let clock = Arc::clone(&self.clock);
@@ -453,8 +461,21 @@ impl LivePump {
         }
     }
 
+    /// The send deadline came: everything waiting goes.
     fn send_batch(&mut self) -> bool {
-        self.batcher.take_batch().into_iter().all(|addition| {
+        let batch = self.batcher.take_batch();
+        self.send(batch)
+    }
+
+    /// One item's saved event or close is next: only that item's waiting text goes first.
+    /// Every other open part keeps its cadence.
+    fn send_item(&mut self, item_id: &ItemId) -> bool {
+        let batch = self.batcher.take_item(item_id);
+        self.send(batch)
+    }
+
+    fn send(&self, batch: Vec<LiveTextAddition>) -> bool {
+        batch.into_iter().all(|addition| {
             self.queue.push(FrameBody::TextAddition {
                 item_id: addition.item_id,
                 part_id: addition.part_id,
@@ -471,8 +492,10 @@ impl LivePump {
                 if event.event_number <= self.last_saved {
                     return true;
                 }
-                // Text told before this event reaches the reader before it.
-                if !self.send_batch() {
+                // Text of this event's item told before it reaches the reader before it.
+                if let Some(item_id) = event.record.payload.item_id()
+                    && !self.send_item(&item_id.clone())
+                {
                     return false;
                 }
                 if event.event_number != self.last_saved + 1 {
@@ -503,7 +526,7 @@ impl LivePump {
                 true
             }
             Ok(SessionLiveChange::PartClosed { item_id, part_id }) => {
-                let sent = self.send_batch();
+                let sent = self.send_item(&item_id);
                 self.batcher.close(&item_id, &part_id);
                 sent
             }

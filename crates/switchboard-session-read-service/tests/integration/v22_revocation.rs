@@ -1,22 +1,31 @@
-//! V22 (S14-02): the multi-fence release barrier. A workspace's epoch or allowance advance
-//! cuts that workspace's idle follow, queued frames and prepared replies (a multi-workspace
-//! search included) and leaves another workspace's untouched; a ticket-wide revision advance
-//! cuts every workspace read under the old ticket, even when a fresh ticket exists.
+//! V22 (S14-02): the multi-fence release barrier, under each of the four advances. A
+//! workspace's epoch or allowance advance cuts that workspace's idle follow, queued frames and
+//! prepared replies, a multi-workspace search included even where the revoked workspace had no
+//! hit, and leaves another workspace's untouched. A ticket-wide person or organization advance
+//! cuts every workspace read under the old ticket. A ticket renewed concurrently reads on. An
+//! advance between a follow's admission and the start of its stream still ends it at once.
 
 use std::sync::Arc;
 
 use switchboard_session_calls::{
-    FollowEnd, FollowFrame, FollowStart, ReadContractVersion, SearchRequest, SearchSelector,
-    SessionCallResponse, SessionReadEnding,
+    FollowEnd, FollowFrame, FollowStart, ReadContractVersion, SearchRequest, SearchResponse,
+    SearchSelector, SessionCallResponse, SessionReadEnding,
 };
-use switchboard_session_ports::{FollowFrames, SessionReadPort, VerifiedReadPrincipal};
+use switchboard_session_ports::{
+    SessionReadPort, TicketAuthorityFloors, VerifiedReadPrincipal,
+    test_support::{read_grant, workspace_ticket_reader},
+};
 use switchboard_session_read_service::{ReadConnection, ReadFollow};
+use workspace_ids::{MachineId, WorkspaceId};
 
 use crate::support::{
-    FLOORS, Rig, TestSession, body_of, finished, limit, newest_page, person, ticket_reader,
-    workspace,
+    FLOORS, Rig, TestSession, body_of, finished, limit, newest_page, next_within_turns, person,
+    ticket_reader, workspace,
 };
 use crate::v22_pages_against_live_writer::{follow_from, saved_events_through};
+
+/// Scheduler turns a revoked follow may take to end; it never needs a new event.
+const PROMPT_TURNS: usize = 2_000;
 
 async fn live_follow(
     connection: &ReadConnection,
@@ -37,7 +46,7 @@ async fn live_follow(
     .await
 }
 
-fn refused_end(frame: Option<FollowFrame>) -> bool {
+fn refused_end(frame: Option<&FollowFrame>) -> bool {
     matches!(
         frame,
         Some(FollowFrame::End {
@@ -53,152 +62,272 @@ fn refused<Body>() -> SessionCallResponse<Body> {
     }
 }
 
+const REFUSED_SEARCH: &str = r#"{"kind":"ending","ending":{"kind":"refused"}}"#;
+
+async fn search(
+    connection: &ReadConnection,
+    reader: &VerifiedReadPrincipal,
+    machine_id: MachineId,
+    words: &str,
+) -> SearchResponse {
+    connection
+        .search(
+            reader,
+            SearchRequest {
+                machine_id,
+                selector: SearchSelector::Words {
+                    words: words.parse().expect("words"),
+                },
+                limit: limit(10),
+                read_version: ReadContractVersion::FIRST,
+            },
+        )
+        .await
+}
+
+/// One of the four values a reply is released under.
+#[derive(Clone, Copy, Debug)]
+enum Advance {
+    WorkspaceAuthEpoch,
+    AllowanceGeneration,
+    PersonRevision,
+    OrganizationRevision,
+}
+
+impl Advance {
+    fn ticket_wide(self) -> bool {
+        matches!(self, Self::PersonRevision | Self::OrganizationRevision)
+    }
+
+    /// Moves the value on: for the workspace values, only workspace A's.
+    fn apply(self, rig: &Rig, a: &WorkspaceId) {
+        match self {
+            Self::WorkspaceAuthEpoch => rig.gate.advance_workspace_auth_epoch(&person(2), a, 2),
+            Self::AllowanceGeneration => rig.gate.advance_allowance_generation(a, 2),
+            Self::PersonRevision => rig
+                .gate
+                .advance_person_revision(&person(2), FLOORS.person_revision + 1),
+            Self::OrganizationRevision => rig
+                .gate
+                .advance_organization_revision(FLOORS.organization_revision + 1),
+        }
+    }
+
+    /// The same person's ticket renewed at the advanced value.
+    fn renewed(self, a: &WorkspaceId, b: &WorkspaceId) -> VerifiedReadPrincipal {
+        let (epoch, allowance) = match self {
+            Self::WorkspaceAuthEpoch => (2, 1),
+            Self::AllowanceGeneration => (1, 2),
+            Self::PersonRevision | Self::OrganizationRevision => (1, 1),
+        };
+        let floors = match self {
+            Self::PersonRevision => TicketAuthorityFloors {
+                person_revision: FLOORS.person_revision + 1,
+                ..FLOORS
+            },
+            Self::OrganizationRevision => TicketAuthorityFloors {
+                organization_revision: FLOORS.organization_revision + 1,
+                ..FLOORS
+            },
+            Self::WorkspaceAuthEpoch | Self::AllowanceGeneration => FLOORS,
+        };
+        workspace_ticket_reader(
+            person(2),
+            floors,
+            vec![
+                read_grant(a.clone(), epoch, allowance),
+                read_grant(b.clone(), 1, 1),
+            ],
+        )
+        .expect("mint")
+    }
+}
+
+async fn release_barrier_matrix(advance: Advance) {
+    let rig = Rig::open().await;
+    let (a, b) = (workspace(1), workspace(2));
+    let old = ticket_reader(person(2), &[&a, &b]);
+    let renewed = advance.renewed(&a, &b);
+    let in_a = rig.add_session("in-a", Some(&a), true).await;
+    let in_b = rig.add_session("in-b", Some(&b), true).await;
+    rig.save(&in_a, finished("a1", 1, "dunlin in a")).await;
+    rig.save(&in_b, finished("b1", 1, "dunlin in b")).await;
+    rig.save(&in_b, finished("b2", 2, "plover only in b")).await;
+    let connection = Arc::new(rig.connect());
+    let mut idle_a = live_follow(&connection, &old, &in_a).await;
+    let mut queued_a = live_follow(&connection, &old, &in_a).await;
+    let mut follow_b = live_follow(&connection, &old, &in_b).await;
+    // A frame of each workspace is queued, not yet taken, when the advance lands.
+    let queued_a_event = rig.save(&in_a, finished("a2", 2, "queued a")).await;
+    let queued_b_event = rig.save(&in_b, finished("b3", 3, "queued b")).await;
+
+    // Every reply below is prepared before the advance and waits at the barrier.
+    let held = rig.gate.release_hold().hold().await;
+    let spawn_page = |reader: &VerifiedReadPrincipal, session: &TestSession| {
+        let (connection, reader, session) =
+            (Arc::clone(&connection), reader.clone(), session.clone());
+        tokio::spawn(async move { newest_page(&connection, &reader, &session, 5).await })
+    };
+    let spawn_search = |reader: &VerifiedReadPrincipal, words: &'static str| {
+        let (connection, reader, machine) =
+            (Arc::clone(&connection), reader.clone(), rig.machine_id());
+        tokio::spawn(async move { search(&connection, &reader, machine, words).await })
+    };
+    let old_page_a = spawn_page(&old, &in_a);
+    let old_page_b = spawn_page(&old, &in_b);
+    let old_search_both = spawn_search(&old, "dunlin");
+    let old_search_b_only = spawn_search(&old, "plover");
+    let renewed_page_a = spawn_page(&renewed, &in_a);
+    let renewed_search = spawn_search(&renewed, "plover");
+    rig.gate.release_hold().until_waiting(6).await;
+    advance.apply(&rig, &a);
+    drop(held);
+
+    assert_eq!(
+        old_page_a.await.expect("task"),
+        refused(),
+        "{advance:?}: prepared A page"
+    );
+    let page_b = old_page_b.await.expect("task");
+    if advance.ticket_wide() {
+        assert_eq!(
+            page_b,
+            refused(),
+            "{advance:?}: prepared B page under the old ticket"
+        );
+    } else {
+        assert!(
+            matches!(page_b, SessionCallResponse::Ok { .. }),
+            "{advance:?}: B is untouched"
+        );
+    }
+    for (what, reply) in [
+        (
+            "search with hits in A and B",
+            old_search_both.await.expect("task"),
+        ),
+        (
+            "search where A had no hit",
+            old_search_b_only.await.expect("task"),
+        ),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&reply).expect("encode"),
+            REFUSED_SEARCH,
+            "{advance:?}: a {what} queried A, so no hit, count or truncation is released"
+        );
+    }
+    assert!(
+        matches!(
+            renewed_page_a.await.expect("task"),
+            SessionCallResponse::Ok { .. }
+        ),
+        "{advance:?}: the ticket renewed meanwhile reads on"
+    );
+    assert!(
+        matches!(renewed_search.await.expect("task"), SearchResponse::Ok { body } if body.hits.len() == 1),
+        "{advance:?}: the renewed search is answered"
+    );
+
+    let idle = next_within_turns(&mut idle_a, PROMPT_TURNS).await;
+    assert!(
+        refused_end(idle.as_ref()),
+        "{advance:?}: idle A ends at once: {idle:?}"
+    );
+    let queued = next_within_turns(&mut queued_a, PROMPT_TURNS).await;
+    assert!(
+        refused_end(queued.as_ref()),
+        "{advance:?}: queued A event {queued_a_event} is not released: {queued:?}"
+    );
+    if advance.ticket_wide() {
+        let b = next_within_turns(&mut follow_b, PROMPT_TURNS).await;
+        assert!(
+            refused_end(b.as_ref()),
+            "{advance:?}: B's queued event is cut too: {b:?}"
+        );
+    } else {
+        let later_b = rig.save(&in_b, finished("b4", 4, "still flowing")).await;
+        assert_eq!(
+            saved_events_through(&rig, &mut follow_b, later_b).await,
+            vec![
+                (queued_b_event, "queued b".to_owned()),
+                (later_b, "still flowing".to_owned())
+            ],
+            "{advance:?}: the same person's B follow is uninterrupted"
+        );
+    }
+    assert_eq!(
+        newest_page(&rig.connect(), &old, &in_a, 5).await,
+        refused(),
+        "{advance:?}: a new request under the stale ticket is refused"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_workspace_revocation_cuts_that_workspace_everywhere_and_leaves_the_other() {
+async fn a_workspace_auth_epoch_advance_cuts_only_that_workspace() {
+    release_barrier_matrix(Advance::WorkspaceAuthEpoch).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_allowance_generation_advance_cuts_only_that_workspace() {
+    release_barrier_matrix(Advance::AllowanceGeneration).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_revision_advance_cuts_every_workspace_on_the_old_ticket() {
+    release_barrier_matrix(Advance::PersonRevision).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_organization_revision_advance_cuts_every_workspace_on_the_old_ticket() {
+    release_barrier_matrix(Advance::OrganizationRevision).await;
+}
+
+#[tokio::test]
+async fn an_advance_between_a_follows_admission_and_its_stream_ends_it_at_once() {
     let rig = Rig::open().await;
     let (a, b) = (workspace(1), workspace(2));
     let reader = ticket_reader(person(2), &[&a, &b]);
     let in_a = rig.add_session("in-a", Some(&a), true).await;
     let in_b = rig.add_session("in-b", Some(&b), true).await;
-    rig.save(&in_a, finished("a1", 1, "dunlin in a")).await;
-    rig.save(&in_b, finished("b1", 1, "dunlin in b")).await;
-    let connection = Arc::new(rig.connect());
-    let mut idle_a = live_follow(&connection, &reader, &in_a).await;
-    let mut queued_a = live_follow(&connection, &reader, &in_a).await;
-    let mut follow_b = live_follow(&connection, &reader, &in_b).await;
-    // A frame of A's is queued, not yet taken, when the revocation lands.
-    let queued_event = rig.save(&in_a, finished("a2", 2, "queued")).await;
-
-    // Replies prepared before the revocation wait at the barrier.
-    let held = rig.gate.release_hold().hold().await;
-    let page_a = {
-        let (connection, reader, session) = (Arc::clone(&connection), reader.clone(), in_a.clone());
-        tokio::spawn(async move { newest_page(&connection, &reader, &session, 5).await })
-    };
-    let page_b = {
-        let (connection, reader, session) = (Arc::clone(&connection), reader.clone(), in_b.clone());
-        tokio::spawn(async move { newest_page(&connection, &reader, &session, 5).await })
-    };
-    let search_both = {
-        let (connection, reader, machine_id) =
-            (Arc::clone(&connection), reader.clone(), rig.machine_id());
-        tokio::spawn(async move {
-            connection
-                .search(
-                    &reader,
-                    SearchRequest {
-                        machine_id,
-                        selector: SearchSelector::Words {
-                            words: "dunlin".parse().expect("words"),
-                        },
-                        limit: limit(10),
-                        read_version: ReadContractVersion::FIRST,
-                    },
-                )
-                .await
-        })
-    };
-    rig.gate.release_hold().until_waiting(3).await;
-    rig.gate.advance_workspace_auth_epoch(&person(2), &a, 2);
-    drop(held);
-
-    assert_eq!(
-        page_a.await.expect("task"),
-        refused(),
-        "a prepared A page is not released"
-    );
-    assert!(matches!(
-        page_b.await.expect("task"),
-        SessionCallResponse::Ok { .. }
-    ));
-    let search = search_both.await.expect("task");
-    assert_eq!(
-        serde_json::to_string(&search).expect("encode"),
-        r#"{"kind":"ending","ending":{"kind":"refused"}}"#,
-        "a search that queried A releases no hit, count or truncation"
-    );
-    assert!(
-        refused_end(idle_a.next_frame().await),
-        "an idle A follow ends at once"
-    );
-    let next_a = queued_a.next_frame().await;
-    assert!(
-        refused_end(next_a.clone()),
-        "the queued A frame (event {queued_event}) is not released: {next_a:?}"
-    );
-
-    let later_b = rig.save(&in_b, finished("b2", 2, "still flowing")).await;
-    assert_eq!(
-        saved_events_through(&rig, &mut follow_b, later_b).await,
-        vec![(later_b, "still flowing".to_owned())],
-        "the same person's B follow is uninterrupted"
-    );
-    assert_eq!(
-        newest_page(&rig.connect(), &reader, &in_a, 5).await,
-        refused(),
-        "a new request under the stale A grant is refused"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_ticket_revision_advance_cuts_every_workspace_read_under_the_old_ticket() {
-    let rig = Rig::open().await;
-    let (a, b) = (workspace(1), workspace(2));
-    let old_ticket = ticket_reader(person(2), &[&a, &b]);
-    let fresh_ticket = switchboard_session_ports::test_support::workspace_ticket_reader(
-        person(2),
-        switchboard_session_ports::TicketAuthorityFloors {
-            person_revision: FLOORS.person_revision + 1,
-            ..FLOORS
-        },
-        vec![
-            switchboard_session_ports::test_support::read_grant(a.clone(), 1, 1),
-            switchboard_session_ports::test_support::read_grant(b.clone(), 1, 1),
-        ],
-    )
-    .expect("mint");
-    let in_a = rig.add_session("in-a", Some(&a), true).await;
-    let in_b = rig.add_session("in-b", Some(&b), true).await;
     rig.save(&in_a, finished("a1", 1, "one")).await;
     rig.save(&in_b, finished("b1", 1, "one")).await;
     let connection = Arc::new(rig.connect());
-    let mut follow_a = live_follow(&connection, &old_ticket, &in_a).await;
-    let mut follow_b = live_follow(&connection, &old_ticket, &in_b).await;
-    rig.save(&in_b, finished("b2", 2, "queued for b")).await;
+    let mut control_b = live_follow(&connection, &reader, &in_b).await;
+    let page = body_of(newest_page(&connection, &reader, &in_a, 1).await);
 
-    let held = rig.gate.release_hold().hold().await;
-    let pages: Vec<_> = [in_a.clone(), in_b.clone()]
-        .into_iter()
-        .map(|session| {
-            let (connection, reader) = (Arc::clone(&connection), old_ticket.clone());
-            tokio::spawn(async move { newest_page(&connection, &reader, &session, 5).await })
+    // The A follow is admitted and joined to the writer, then held before its stream starts.
+    let held = rig.gate.follow_join_hold().hold().await;
+    let follow_a = {
+        let (connection, reader, session) = (Arc::clone(&connection), reader.clone(), in_a.clone());
+        tokio::spawn(async move {
+            follow_from(
+                &connection,
+                &reader,
+                &session,
+                FollowStart::AfterPage {
+                    history_id: page.history_id,
+                    as_of: page.as_of,
+                },
+                1 << 22,
+            )
+            .await
         })
-        .collect();
-    rig.gate.release_hold().until_waiting(2).await;
-    rig.gate
-        .advance_person_revision(&person(2), FLOORS.person_revision + 1);
+    };
+    rig.gate.follow_join_hold().until_waiting(1).await;
+    rig.gate.advance_workspace_auth_epoch(&person(2), &a, 2);
     drop(held);
+    let mut follow_a = follow_a.await.expect("task");
 
-    for page in pages {
-        assert_eq!(page.await.expect("task"), refused());
-    }
-    assert!(refused_end(follow_a.next_frame().await));
+    let first = next_within_turns(&mut follow_a, PROMPT_TURNS).await;
     assert!(
-        refused_end(follow_b.next_frame().await),
-        "B's queued frame is cut too"
+        refused_end(first.as_ref()),
+        "an idle follow revoked before its stream started ends without a new event: {first:?}"
     );
-    assert!(
-        matches!(
-            newest_page(&rig.connect(), &fresh_ticket, &in_a, 5).await,
-            SessionCallResponse::Ok { .. }
-        ),
-        "a fresh ticket at the new revision reads again; the old reads stay cut"
-    );
-
-    rig.gate
-        .advance_organization_revision(FLOORS.organization_revision + 1);
+    let later_b = rig.save(&in_b, finished("b2", 2, "control")).await;
     assert_eq!(
-        newest_page(&rig.connect(), &fresh_ticket, &in_b, 5).await,
-        refused()
+        saved_events_through(&rig, &mut control_b, later_b).await,
+        vec![(later_b, "control".to_owned())],
+        "the still-authorized B reader stays open"
     );
 }

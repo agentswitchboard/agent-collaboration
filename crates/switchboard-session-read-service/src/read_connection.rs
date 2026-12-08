@@ -109,6 +109,11 @@ impl ReadConnection {
     }
 
     /// The pin a continuation names, checked against the session's current history.
+    ///
+    /// The caller is already admitted for this session, so a pin this connection no longer
+    /// holds (expired, collected after expiry, taken in an earlier Router run, or never this
+    /// connection's) is answered "start again" (R52): pins are memory-only, and one that is gone
+    /// reads as expired. A pin whose authority was revoked is refused like any revoked read.
     fn continue_pin(
         &self,
         principal: &VerifiedReadPrincipal,
@@ -123,11 +128,12 @@ impl ReadConnection {
             address,
             self.core.now(),
         ) {
-            PinLookup::Missing => Err(Ended::Refused),
-            PinLookup::Expired => Err(Ended::Authorized(AuthorizedSessionEnding::StartAgain {
-                address: address.clone(),
-                reason: StartAgainReason::PinExpired,
-            })),
+            PinLookup::Missing | PinLookup::Expired => {
+                Err(Ended::Authorized(AuthorizedSessionEnding::StartAgain {
+                    address: address.clone(),
+                    reason: StartAgainReason::PinExpired,
+                }))
+            }
             PinLookup::Found(cut) if !self.core.gate.holds(&cut.fence) => Err(Ended::Refused),
             PinLookup::Found(cut) if cut.history_id != admitted.head.history_id => {
                 Err(Ended::Authorized(AuthorizedSessionEnding::StartAgain {
@@ -486,6 +492,8 @@ impl ReadConnection {
             Ok(from) => from,
             Err(ending) => return ReadFollow::ended(address, ending),
         };
+        #[cfg(feature = "test-support")]
+        drop(self.core.gate.follow_join_hold().pass().await);
         ReadFollow::start(AdmittedFollow {
             writer: Arc::clone(&self.core.writer),
             gate: Arc::clone(&self.core.gate),

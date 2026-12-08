@@ -159,8 +159,14 @@ async fn waits_of_a_workspace_the_caller_cannot_read_are_refused_like_anything_e
     assert_eq!(
         waits(&rig.connect(), &reader, &session, pin).await,
         SessionCallResponse::Ending {
-            ending: SessionReadEnding::Refused
+            ending: SessionReadEnding::Authorized {
+                ending: switchboard_session_calls::AuthorizedSessionEnding::StartAgain {
+                    address: session.address.clone(),
+                    reason: switchboard_session_calls::StartAgainReason::PinExpired,
+                },
+            },
         },
-        "a pin is honoured only on the connection that took it"
+        "a pin is honoured only on the connection that took it; an authorized reader on \
+         another connection starts again"
     );
 }

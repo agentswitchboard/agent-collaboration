@@ -96,7 +96,7 @@ fn many_pieces_a_second_are_sent_about_ten_times_a_second() {
 }
 
 #[test]
-fn older_revisions_are_dropped_and_tool_output_stops_at_its_cap() {
+fn older_revisions_are_dropped_and_tool_output_keeps_its_newest_window() {
     let mut text = LiveTextBatcher::after_join(&[joined(LivePartKind::Text, 2, "ab")], INTERVAL, 4);
     text.add(&addition(1, 2, "old"), ClockInstant::ZERO);
     assert!(
@@ -116,5 +116,47 @@ fn older_revisions_are_dropped_and_tool_output_stops_at_its_cap() {
         LiveTextBatcher::after_join(&[joined(LivePartKind::ToolOutput, 1, "ab")], INTERVAL, 4);
     tool.add(&addition(1, 2, "cdef"), ClockInstant::ZERO);
     tool.add(&addition(1, 6, "gh"), ClockInstant::ZERO);
-    assert_eq!(tool.take_batch(), vec![addition(1, 2, "cd")]);
+    assert_eq!(
+        tool.take_batch(),
+        vec![addition(1, 4, "efgh")],
+        "the newest four bytes are sent, starting where they sit in the whole output"
+    );
+    tool.add(&addition(1, 8, "i"), ClockInstant::ZERO);
+    assert_eq!(tool.take_batch(), vec![addition(1, 8, "i")]);
+}
+
+#[test]
+fn another_items_save_sends_nothing_early_and_its_own_save_sends_only_its_text() {
+    let other = OpenPartText {
+        item_id: "other".parse().expect("item"),
+        ..joined(LivePartKind::Text, 1, "")
+    };
+    let mut batcher = LiveTextBatcher::after_join(
+        &[joined(LivePartKind::Text, 1, ""), other],
+        INTERVAL,
+        16 * 1024,
+    );
+    batcher.add(&addition(1, 0, "reply text"), ClockInstant::ZERO);
+    batcher.add(
+        &LiveTextAddition {
+            item_id: "other".parse().expect("item"),
+            ..addition(1, 0, "other text")
+        },
+        ClockInstant::ZERO,
+    );
+
+    let own = batcher.take_item(&"reply".parse().expect("item"));
+    assert_eq!(own, vec![addition(1, 0, "reply text")]);
+    assert_eq!(
+        batcher.next_send(),
+        Some(ClockInstant::ZERO.after(INTERVAL)),
+        "the other item's text still waits for the deadline"
+    );
+    assert!(
+        batcher
+            .take_item(&"absent".parse().expect("item"))
+            .is_empty()
+    );
+    assert_eq!(batcher.take_batch().len(), 1);
+    assert_eq!(batcher.next_send(), None);
 }

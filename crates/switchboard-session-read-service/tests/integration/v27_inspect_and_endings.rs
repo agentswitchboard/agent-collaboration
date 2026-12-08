@@ -1,7 +1,9 @@
-//! V27: every read call's endings over a real session log. Inspect never starts or loads a
-//! session; every refusal is the same bytes whatever its reason; a moved attachment, a closed
-//! repair gate and a stalled reply each end the way the contract names; every answer carries
-//! the full read address and an empty prompt list.
+//! V27: every read call's endings over a real session log, judged against the adopted reply
+//! shapes (`switchboard-session-calls`). Inspect never starts or loads a session; every typed
+//! refusal is the same bytes whatever its reason; a moved attachment starts every session call
+//! again; a closed repair gate makes every call unavailable; a reply stalled past the deadline
+//! ends cancelled or timed out on every unary call. Session-targeted answers carry the full read
+//! address and an empty prompt list; search is machine-wide and its hits carry addresses.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,8 +15,10 @@ use switchboard_session_calls::{
     SessionReadiness, StartAgainReason, UnavailableReason, WaitingApprovalsRequest,
 };
 use switchboard_session_ports::{FollowFrames, SessionReadPort, VerifiedReadPrincipal};
-use switchboard_session_read_service::{FollowAttemptOutcome, FollowReader, ReadAttempts};
-use workspace_ids::SessionReadAddress;
+use switchboard_session_read_service::{
+    FollowAttemptOutcome, FollowReader, ReadAttempts, ReadConnection,
+};
+use workspace_ids::{MachineId, PinId, SessionReadAddress};
 
 use crate::support::{
     Rig, TestSession, body_of, drain, finished, limit, newest_page, owner, person, ticket_reader,
@@ -136,8 +140,12 @@ async fn refusals(
     ]
 }
 
+/// The typed refusals the read port itself decides. A request that does not decode at all is
+/// refused by the transport before it reaches the port (mc/DEL-15's ingress), so it is not
+/// driven here.
 #[tokio::test]
-async fn a_nonexistent_an_unauthorized_a_local_only_and_a_malformed_read_are_refused_alike() {
+async fn a_nonexistent_an_unauthorized_a_local_only_and_an_unsupported_version_read_are_refused_alike()
+ {
     let rig = Rig::open().await;
     let (a, b) = (workspace(1), workspace(2));
     let in_b = rig.add_session("in-b", Some(&b), true).await;
@@ -256,67 +264,198 @@ async fn a_nonexistent_an_unauthorized_a_local_only_and_a_malformed_read_are_ref
     );
 }
 
+fn page_request(address: &SessionReadAddress, selector: PageSelector) -> PageRequest {
+    PageRequest {
+        address: address.clone(),
+        selector,
+        limit: limit(5),
+        max_bytes: limit(1 << 20),
+        read_version: ReadContractVersion::FIRST,
+    }
+}
+
+fn waits_request(address: &SessionReadAddress, pin_id: PinId) -> WaitingApprovalsRequest {
+    WaitingApprovalsRequest {
+        address: address.clone(),
+        pin_id,
+        read_version: ReadContractVersion::FIRST,
+    }
+}
+
+fn follow_request(address: &SessionReadAddress) -> FollowRequest {
+    FollowRequest {
+        address: address.clone(),
+        start: FollowStart::BaselineAsOf { as_of: None },
+        max_bytes: limit(1 << 20),
+        read_version: ReadContractVersion::FIRST,
+    }
+}
+
+fn search_request(machine_id: MachineId, words: &str) -> SearchRequest {
+    SearchRequest {
+        machine_id,
+        selector: SearchSelector::Words {
+            words: words.parse().expect("words"),
+        },
+        limit: limit(10),
+        read_version: ReadContractVersion::FIRST,
+    }
+}
+
+/// An addressed ending of a session-targeted unary call, as JSON so the call's body type does
+/// not matter.
+fn addressed(ending: AuthorizedSessionEnding) -> String {
+    serde_json::to_string(&SessionCallResponse::<()>::Ending {
+        ending: SessionReadEnding::Authorized { ending },
+    })
+    .expect("encode")
+}
+
+/// A reply as JSON, whatever its body type.
+macro_rules! encoded {
+    ($reply:expr $(,)?) => {
+        serde_json::to_string($reply).expect("encode")
+    };
+}
+
+/// The one frame of a follow that ended before it started.
+async fn follow_ending(
+    connection: &ReadConnection,
+    reader: &VerifiedReadPrincipal,
+    address: &SessionReadAddress,
+) -> FollowEnd {
+    let mut follow = connection.follow(reader, follow_request(address)).await;
+    match drain(&mut follow).await.as_slice() {
+        [FollowFrame::End { end, .. }] => end.clone(),
+        other => panic!("the follow should end at once: {other:?}"),
+    }
+}
+
 #[tokio::test]
-async fn a_moved_attachment_starts_again_with_the_full_address() {
+async fn a_moved_attachment_starts_every_session_call_again_with_the_full_address() {
     let rig = Rig::open().await;
     let a = workspace(1);
     let reader = ticket_reader(person(2), &[&a]);
     let session = rig.add_session("moved", Some(&a), true).await;
+    rig.save(&session, finished("one", 1, "osprey")).await;
+    let connection = rig.connect();
+    let pin = body_of(newest_page(&connection, &reader, &session, 5).await).pin_id;
     rig.directory.move_attachment(&session.address.session_id);
+    let address = &session.address;
+    let start_again = AuthorizedSessionEnding::StartAgain {
+        address: address.clone(),
+        reason: StartAgainReason::AttachmentChanged,
+    };
 
-    let reply = rig
-        .connect()
-        .inspect(&reader, inspect_request(&session.address))
-        .await;
+    let replies = [
+        (
+            "inspect",
+            encoded!(&connection.inspect(&reader, inspect_request(address)).await),
+        ),
+        (
+            "fresh page",
+            encoded!(
+                &connection
+                    .page(&reader, page_request(address, PageSelector::Newest))
+                    .await
+            ),
+        ),
+        (
+            "continued page",
+            encoded!(
+                &connection
+                    .page(
+                        &reader,
+                        page_request(
+                            address,
+                            PageSelector::OlderThan {
+                                pin_id: pin.clone(),
+                                before: 10_u64.into(),
+                            },
+                        ),
+                    )
+                    .await,
+            ),
+        ),
+        (
+            "waiting approvals",
+            encoded!(
+                &connection
+                    .waiting_approvals(&reader, waits_request(address, pin))
+                    .await
+            ),
+        ),
+    ];
+    for (call, reply) in replies {
+        assert_eq!(reply, addressed(start_again.clone()), "{call}");
+    }
     assert_eq!(
-        reply,
-        SessionCallResponse::Ending {
-            ending: SessionReadEnding::Authorized {
-                ending: AuthorizedSessionEnding::StartAgain {
-                    address: session.address.clone(),
-                    reason: StartAgainReason::AttachmentChanged,
-                },
-            },
+        follow_ending(&connection, &reader, address).await,
+        FollowEnd::Ended {
+            ending: start_again,
+            last_position: None,
         }
     );
+    // Search is machine-wide: its hit names the session's current attachment instead.
+    let SearchResponse::Ok { body } = connection
+        .search(&reader, search_request(rig.machine_id(), "osprey"))
+        .await
+    else {
+        panic!("search answers");
+    };
+    assert_eq!(body.hits[0].address.attachment_generation.get(), 2);
 }
 
 #[tokio::test]
-async fn reads_end_unavailable_until_restart_repair_has_run() {
+async fn every_call_ends_unavailable_until_restart_repair_has_run() {
     let rig = Rig::open().await;
     let a = workspace(1);
     let reader = ticket_reader(person(2), &[&a]);
     let session = rig.add_session("repairing", Some(&a), true).await;
     rig.save(&session, finished("one", 1, "hello")).await;
+    let pin = body_of(newest_page(&rig.connect(), &reader, &session, 5).await).pin_id;
     let rig = rig.restart(false).await;
     let connection = rig.connect();
+    let address = &session.address;
+    let recovering = encoded!(&SessionCallResponse::<()>::PreTargetEnding {
+        ending: MachineReadEnding::Unavailable {
+            machine_id: rig.machine_id(),
+            reason: UnavailableReason::Recovering,
+        },
+    });
 
+    let replies = [
+        (
+            "inspect",
+            encoded!(&connection.inspect(&reader, inspect_request(address)).await),
+        ),
+        (
+            "page",
+            encoded!(
+                &connection
+                    .page(&reader, page_request(address, PageSelector::Newest))
+                    .await
+            ),
+        ),
+        (
+            "waiting approvals",
+            encoded!(
+                &connection
+                    .waiting_approvals(&reader, waits_request(address, pin))
+                    .await
+            ),
+        ),
+    ];
+    for (call, reply) in replies {
+        assert_eq!(
+            reply, recovering,
+            "{call} ends before the session is looked up"
+        );
+    }
     assert_eq!(
         connection
-            .inspect(&reader, inspect_request(&session.address))
+            .search(&reader, search_request(rig.machine_id(), "hello"))
             .await,
-        SessionCallResponse::PreTargetEnding {
-            ending: MachineReadEnding::Unavailable {
-                machine_id: rig.machine_id(),
-                reason: UnavailableReason::Recovering,
-            },
-        }
-    );
-    let search = connection
-        .search(
-            &reader,
-            SearchRequest {
-                machine_id: rig.machine_id(),
-                selector: SearchSelector::Words {
-                    words: "hello".parse().expect("words"),
-                },
-                limit: limit(10),
-                read_version: ReadContractVersion::FIRST,
-            },
-        )
-        .await;
-    assert_eq!(
-        search,
         SearchResponse::Ending {
             ending: MachineReadEnding::Unavailable {
                 machine_id: rig.machine_id(),
@@ -324,66 +463,90 @@ async fn reads_end_unavailable_until_restart_repair_has_run() {
             },
         }
     );
-    let mut follow = connection
-        .follow(
-            &reader,
-            FollowRequest {
-                address: session.address.clone(),
-                start: FollowStart::BaselineAsOf { as_of: None },
-                max_bytes: limit(1 << 20),
-                read_version: ReadContractVersion::FIRST,
+    assert_eq!(
+        follow_ending(&connection, &reader, address).await,
+        FollowEnd::Ended {
+            ending: AuthorizedSessionEnding::Unavailable {
+                address: address.clone(),
+                reason: UnavailableReason::Recovering,
             },
-        )
-        .await;
-    assert!(matches!(
-        drain(&mut follow).await.as_slice(),
-        [FollowFrame::End {
-            end: FollowEnd::Ended {
-                ending: AuthorizedSessionEnding::Unavailable {
-                    reason: UnavailableReason::Recovering,
-                    ..
-                },
-                last_position: None,
-            },
-            ..
-        }]
-    ));
+            last_position: None,
+        }
+    );
 
     rig.writer.run_startup_recovery().await.expect("repair");
     assert!(matches!(
-        connection
-            .inspect(&reader, inspect_request(&session.address))
-            .await,
+        connection.inspect(&reader, inspect_request(address)).await,
         SessionCallResponse::Ok { .. }
     ));
 }
 
+/// Follow has no unary deadline: it is a stream that ends by its own endings (a slow reader's
+/// cutoff, revocation, a replaced history), so only the four unary calls are held here.
 #[tokio::test]
-async fn a_reply_held_past_the_call_deadline_ends_cancelled_or_timed_out() {
+async fn every_unary_reply_held_past_the_call_deadline_ends_cancelled_or_timed_out() {
     let rig = Rig::open().await;
     let a = workspace(1);
     let reader = ticket_reader(person(2), &[&a]);
     let session = rig.add_session("stalled", Some(&a), true).await;
-    let held = rig.gate.release_hold().hold().await;
+    rig.save(&session, finished("one", 1, "heron")).await;
     let connection = Arc::new(rig.connect());
-    let call = {
-        let connection = Arc::clone(&connection);
-        let address = session.address.clone();
-        tokio::spawn(async move { connection.inspect(&reader, inspect_request(&address)).await })
+    let pin = body_of(newest_page(&connection, &reader, &session, 5).await).pin_id;
+    let held = rig.gate.release_hold().hold().await;
+    let address = session.address.clone();
+    let spawn = |call: &'static str| {
+        let (connection, reader, address, pin) = (
+            Arc::clone(&connection),
+            reader.clone(),
+            address.clone(),
+            pin.clone(),
+        );
+        let machine_id = rig.machine_id();
+        tokio::spawn(async move {
+            match call {
+                "inspect" => {
+                    encoded!(&connection.inspect(&reader, inspect_request(&address)).await)
+                }
+                "page" => encoded!(
+                    &connection
+                        .page(&reader, page_request(&address, PageSelector::Newest))
+                        .await,
+                ),
+                "waiting approvals" => encoded!(
+                    &connection
+                        .waiting_approvals(&reader, waits_request(&address, pin))
+                        .await,
+                ),
+                _ => encoded!(
+                    &connection
+                        .search(&reader, search_request(machine_id, "heron"))
+                        .await
+                ),
+            }
+        })
     };
-    rig.gate.release_hold().until_waiting(1).await;
+    let calls: Vec<_> = ["inspect", "page", "waiting approvals", "search"]
+        .into_iter()
+        .map(|call| (call, spawn(call)))
+        .collect();
+    rig.gate.release_hold().until_waiting(4).await;
     rig.clock.advance(Duration::from_secs(11)).expect("advance");
 
-    assert_eq!(
-        call.await.expect("call"),
-        SessionCallResponse::Ending {
-            ending: SessionReadEnding::Authorized {
-                ending: AuthorizedSessionEnding::CancelledOrTimedOut {
-                    address: session.address.clone(),
+    for (call, reply) in calls {
+        let reply = reply.await.expect("call");
+        let expected = if call == "search" {
+            encoded!(&SearchResponse::Ending {
+                ending: MachineReadEnding::CancelledOrTimedOut {
+                    machine_id: rig.machine_id(),
                 },
-            },
-        }
-    );
+            })
+        } else {
+            addressed(AuthorizedSessionEnding::CancelledOrTimedOut {
+                address: address.clone(),
+            })
+        };
+        assert_eq!(reply, expected, "{call}");
+    }
     drop(held);
 }
 

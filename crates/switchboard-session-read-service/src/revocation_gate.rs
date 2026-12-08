@@ -68,6 +68,8 @@ pub struct RevocationGate {
     advanced: watch::Sender<u64>,
     #[cfg(feature = "test-support")]
     release_hold: crate::release_hold::ReleaseHold,
+    #[cfg(feature = "test-support")]
+    join_hold: crate::release_hold::ReleaseHold,
 }
 
 impl Default for RevocationGate {
@@ -77,6 +79,8 @@ impl Default for RevocationGate {
             advanced: watch::channel(0).0,
             #[cfg(feature = "test-support")]
             release_hold: crate::release_hold::ReleaseHold::default(),
+            #[cfg(feature = "test-support")]
+            join_hold: crate::release_hold::ReleaseHold::default(),
         }
     }
 }
@@ -186,6 +190,14 @@ impl RevocationGate {
     #[must_use]
     pub fn release_hold(&self) -> &crate::release_hold::ReleaseHold {
         &self.release_hold
+    }
+
+    /// Test support: holds every follow between its atomic join with the writer and the start
+    /// of its live stream, so a test can revoke or add text inside that window.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn follow_join_hold(&self) -> &crate::release_hold::ReleaseHold {
+        &self.join_hold
     }
 }
 
