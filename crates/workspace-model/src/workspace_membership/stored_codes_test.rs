@@ -93,7 +93,11 @@ fn every_code_has_its_designed_stored_and_wire_spelling() {
         DurableActionKind::ALL,
         DurableActionKind::as_stored,
         DurableActionKind::from_stored,
-        &[("workspace_join", "workspaceJoin")],
+        &[
+            ("workspace_join", "workspaceJoin"),
+            ("session_admission", "sessionAdmission"),
+            ("session_full_access", "sessionFullAccess"),
+        ],
     );
     assert_spellings(
         GovernanceActorKind::ALL,
@@ -108,6 +112,7 @@ fn every_code_has_its_designed_stored_and_wire_spelling() {
         &[
             ("join_request", "joinRequest"),
             ("org_workspace_settings", "orgWorkspaceSettings"),
+            ("session_approval", "sessionApproval"),
         ],
     );
     assert_spellings(
@@ -122,6 +127,12 @@ fn every_code_has_its_designed_stored_and_wire_spelling() {
             ("join_expired", "joinExpired"),
             ("join_superseded", "joinSuperseded"),
             ("org_settings_updated", "orgSettingsUpdated"),
+            ("session_approval_requested", "sessionApprovalRequested"),
+            ("session_approval_approved", "sessionApprovalApproved"),
+            ("session_approval_declined", "sessionApprovalDeclined"),
+            ("session_approval_withdrawn", "sessionApprovalWithdrawn"),
+            ("session_approval_expired", "sessionApprovalExpired"),
+            ("session_approval_consumed", "sessionApprovalConsumed"),
         ],
     );
     assert_spellings(

@@ -365,7 +365,8 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             }
             frame @ (PersonFrame::WorkspaceMembership { .. }
             | PersonFrame::WorkspaceJoinRequest { .. }
-            | PersonFrame::UpdateOrgWorkspaceSettings { .. }) => {
+            | PersonFrame::UpdateOrgWorkspaceSettings { .. }
+            | PersonFrame::PersonSessionApproval { .. }) => {
                 return self
                     .handle_workspace_governance(connection, turn, frame, organization, person)
                     .await;

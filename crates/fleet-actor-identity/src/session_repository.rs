@@ -462,6 +462,8 @@ pub(crate) fn store_error(error: sqlx_core::error::Error) -> StoreFailure {
     }
 }
 
+#[path = "session_admission_repository.rs"]
+pub(crate) mod session_admission_repository;
 #[path = "session_list_repository.rs"]
 mod session_list_repository;
 #[path = "session_reattach_repository.rs"]

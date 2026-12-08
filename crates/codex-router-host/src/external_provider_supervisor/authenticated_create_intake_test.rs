@@ -222,6 +222,7 @@ async fn live_parent_creates_delegate_via_create_admitted_and_fail_closed_guards
         work_roots: Vec::new(),
 
         target_machine_id: None,
+        full_access_approval_id: None,
     };
     let workspace_id: collaboration_protocol::WorkspaceId =
         SESSION_WORKSPACE.parse().expect("workspace id");

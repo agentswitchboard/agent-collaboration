@@ -3,7 +3,8 @@
 //! call, so both hosts prove membership and Ask-to-Join with one contract.
 use crate::workspace_central_object::{CentralObject, OrganizationId};
 use central_link_protocol::person_link_rpc::{
-    UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp, WorkspaceMembershipRequest,
+    PersonSessionApprovalOp, UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp,
+    WorkspaceMembershipRequest,
 };
 use central_storage::StoreFailure;
 use collaboration_central_core::identity_contract::AuthorizationRevision;
@@ -40,6 +41,11 @@ pub(crate) enum GovernanceFixtureCall {
     OrgSettings {
         caller: FixtureGovernanceCaller,
         request: UpdateOrgWorkspaceSettings,
+    },
+    /// A Mac owner's session approval call (`initiative/D119`, P1).
+    SessionApproval {
+        caller: FixtureGovernanceCaller,
+        op: PersonSessionApprovalOp,
     },
 }
 
@@ -130,6 +136,13 @@ pub(crate) async fn run(
         } => match caller(who).await {
             Ok(caller) => runtime
                 .execute_org_workspace_settings(&caller, request)
+                .await
+                .map(serde_json::to_value),
+            Err(failure) => Err(failure),
+        },
+        GovernanceFixtureCall::SessionApproval { caller: who, op } => match caller(who).await {
+            Ok(caller) => runtime
+                .execute_person_session_approval(&caller, op)
                 .await
                 .map(serde_json::to_value),
             Err(failure) => Err(failure),

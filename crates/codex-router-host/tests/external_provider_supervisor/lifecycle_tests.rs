@@ -36,6 +36,7 @@ async fn supplied_id_is_admitted_once_and_cancelled_prompt_settles_after_detach(
         requested_policy: policy(),
 
         target_machine_id: None,
+        full_access_approval_id: None,
     };
     let detached_create = backend.create(create_request.clone());
     drop(detached_create);
@@ -170,6 +171,7 @@ async fn supervisor_shutdown_joins_runtime_and_settles_held_work() -> TestResult
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await,
     )?;
@@ -466,6 +468,7 @@ async fn response_loss_is_unknown_and_reconciliation_never_replays() -> TestResu
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await,
     )?;
@@ -553,6 +556,7 @@ async fn authentication_required_is_no_effect_and_does_not_poison_fresh_create()
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await,
     )?;
@@ -581,6 +585,7 @@ async fn authentication_required_is_no_effect_and_does_not_poison_fresh_create()
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await,
     )?;
@@ -603,6 +608,7 @@ async fn authentication_required_is_no_effect_and_does_not_poison_fresh_create()
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await,
     )?;
@@ -658,6 +664,7 @@ async fn prompt_authentication_required_is_no_effect_and_fresh_prompt_retains_fi
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await,
     )?;
@@ -751,6 +758,7 @@ async fn provider_prompt_error_text_cannot_become_a_local_no_effect_rejection() 
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await,
     )?;

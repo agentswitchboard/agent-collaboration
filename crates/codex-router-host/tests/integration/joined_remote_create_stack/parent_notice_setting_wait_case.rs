@@ -35,6 +35,7 @@ fn mode_change(
             session_id: SessionId::try_from("owner-bootstrap".to_owned()).unwrap(),
         }),
         setting: ProviderSettingName::Mode,
+        full_access_approval_id: None,
         value: mode.to_owned(),
     }
 }

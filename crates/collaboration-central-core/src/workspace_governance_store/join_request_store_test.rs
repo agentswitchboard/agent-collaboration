@@ -92,6 +92,9 @@ fn pending_and_decided_rows_decode_with_their_projections() {
 fn damaged_rows_fail_as_corrupt() {
     for overrides in [
         vec![("kind", text("session_join"))],
+        // A known session kind is still not a join request.
+        vec![("kind", text("session_admission"))],
+        vec![("kind", text("session_full_access"))],
         vec![("state", text("cancelled"))],
         vec![("resolution_reason", text("expired"))],
         vec![("state", text("expired"))],

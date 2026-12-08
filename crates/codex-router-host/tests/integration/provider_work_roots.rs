@@ -137,6 +137,7 @@ async fn cursor_session_directories(mode: &str, named: &[PathBuf]) -> (PathBuf, 
             },
 
             target_machine_id: None,
+            full_access_approval_id: None,
         },
     )
     .await
@@ -271,6 +272,7 @@ async fn claude_in_auto_is_refused_when_its_hook_cannot_be_installed() {
             work_roots: Vec::new(),
 
             target_machine_id: None,
+            full_access_approval_id: None,
         },
     )
     .await;

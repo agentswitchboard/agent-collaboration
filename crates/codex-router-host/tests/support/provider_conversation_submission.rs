@@ -68,6 +68,7 @@ pub(crate) async fn submit_provider_create(
         fast: None,
         fork: None,
         root_message_id: None,
+        full_access_approval_id: request.full_access_approval_id,
     };
     conversation_client(client, &request.endpoint)
         .await?

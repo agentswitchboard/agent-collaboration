@@ -3,8 +3,8 @@ use std::{collections::HashMap, ffi::OsString, path::PathBuf};
 use codex_router_host::{
     AdmittedSessionSummary, AppServerCondition, ExecutableRelation, HostCoordinationPaths,
     HostPhase, HostSnapshot, HostSnapshotDimensions, HostTerminalResponse, OperatorFrame,
-    OperatorRequest, RecoveryBudget, RemoteControlCondition, RouterCondition,
-    TerminalClassification, decode_operator_request, encode_operator_frame,
+    OperatorRequest, PendingSessionAdmissionSummary, RecoveryBudget, RemoteControlCondition,
+    RouterCondition, TerminalClassification, decode_operator_request, encode_operator_frame,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -14,6 +14,7 @@ use super::{
 };
 
 const WORKSPACE: &str = "019f0000-0000-7000-8000-000000000701";
+const APPROVAL: &str = "019f0000-0000-7000-8000-000000000a01";
 
 fn arguments(raw: &[&str]) -> Vec<OsString> {
     raw.iter().map(OsString::from).collect()
@@ -24,9 +25,16 @@ fn admit(session: Option<&str>, harness: Option<&str>) -> SessionAdmitArguments 
         workspace_id: WORKSPACE.to_owned(),
         session_id: session.map(str::to_owned),
         harness: harness.map(str::to_owned),
+        approval_id: None,
+        wait: false,
         router_root: None,
         json: false,
     }
+}
+
+/// A clock no admission without `--wait` ever reads.
+fn idle_clock() -> router_clock::ManualClock {
+    router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)
 }
 
 fn resolve(
@@ -54,6 +62,8 @@ fn admit_parses_every_flag_and_requires_a_workspace() {
         "chat-1",
         "--harness",
         "cursor",
+        "--approval-id",
+        APPROVAL,
         "--router-root",
         "/tmp/router",
         "--json",
@@ -65,12 +75,41 @@ fn admit_parses_every_flag_and_requires_a_workspace() {
             workspace_id: WORKSPACE.to_owned(),
             session_id: Some("chat-1".to_owned()),
             harness: Some("cursor".to_owned()),
+            approval_id: Some(APPROVAL.to_owned()),
+            wait: false,
             router_root: Some(PathBuf::from("/tmp/router")),
             json: true,
         })
     );
+    assert_eq!(
+        SessionCommand::parse(arguments(&["admit", "--workspace", WORKSPACE, "--wait"])).unwrap(),
+        SessionCommand::Admit(SessionAdmitArguments {
+            wait: true,
+            ..admit(None, None)
+        })
+    );
     for refused in [
         arguments(&["admit"]),
+        // Waiting raises and uses its own approval; it never takes another's id.
+        arguments(&[
+            "admit",
+            "--workspace",
+            WORKSPACE,
+            "--wait",
+            "--approval-id",
+            APPROVAL,
+        ]),
+        arguments(&["admit", "--workspace", WORKSPACE, "--wait", "--wait"]),
+        arguments(&["admit", "--workspace", WORKSPACE, "--approval-id"]),
+        arguments(&[
+            "admit",
+            "--workspace",
+            WORKSPACE,
+            "--approval-id",
+            APPROVAL,
+            "--approval-id",
+            APPROVAL,
+        ]),
         arguments(&["admit", "--workspace"]),
         arguments(&["admit", "--workspace", WORKSPACE, "--workspace", WORKSPACE]),
         arguments(&["admit", "--workspace", WORKSPACE, "--bogus"]),
@@ -217,6 +256,7 @@ async fn admit_sends_the_resolved_chat_over_the_operator_socket_and_prints_json(
             ..admit(None, None)
         },
         &context,
+        &idle_clock(),
         &mut stdout,
     )
     .await
@@ -228,6 +268,7 @@ async fn admit_sends_the_resolved_chat_over_the_operator_socket_and_prints_json(
             session_id: "chat-9".to_owned(),
             workspace_id: WORKSPACE.to_owned(),
             harness: Some("claude".to_owned()),
+            approval_id: None,
         }
     );
     let printed: AdmittedSessionSummary = serde_json::from_slice(&stdout).unwrap();
@@ -283,6 +324,7 @@ async fn admit_as_text(summary: AdmittedSessionSummary) -> String {
             ..admit(Some("chat-9"), Some("claude"))
         },
         &crate::CliContext::new(Vec::new()),
+        &idle_clock(),
         &mut stdout,
     )
     .await
@@ -345,6 +387,137 @@ async fn an_older_hosts_summary_without_the_address_still_reports_success() {
     );
 }
 
+fn pending_summary() -> PendingSessionAdmissionSummary {
+    PendingSessionAdmissionSummary {
+        approval_id: APPROVAL.to_owned(),
+        session_id: "chat-9".to_owned(),
+        workspace_id: WORKSPACE.to_owned(),
+        harness: "claude".to_owned(),
+        endpoint_id: "claude-local".to_owned(),
+        expires_at: "2030-03-17T18:01:40.000Z".to_owned(),
+    }
+}
+
+/// An admit the Host answers with a pending owner approval, as `--json` or text.
+async fn admit_pending(json: bool) -> (OperatorRequest, String) {
+    let root = tempfile::Builder::new()
+        .prefix("admit-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let server = serve_one_exchange(root.path(), |request| {
+        HostTerminalResponse::new(
+            request,
+            TerminalClassification::Succeeded,
+            snapshot(),
+            "session chat-9 waits for its Mac owner's approval".to_owned(),
+        )
+        .with_pending_session_admission(pending_summary())
+    });
+    let mut stdout = Vec::new();
+    run_session_admit(
+        SessionAdmitArguments {
+            router_root: Some(root.path().to_owned()),
+            json,
+            ..admit(Some("chat-9"), Some("claude"))
+        },
+        &crate::CliContext::new(Vec::new()),
+        &idle_clock(),
+        &mut stdout,
+    )
+    .await
+    .unwrap();
+    (server.await.unwrap(), String::from_utf8(stdout).unwrap())
+}
+
+/// D119 P1: a first admit only raises the owner's approval; the CLI prints
+/// its id and the exact command to run once it is approved.
+#[tokio::test]
+async fn a_pending_admission_prints_the_approval_and_the_next_command() {
+    let (request, printed) = admit_pending(false).await;
+    assert_eq!(
+        request,
+        OperatorRequest::AdmitSession {
+            session_id: "chat-9".to_owned(),
+            workspace_id: WORKSPACE.to_owned(),
+            harness: Some("claude".to_owned()),
+            approval_id: None,
+        }
+    );
+    assert!(
+        printed.starts_with("Session chat-9 needs this Mac's owner to approve it.\n"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!("  approval id:        {APPROVAL}\n")),
+        "{printed}"
+    );
+    // D118, D122: the owner's clickable Switchboard link for this approval.
+    assert!(
+        printed.contains(&format!(
+            "  approve in Switchboard: https://auth.getagentswitchboard.com/approvals/{APPROVAL}\n"
+        )),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!(
+            "codex-router session admit --workspace {WORKSPACE} --session chat-9 --harness claude --approval-id {APPROVAL}"
+        )),
+        "{printed}"
+    );
+    assert!(!printed.contains("token file"), "{printed}");
+
+    let (_, json) = admit_pending(true).await;
+    let printed: PendingSessionAdmissionSummary = serde_json::from_str(&json).unwrap();
+    assert_eq!(printed, pending_summary());
+}
+
+/// The approved id travels to the Host exactly as given.
+#[tokio::test]
+async fn an_approval_id_is_sent_with_the_admission() {
+    let root = tempfile::Builder::new()
+        .prefix("admit-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let summary = admitted_summary(root.path());
+    let answered = summary.clone();
+    let server = serve_one_exchange(root.path(), move |request| {
+        HostTerminalResponse::new(
+            request,
+            TerminalClassification::Succeeded,
+            snapshot(),
+            "admitted session chat-9".to_owned(),
+        )
+        .with_admitted_session(answered)
+    });
+    let mut stdout = Vec::new();
+    run_session_admit(
+        SessionAdmitArguments {
+            router_root: Some(root.path().to_owned()),
+            approval_id: Some(APPROVAL.to_owned()),
+            ..admit(Some("chat-9"), Some("claude"))
+        },
+        &crate::CliContext::new(Vec::new()),
+        &idle_clock(),
+        &mut stdout,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        server.await.unwrap(),
+        OperatorRequest::AdmitSession {
+            session_id: "chat-9".to_owned(),
+            workspace_id: WORKSPACE.to_owned(),
+            harness: Some("claude".to_owned()),
+            approval_id: Some(APPROVAL.to_owned()),
+        }
+    );
+    assert!(
+        String::from_utf8(stdout)
+            .unwrap()
+            .starts_with("Admitted session chat-9.")
+    );
+}
+
 #[tokio::test]
 async fn a_host_refusal_is_reported_as_not_admitted_with_its_reason() {
     let root = tempfile::Builder::new()
@@ -369,6 +542,7 @@ async fn a_host_refusal_is_reported_as_not_admitted_with_its_reason() {
             ..admit(Some("chat-9"), Some("codex"))
         },
         &context,
+        &idle_clock(),
         &mut stdout,
     )
     .await

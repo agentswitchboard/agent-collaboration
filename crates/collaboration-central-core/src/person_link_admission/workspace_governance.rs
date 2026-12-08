@@ -1,5 +1,6 @@
-//! Person link frames for workspace membership, Ask-to-Join and org workspace
-//! settings (`workspace-collaboration/DEL-04`). Authority is decided in
+//! Person link frames for workspace membership, Ask-to-Join, org workspace
+//! settings (`workspace-collaboration/DEL-04`) and Mac owners' session
+//! approvals (`initiative/D119`, P1). Authority is decided in
 //! Central's governance calls, so the person gets typed refusals; this layer
 //! only frames the answers. A write whose commit may have happened answers
 //! nothing, so the person retries with the same operation.
@@ -7,8 +8,9 @@ use super::PersonLinkReply;
 use super::replies::{committed_write_reply, organization_read_reply};
 use crate::{GovernanceCaller, WorkspaceRuntime};
 use central_link_protocol::person_link_rpc::{
-    UpdateOrgWorkspaceSettingsRpc, WorkspaceJoinRequestOp, WorkspaceJoinRequestRpc,
-    WorkspaceMembershipRequest, WorkspaceMembershipRpc,
+    PersonSessionApprovalOp, PersonSessionApprovalRpc, UpdateOrgWorkspaceSettingsRpc,
+    WorkspaceJoinRequestOp, WorkspaceJoinRequestRpc, WorkspaceMembershipRequest,
+    WorkspaceMembershipRpc,
 };
 use central_person_link::{PersonFrame, PersonSocketAttachment};
 use central_storage::StoreFailure;
@@ -85,6 +87,34 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     )
                 } else {
                     committed_write_reply::<WorkspaceJoinRequestRpc>(
+                        correlation,
+                        request.target,
+                        answer,
+                    )?
+                }
+            }
+            PersonFrame::PersonSessionApproval {
+                correlation,
+                request,
+            } => {
+                let is_read = matches!(
+                    request.body,
+                    PersonSessionApprovalOp::ListMyMachineSessionApprovals { .. }
+                );
+                let answer = self
+                    .execute_person_session_approval_held(&caller, request.body, now)
+                    .await
+                    .map(Box::new);
+                drop(turn);
+                let _ = self.after_event().await;
+                if is_read {
+                    organization_read_reply::<PersonSessionApprovalRpc>(
+                        correlation,
+                        request.target,
+                        answer,
+                    )
+                } else {
+                    committed_write_reply::<PersonSessionApprovalRpc>(
                         correlation,
                         request.target,
                         answer,

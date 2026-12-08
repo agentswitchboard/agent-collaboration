@@ -42,7 +42,9 @@ const fn classify_operator_request(
         OperatorRequest::Status
         | OperatorRequest::AwaitHostStart
         | OperatorRequest::StopHost
-        | OperatorRequest::AdmitSession { .. } => HostOperation::Status,
+        | OperatorRequest::AdmitSession { .. }
+        | OperatorRequest::CheckSessionApproval { .. }
+        | OperatorRequest::RequestFullAccess { .. } => HostOperation::Status,
     };
     MutationAdmission::StartMutation(operation)
 }
@@ -230,11 +232,13 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
             session_id,
             workspace_id,
             harness,
+            approval_id,
         } => {
             let request = OperatorRequest::AdmitSession {
                 session_id: session_id.clone(),
                 workspace_id: workspace_id.clone(),
                 harness: harness.clone(),
+                approval_id: approval_id.clone(),
             };
             let Some(admission) = context.interactive_admission else {
                 send_terminal_response(
@@ -253,12 +257,34 @@ pub(super) async fn handle_operator_work(work: OperatorWork, context: OperatorRu
                         session_id,
                         workspace_id,
                         harness,
+                        approval_id,
                     },
                     request,
                     snapshot,
                     work.response,
                 ),
             );
+        }
+        request @ (OperatorRequest::CheckSessionApproval { .. }
+        | OperatorRequest::RequestFullAccess { .. }) => {
+            let Some(approvals) = context.interactive_admission else {
+                send_terminal_response(
+                    work.response,
+                    request,
+                    TerminalClassification::Unavailable,
+                    snapshot,
+                    "session approvals need this Host's Central message system; check `codex-router central status`",
+                );
+                return;
+            };
+            context
+                .connection_tasks
+                .spawn(super::session_approval_work::answer_session_approval(
+                    approvals,
+                    request,
+                    snapshot,
+                    work.response,
+                ));
         }
         OperatorRequest::StopHost => {
             // A stop interrupts active work exactly as the owning terminal's SIGTERM
@@ -574,6 +600,7 @@ mod tests {
             session_id: "chat-1".to_owned(),
             workspace_id: "019f0000-0000-7000-8000-000000000701".to_owned(),
             harness: Some("claude".to_owned()),
+            approval_id: None,
         };
         for active in [
             None,

@@ -6,6 +6,7 @@ use codex_router_host::AdmittedSessionSummary;
 use switchboard_session_registration::InteractiveAdmissionInput;
 
 use super::fixture::TwoMacRemoteCreateStack;
+use super::fixture_admissions::admit_approved;
 
 const CHAT: &str = "claude-dm-address-chat";
 
@@ -18,6 +19,7 @@ async fn admission_reports_the_enrolled_machine_and_dm_address_and_re_admission_
         session_id: CHAT.to_owned(),
         workspace_id: stack.workspace_a.as_str().to_owned(),
         harness: Some("claude".to_owned()),
+        approval_id: None,
     };
     let expected_address = workspace_ids::SessionRef {
         machine_id: mac_a.machine_id.clone(),
@@ -25,8 +27,15 @@ async fn admission_reports_the_enrolled_machine_and_dm_address_and_re_admission_
     };
 
     // Act
-    let registered = AdmittedSessionSummary::from(mac_a.interactive.admit(input()).await.unwrap());
-    let again = AdmittedSessionSummary::from(mac_a.interactive.admit(input()).await.unwrap());
+    let admit = async || {
+        AdmittedSessionSummary::from(
+            admit_approved(&stack.central, &mac_a.interactive, input())
+                .await
+                .unwrap(),
+        )
+    };
+    let registered = admit().await;
+    let again = admit().await;
     let stored = mac_a
         .interactive_sessions
         .get()

@@ -1,0 +1,163 @@
+//! `admit --wait` (D122): after raising the owner's approval the admit reads
+//! it through the Host until Central reports it settled, waiting on its one
+//! injected clock between reads, and finishes the admission only when the
+//! owner approved it.
+use codex_router_host::{
+    AdmittedSessionSummary, HostTerminalResponse, OperatorRequest, PendingSessionAdmissionSummary,
+    SessionApprovalAction, SessionApprovalStanding, TerminalClassification,
+};
+
+use super::{SessionAdmitArguments, run_session_admit};
+use crate::session_approval_wait::approval_link;
+use crate::session_test_host::{
+    APPROVAL, ScriptedAnswer, WORKSPACE, answer_approval, approval, manual_clock, serve_script,
+    snapshot, with_clock_driven,
+};
+
+const ADMISSION: SessionApprovalAction = SessionApprovalAction::SessionAdmission;
+
+fn pending_admission() -> ScriptedAnswer {
+    Box::new(|request| {
+        HostTerminalResponse::new(
+            request,
+            TerminalClassification::Succeeded,
+            snapshot(),
+            "pending".to_owned(),
+        )
+        .with_pending_session_admission(PendingSessionAdmissionSummary {
+            approval_id: APPROVAL.to_owned(),
+            session_id: "chat-9".to_owned(),
+            workspace_id: WORKSPACE.to_owned(),
+            harness: "claude".to_owned(),
+            endpoint_id: "claude-local".to_owned(),
+            expires_at: "2030-03-17T18:01:40.000Z".to_owned(),
+        })
+    })
+}
+
+fn admitted(root: &std::path::Path) -> ScriptedAnswer {
+    let summary = AdmittedSessionSummary {
+        session_id: "chat-9".to_owned(),
+        central_session_id: "019f0000-0000-7000-8000-000000000999".to_owned(),
+        workspace_id: WORKSPACE.to_owned(),
+        harness: "claude".to_owned(),
+        endpoint_id: "claude-local".to_owned(),
+        token_file_path: root.join("mcp-tokens/chat-9"),
+        already_admitted: false,
+        machine_id: None,
+        dm_address: None,
+    };
+    Box::new(move |request| {
+        HostTerminalResponse::new(
+            request,
+            TerminalClassification::Succeeded,
+            snapshot(),
+            "admitted".to_owned(),
+        )
+        .with_admitted_session(summary)
+    })
+}
+
+fn admit_request(approval_id: Option<&str>) -> OperatorRequest {
+    OperatorRequest::AdmitSession {
+        session_id: "chat-9".to_owned(),
+        workspace_id: WORKSPACE.to_owned(),
+        harness: Some("claude".to_owned()),
+        approval_id: approval_id.map(str::to_owned),
+    }
+}
+
+fn check_request() -> OperatorRequest {
+    OperatorRequest::CheckSessionApproval {
+        approval_id: APPROVAL.to_owned(),
+    }
+}
+
+/// `admit --wait` against a Host scripted by `script`: what it sent, printed
+/// and answered.
+async fn admit_waiting(
+    script: impl FnOnce(&std::path::Path) -> Vec<ScriptedAnswer>,
+) -> (Vec<OperatorRequest>, String, Result<(), crate::CliError>) {
+    let root = tempfile::Builder::new()
+        .prefix("wait-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let server = serve_script(root.path(), script(root.path()));
+    let clock = manual_clock();
+    let mut stdout = Vec::new();
+    let answered = with_clock_driven(
+        &clock,
+        run_session_admit(
+            SessionAdmitArguments {
+                workspace_id: WORKSPACE.to_owned(),
+                session_id: Some("chat-9".to_owned()),
+                harness: Some("claude".to_owned()),
+                approval_id: None,
+                wait: true,
+                router_root: Some(root.path().to_owned()),
+                json: false,
+            },
+            &crate::CliContext::new(Vec::new()),
+            &clock,
+            &mut stdout,
+        ),
+    )
+    .await;
+    let received = server.await.unwrap();
+    (received, String::from_utf8(stdout).unwrap(), answered)
+}
+
+#[tokio::test]
+async fn admit_wait_finishes_the_admission_with_the_approved_id() {
+    let (received, printed, answered) = admit_waiting(|root| {
+        vec![
+            pending_admission(),
+            answer_approval(approval(ADMISSION, SessionApprovalStanding::Pending)),
+            answer_approval(approval(ADMISSION, SessionApprovalStanding::Approved)),
+            admitted(root),
+        ]
+    })
+    .await;
+    answered.unwrap();
+    assert_eq!(
+        received,
+        vec![
+            admit_request(None),
+            check_request(),
+            check_request(),
+            admit_request(Some(APPROVAL)),
+        ]
+    );
+    assert!(printed.contains(&approval_link(APPROVAL)), "{printed}");
+    assert!(
+        printed.contains("Waiting for the owner's decision"),
+        "{printed}"
+    );
+    assert!(printed.contains("Admitted session chat-9."), "{printed}");
+}
+
+#[tokio::test]
+async fn admit_wait_admits_nothing_when_the_owner_declines_or_it_expires() {
+    for standing in [
+        SessionApprovalStanding::Declined,
+        SessionApprovalStanding::Expired,
+    ] {
+        let (received, printed, answered) = admit_waiting(|_| {
+            vec![
+                pending_admission(),
+                answer_approval(approval(ADMISSION, standing)),
+            ]
+        })
+        .await;
+        // No second admission is ever sent.
+        assert_eq!(received, vec![admit_request(None), check_request()]);
+        let refused = answered.unwrap_err().to_string();
+        assert!(
+            refused.contains(&format!(
+                "approval {APPROVAL} is {standing:?}, not approved"
+            )),
+            "{refused}"
+        );
+        assert!(!printed.contains("Admitted session"), "{printed}");
+    }
+}

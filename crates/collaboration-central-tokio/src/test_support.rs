@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 mod machine_grants;
 mod root_owner;
+mod session_approvals;
 pub use root_owner::RootOwner;
 #[cfg(test)]
 #[path = "test_support_test.rs"]

@@ -309,6 +309,7 @@ fn mode_request(rig: &RestoreRig) -> ProviderSettingsSetRequest {
         target: rig.target.clone(),
         actor: rig.target.clone().into(),
         setting: ProviderSettingName::Mode,
+        full_access_approval_id: None,
         value: "plan".into(),
     }
 }

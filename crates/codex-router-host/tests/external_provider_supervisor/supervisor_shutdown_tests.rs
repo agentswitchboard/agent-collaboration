@@ -37,6 +37,7 @@ async fn supervisor_shutdown_joins_runtime_and_settles_held_work() -> TestResult
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await,
     )?;

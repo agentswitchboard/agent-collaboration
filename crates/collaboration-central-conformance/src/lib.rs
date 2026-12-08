@@ -45,6 +45,8 @@ pub mod session_actor_history_scenario;
 #[cfg(feature = "session-link-test-support")]
 pub mod session_admission_scenarios;
 #[cfg(feature = "session-link-test-support")]
+pub mod session_approval_scenarios;
+#[cfg(feature = "session-link-test-support")]
 pub mod session_link_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod session_recipient_timer_scenarios;
