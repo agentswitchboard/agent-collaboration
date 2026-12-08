@@ -1,3 +1,3 @@
 {"examples":[
 {"input":{"ending":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"kind":"success"},"kind":"ending"},"name":"machine-ending-with-session-address","path":".","reason":"unknown field `address`, there are no fields","root":"SearchResponse","schemaExpressible":true}
-],"revision":"session-read-contract-v1-r3"}
+],"revision":"session-read-contract-v1-r4"}

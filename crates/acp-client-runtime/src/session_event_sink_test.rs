@@ -16,6 +16,14 @@ impl SessionEventSink for ReplaySink {
         Box::pin(async { Ok(()) })
     }
 
+    fn publish_typed_item(
+        &self,
+        _: &str,
+        _: session_event_model::TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        Ok(())
+    }
+
     fn publish(&self, _session_id: &str, _event: SessionEvent) -> Result<(), EventSinkClosed> {
         Ok(())
     }
@@ -57,6 +65,14 @@ impl SessionEventSink for GenerationRecorder {
     fn begin_history_replay(&self, _session_id: &str) -> super::HistoryReplayFuture<'_> {
         self.record("replay, no generation", None);
         Box::pin(async { Ok(()) })
+    }
+
+    fn publish_typed_item(
+        &self,
+        _: &str,
+        _: session_event_model::TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        Ok(())
     }
 
     fn publish(&self, _session_id: &str, _event: SessionEvent) -> Result<(), EventSinkClosed> {

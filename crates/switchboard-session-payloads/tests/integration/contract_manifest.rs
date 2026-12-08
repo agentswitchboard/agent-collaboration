@@ -8,7 +8,7 @@ pub(super) const READ_CALL_INTEGER_EXCEPTION: &str = "read-call-integer-tokens";
 
 /// The one revision named by the manifest and by every example file it covers.
 /// Advance the number whenever a published type or example changes.
-pub(super) const REVISION: &str = "session-read-contract-v1-r3";
+pub(super) const REVISION: &str = "session-read-contract-v1-r4";
 
 /// The roots whose types this crate owns and whose files this crate's exporter writes.
 pub(super) const ROOTS: [&str; 4] = ["Item", "SessionEventRecord", "LoadRequest", "LoadQuery"];
@@ -214,7 +214,7 @@ fn session_read_manifest_keeps_the_exact_scope_and_inherited_limits() {
     assert_eq!(manifest.get("version"), Some(&json!(1)));
     assert_eq!(
         manifest.get("revision"),
-        Some(&json!("session-read-contract-v1-r3"))
+        Some(&json!("session-read-contract-v1-r4"))
     );
     assert_eq!(
         manifest.get("roots"),

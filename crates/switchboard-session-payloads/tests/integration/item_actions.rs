@@ -2,7 +2,7 @@ use switchboard_session_payloads::{
     FileChange, FileChangeKind, FileDiff, LineRange, SearchOver, ToolAction,
 };
 
-use super::contract_item_fixtures::item_scenarios;
+use super::contract_item_fixtures::{item_scenarios, whole};
 use super::target;
 
 item_scenarios! {
@@ -81,24 +81,25 @@ item_scenarios! {
 
     fn file_change_keeps_a_unified_patch_and_a_move_source(examples) {
         examples.check("file-patch-and-move",
-            r#"{"kind":"fileChange","changes":[{"path":"notes.txt","change":{"kind":"changed"},"diff":{"kind":"unifiedPatch","patch":"-before\n+after"}},{"path":"new.txt","change":{"kind":"moved","from":"old.txt"}}]}"#,
+            r#"{"kind":"fileChange","changes":[{"path":{"text":"notes.txt","cut":false},"change":{"kind":"changed"},"diff":{"kind":"unifiedPatch","patch":"-before\n+after"}},{"path":{"text":"new.txt","cut":false},"change":{"kind":"moved","from":"old.txt"}}]}"#,
             ToolAction::FileChange {
                 changes: vec![
                     FileChange {
-                        path: "notes.txt".into(),
+                        path: whole("notes.txt"),
                         change: FileChangeKind::Changed,
                         diff: Some(FileDiff::UnifiedPatch {
                             patch: "-before\n+after".into(),
                         }),
                     },
                     FileChange {
-                        path: "new.txt".into(),
+                        path: whole("new.txt"),
                         change: FileChangeKind::Moved {
                             from: "old.txt".into(),
                         },
                         diff: None,
                     },
                 ],
+                omitted_changes: None,
             },
         );
     }

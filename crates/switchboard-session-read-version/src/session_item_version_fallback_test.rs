@@ -41,7 +41,7 @@ fn group() -> GroupPlace {
 
 fn fetch_call() -> ToolCall {
     ToolCall {
-        source_name: Some("web".into()),
+        source_name: Some(BoundedText::whole("web")),
         kind: ToolKind::Fetch,
         title: Some(BoundedText::whole("Fetch notes")),
         action: ToolAction::Fetch {
@@ -282,7 +282,10 @@ fn the_fallback_kind_names_are_the_published_wire_kinds() {
             command: BoundedText::whole("ls"),
             folder: None,
         },
-        ToolAction::FileChange { changes: vec![] },
+        ToolAction::FileChange {
+            changes: vec![],
+            omitted_changes: None,
+        },
         ToolAction::FileRead {
             path: "a".into(),
             lines: None,

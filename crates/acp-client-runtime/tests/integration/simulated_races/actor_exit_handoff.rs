@@ -69,6 +69,14 @@ impl SessionEventSink for RunCheckingSink {
         Ok(())
     }
 
+    fn publish_typed_item(
+        &self,
+        _: &str,
+        _: session_event_model::TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        Ok(())
+    }
+
     fn publish_in(
         &self,
         _session: &str,

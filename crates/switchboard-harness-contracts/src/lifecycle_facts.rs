@@ -11,20 +11,32 @@ use crate::{
 pub type LifecycleReply<Fact> = Box<dyn ReservedReply<Fact>>;
 
 /// The receiver binds this port to an exact opening attempt or activated run.
-pub type LifecycleEventPort<Event, SkillView, TurnOutcome> =
-    Arc<dyn EventPort<LifecycleFact<Event, SkillView, TurnOutcome>>>;
+pub type LifecycleEventPort<Event, SkillView, TurnOutcome, ItemFact> =
+    Arc<dyn EventPort<LifecycleFact<Event, SkillView, TurnOutcome, ItemFact>>>;
 
-pub enum LifecycleFact<Event, SkillView, TurnOutcome> {
-    /// Captured load history in ingress order. The opening answer reports capture
-    /// completeness. Empty history is valid, and unavailable replay fails the open.
+/// One observation of a session: a chronological event or a typed item change. A
+/// sequence of them keeps the order the harness made them in, because the events around
+/// an item (the turn started and ended) say which turn the item belongs to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SessionObservation<Event, ItemFact> {
+    Event(Event),
+    Item(ItemFact),
+}
+
+pub enum LifecycleFact<Event, SkillView, TurnOutcome, ItemFact> {
+    /// Captured load history in ingress order: events and typed item changes interleaved
+    /// as the harness made them. The opening answer reports capture completeness. Empty
+    /// history is valid, and unavailable replay fails the open.
     Replay {
         run: RunAttempt<LoadAttempt>,
-        events: Vec<Event>,
+        history: Vec<SessionObservation<Event, ItemFact>>,
     },
-    Stream {
+    /// What the live stream observed for one harness update, in order: its events and
+    /// typed item changes, admitted against the run and turn once and published together.
+    StreamFlush {
         run: SessionGeneration,
         turn: StreamTurn,
-        event: Event,
+        observations: Vec<SessionObservation<Event, ItemFact>>,
     },
     CatalogueObserved {
         run: SessionGeneration,

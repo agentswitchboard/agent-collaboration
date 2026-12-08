@@ -306,6 +306,8 @@ fn check_item_fixture_inventory(examples: &ItemExamples) {
         "thinking-cut",
         "shell-command-title-and-locations-cut",
         "file-diff-cut",
+        "file-change-path-cut-and-changes-omitted",
+        "shell-source-name-and-folder-cut",
         "oversized-notice",
         "two-assistant-groups-1",
         "two-assistant-groups-2",

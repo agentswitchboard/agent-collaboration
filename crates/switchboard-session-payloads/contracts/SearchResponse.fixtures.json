@@ -3,4 +3,4 @@
 {"name":"hit-without-snippet-truncated","value":{"body":{"hits":[{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"hit":{"historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","itemId":"item-a","place":"7","revision":"41"},"matchedField":"toolRequest","snippet":null}],"next":{"kind":"exhausted"},"resultId":"01890f2e-7b4c-7cc0-98c4-000000000006","truncated":true},"kind":"ok"}},
 {"name":"machine-unavailable","value":{"ending":{"kind":"unavailable","machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","reason":"recovering"},"kind":"ending"}},
 {"name":"refused","value":{"ending":{"kind":"refused"},"kind":"ending"}}
-],"revision":"session-read-contract-v1-r3"}
+],"revision":"session-read-contract-v1-r4"}

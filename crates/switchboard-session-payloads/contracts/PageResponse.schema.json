@@ -246,7 +246,8 @@
           ]
         },
         "path": {
-          "type": "string"
+          "$ref": "#/$defs/BoundedText",
+          "description": "The file's path, cut to its cap with its full size."
         }
       },
       "required": [
@@ -1130,9 +1131,13 @@
               "$ref": "#/$defs/BoundedText"
             },
             "folder": {
-              "type": [
-                "string",
-                "null"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BoundedText"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "kind": {
@@ -1150,6 +1155,7 @@
           "additionalProperties": false,
           "properties": {
             "changes": {
+              "description": "The changed files kept, in the agent's order, while they fit the item's budget.",
               "items": {
                 "$ref": "#/$defs/FileChange"
               },
@@ -1158,6 +1164,17 @@
             "kind": {
               "const": "fileChange",
               "type": "string"
+            },
+            "omittedChanges": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DecimalCount"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How many further changed files the agent reported that did not fit."
             }
           },
           "required": [
@@ -1307,10 +1324,15 @@
           "description": "How many further locations the agent reported that did not fit (\"and N more\")."
         },
         "sourceName": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent's own name for the tool, cut to its cap with its full size."
         },
         "state": {
           "$ref": "#/$defs/ToolState"

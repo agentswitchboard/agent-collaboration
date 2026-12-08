@@ -20,6 +20,7 @@ router-clock.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 session-event-model = { path = "../session-event-model", version = "0.1.39" }
+switchboard-session-payloads.workspace = true
 switchboard-session-store.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -31,5 +32,10 @@ uuid.workspace = true
 chrono.workspace = true
 codex-router-test-support = { path = "../codex-router-test-support", version = "0.1.4", default-features = false }
 futures-util.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
 router-clock = { workspace = true, features = ["test-support"] }
 tempfile = "3.27.0"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

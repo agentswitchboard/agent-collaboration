@@ -1,4 +1,4 @@
-// Generated from the published schemas of session-read-contract-v1-r3. Do not edit.
+// Generated from the published schemas of session-read-contract-v1-r4. Do not edit.
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
 
@@ -31,7 +31,7 @@ export type BoundedText = ({ cut: true; fullBytes: DecimalCount; text: string } 
  */
 export type DecimalCount = string;
 
-export type FileChange = { change: FileChangeKind; diff?: (FileDiff | null); path: string };
+export type FileChange = { change: FileChangeKind; diff?: (FileDiff | null); path: BoundedText };
 
 export type FileChangeKind = ({ kind: "added" } | { kind: "changed" } | { kind: "removed" } | { from: string; kind: "moved" });
 
@@ -357,9 +357,9 @@ export type SessionTargetError = ({ kind: "itemTooLarge"; neededBytes: number } 
  */
 export type StartAgainReason = ("pinExpired" | "historyReplaced" | "runRestarted" | "attachmentChanged" | "positionUnknown");
 
-export type ToolAction = ({ kind: "notReported" } | { command: BoundedText; folder?: (string | null); kind: "shell" } | { changes: Array<FileChange>; kind: "fileChange" } | { kind: "fileRead"; lines?: (LineRange | null); path: string } | { kind: "search"; over: SearchOver; query: string } | { kind: "fetch"; url: string } | { child?: (SessionRef | null); description?: (string | null); kind: "subAgent" } | { input: RawInput; kind: "other" });
+export type ToolAction = ({ kind: "notReported" } | { command: BoundedText; folder?: (BoundedText | null); kind: "shell" } | { changes: Array<FileChange>; kind: "fileChange"; omittedChanges?: (DecimalCount | null) } | { kind: "fileRead"; lines?: (LineRange | null); path: string } | { kind: "search"; over: SearchOver; query: string } | { kind: "fetch"; url: string } | { child?: (SessionRef | null); description?: (string | null); kind: "subAgent" } | { input: RawInput; kind: "other" });
 
-export type ToolCall = { action: ToolAction; kind: ToolKind; locations: Array<FileLocation>; omittedLocations?: (DecimalCount | null); sourceName?: (string | null); state: ToolState; title?: (BoundedText | null) };
+export type ToolCall = { action: ToolAction; kind: ToolKind; locations: Array<FileLocation>; omittedLocations?: (DecimalCount | null); sourceName?: (BoundedText | null); state: ToolState; title?: (BoundedText | null) };
 
 export type ToolKind = ("read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "other");
 

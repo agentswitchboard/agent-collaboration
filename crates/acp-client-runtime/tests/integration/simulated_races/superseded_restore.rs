@@ -399,6 +399,14 @@ impl acp_client_runtime::SessionEventSink for RestoreObservations {
         Box::pin(std::future::ready(Ok(())))
     }
 
+    fn publish_typed_item(
+        &self,
+        _: &str,
+        _: session_event_model::TypedItemFact,
+    ) -> Result<(), acp_client_runtime::EventSinkClosed> {
+        Ok(())
+    }
+
     fn publish(
         &self,
         _id: &str,

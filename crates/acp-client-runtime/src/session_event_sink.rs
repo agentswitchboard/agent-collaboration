@@ -9,7 +9,7 @@ use provider_session_machines::{
 };
 use std::{future::Future, pin::Pin, sync::Arc};
 
-use session_event_model::SessionEvent;
+use session_event_model::{SessionEvent, TypedItemFact};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("session event consumer closed")]
@@ -43,6 +43,14 @@ pub trait SessionEventSink: Send + Sync + 'static {
     /// Without a generation: for connection-wide publishers only (auth
     /// status, provider exit), which speak for whatever run is current.
     fn publish(&self, session_id: &str, event: SessionEvent) -> Result<(), EventSinkClosed>;
+
+    /// Hand a typed item change toward the hub beside the flat events, through the same
+    /// admission as `publish`. Return promptly; failure means the event consumer has closed.
+    fn publish_typed_item(
+        &self,
+        session_id: &str,
+        fact: TypedItemFact,
+    ) -> Result<(), EventSinkClosed>;
 
     /// The session's generation now, for a callback starting work on it.
     fn current_generation(&self, _session_id: &str) -> SessionGeneration {
@@ -163,6 +171,20 @@ impl<Context: Send + 'static> SessionEventSink for HarnessCallbackEventSink<Cont
             .map(|_| ())
     }
 
+    fn publish_typed_item(
+        &self,
+        session_id: &str,
+        fact: TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        let session = HarnessSessionId(session_id.to_owned());
+        let generation = self.ingress.current_generation(&session);
+        publication(
+            self.ingress
+                .report_item_for_generation(&session, generation, fact),
+        )
+        .map(|_| ())
+    }
+
     fn current_generation(&self, session_id: &str) -> SessionGeneration {
         self.ingress
             .current_generation(&HarnessSessionId(session_id.to_owned()))
@@ -243,6 +265,14 @@ impl SessionEventSink for SessionGenerationSink {
         self.inner
             .publish_in(session_id, self.generation, event)
             .map(|_| ())
+    }
+
+    fn publish_typed_item(
+        &self,
+        session_id: &str,
+        fact: TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        self.inner.publish_typed_item(session_id, fact)
     }
 
     fn current_generation(&self, _session_id: &str) -> SessionGeneration {

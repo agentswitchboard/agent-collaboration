@@ -4,4 +4,4 @@
 {"name":"attachment-changed","value":{"ending":{"ending":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"kind":"startAgain","reason":"attachmentChanged"},"kind":"authorized"},"kind":"ending"}},
 {"name":"refused","value":{"ending":{"kind":"refused"},"kind":"ending"}},
 {"name":"pre-target-unavailable","value":{"ending":{"kind":"unavailable","machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","reason":"authorityUnavailable"},"kind":"preTargetEnding"}}
-],"revision":"session-read-contract-v1-r3"}
+],"revision":"session-read-contract-v1-r4"}

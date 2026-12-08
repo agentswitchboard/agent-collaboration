@@ -96,6 +96,14 @@ impl SessionEventSink for DiscardingSink {
     ) -> Result<(), EventSinkClosed> {
         Ok(())
     }
+
+    fn publish_typed_item(
+        &self,
+        _: &str,
+        _: session_event_model::TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        Ok(())
+    }
 }
 
 /// T7. Close requests cancellation and waits while the provider holds the

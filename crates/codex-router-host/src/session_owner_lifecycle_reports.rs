@@ -149,37 +149,21 @@ impl SessionRunLifecycleReports {
             return match (self.scope, fact) {
                 (
                     LifecycleObservationScope::Restoring(attempt),
-                    SessionLifecycleFact::Replay { run, events },
-                ) if attempt == run => Ok(OwnerEvent::Replay { run, events }),
+                    SessionLifecycleFact::Replay { run, history },
+                ) if attempt == run => Ok(OwnerEvent::Replay { run, history }),
                 _ => Err(EventRefusal::Retired),
             };
         };
         match fact {
-            SessionLifecycleFact::Stream { run, turn, event } if run == generation => {
-                let expected_turn = match turn {
-                    StreamTurn::Observed(turn) => turn,
-                    StreamTurn::AtIngress => {
-                        let snapshot = self.owner.snapshots.borrow().clone();
-                        if !matches!(snapshot.lifecycle,
-                            SessionLifecycle::Live { generation: live }
-                            | SessionLifecycle::Closing { generation: live, .. } if live == run)
-                        {
-                            return Err(EventRefusal::Retired);
-                        }
-                        match snapshot.turn {
-                            SessionTurn::Idle => None,
-                            SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => {
-                                Some(turn)
-                            }
-                        }
-                    }
-                };
-                Ok(OwnerEvent::Stream {
-                    run,
-                    expected_turn,
-                    event,
-                })
-            }
+            SessionLifecycleFact::StreamFlush {
+                run,
+                turn,
+                observations,
+            } if run == generation => Ok(OwnerEvent::StreamFlush {
+                run,
+                expected_turn: self.expected_turn(run, turn)?,
+                observations,
+            }),
             SessionLifecycleFact::CatalogueObserved { run, update } if run == generation => {
                 Ok(OwnerEvent::CatalogueObserved { run, update })
             }
@@ -196,6 +180,31 @@ impl SessionRunLifecycleReports {
                 Ok(OwnerEvent::RunLost(run))
             }
             _ => Err(EventRefusal::Retired),
+        }
+    }
+
+    /// The turn a stream observation names, or the owner's current one when the producer
+    /// left it to ingress; a retired run is refused.
+    fn expected_turn(
+        &self,
+        run: SessionGeneration,
+        turn: StreamTurn,
+    ) -> Result<Option<provider_session_machines::session_turn_machine::TurnId>, EventRefusal> {
+        match turn {
+            StreamTurn::Observed(turn) => Ok(turn),
+            StreamTurn::AtIngress => {
+                let snapshot = self.owner.snapshots.borrow().clone();
+                if !matches!(snapshot.lifecycle,
+                    SessionLifecycle::Live { generation: live }
+                    | SessionLifecycle::Closing { generation: live, .. } if live == run)
+                {
+                    return Err(EventRefusal::Retired);
+                }
+                Ok(match snapshot.turn {
+                    SessionTurn::Idle => None,
+                    SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => Some(turn),
+                })
+            }
         }
     }
 }
