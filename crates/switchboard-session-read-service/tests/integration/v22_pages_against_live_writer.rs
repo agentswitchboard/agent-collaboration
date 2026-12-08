@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use hegel::generators as gs;
@@ -224,9 +225,57 @@ impl Reach {
 /// with nothing after the last (a save racing its join included); a fresh baseline is the
 /// model's latest view; a reader that applied strictly less than it was offered resumes with
 /// exactly the rest; a replaced history or a restart starts old pins again while a saved
-/// position outlives the restart. Every drawn step acts and reaches its outcome.
-#[hegel::test(test_cases = 25)]
-fn pages_and_follows_agree_with_an_independent_saved_event_model(case: hegel::TestCase) {
+/// position outlives the restart. Every drawn step acts and reaches its outcome, and across
+/// the campaign a restart, a history replacement and a delayed apply were each reached.
+#[test]
+fn pages_and_follows_agree_with_an_independent_saved_event_model() {
+    let campaign = CampaignReach::default();
+    hegel::Hegel::new(|case: hegel::TestCase| campaign.record(&run_generated_schedule(&case)))
+        .settings(hegel::Settings::new().test_cases(25))
+        .run();
+    for (outcome, counter) in [
+        ("restart", &campaign.restart),
+        ("history replacement", &campaign.history_replacement),
+        ("delayed apply", &campaign.delayed_apply),
+    ] {
+        let hits = counter.load(Ordering::Relaxed);
+        assert!(hits >= 1, "the campaign never reached a {outcome}");
+    }
+}
+
+/// Outcomes reached across the whole campaign, counted from each case's [`Reach`] only after
+/// that case's assertions passed.
+#[derive(Default)]
+struct CampaignReach {
+    /// A restart whose gone pin and saved resume were both asserted.
+    restart: AtomicUsize,
+    /// A replacement whose stale reread and stale follow were both asserted.
+    history_replacement: AtomicUsize,
+    /// A resume that applied strictly fewer events than were offered.
+    delayed_apply: AtomicUsize,
+}
+
+impl CampaignReach {
+    fn record(&self, reach: &Reach) {
+        self.restart.fetch_add(
+            reach
+                .gone_pin_after_restart
+                .min(reach.saved_resume_after_restart),
+            Ordering::Relaxed,
+        );
+        self.history_replacement.fetch_add(
+            reach
+                .stale_reread_after_replacement
+                .min(reach.stale_follow_after_replacement),
+            Ordering::Relaxed,
+        );
+        self.delayed_apply
+            .fetch_add(reach.lagging_apply, Ordering::Relaxed);
+    }
+}
+
+/// Draws one schedule and runs it; the returned reach has passed its per-case assertions.
+fn run_generated_schedule(case: &hegel::TestCase) -> Reach {
     let steps: Vec<Step> = (0..case.draw(gs::integers::<u8>().min_value(4).max_value(24)))
         .map(|_| match case.draw(gs::integers::<u8>().max_value(11)) {
             0 => Step::Save,
@@ -251,7 +300,7 @@ fn pages_and_follows_agree_with_an_independent_saved_event_model(case: hegel::Te
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(Schedule::run(steps));
+        .block_on(Schedule::run(steps))
 }
 
 /// One fixed schedule reaches every harder outcome at least once, whatever the generator draws.
