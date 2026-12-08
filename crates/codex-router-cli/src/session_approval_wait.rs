@@ -82,7 +82,13 @@ pub(crate) async fn wait_for_owner(
         if left.is_zero() {
             return Err(still_pending());
         }
-        let approval = read(left.min(CHECK_REQUEST_DEADLINE)).await?;
+        // The read in flight is itself bounded by the deadline on the
+        // injected clock, even if it never answers on its own.
+        let approval = tokio::select! {
+            biased;
+            () = clock.sleep_until(deadline) => return Err(still_pending()),
+            reply = read(left.min(CHECK_REQUEST_DEADLINE)) => reply?,
+        };
         // A reply that arrives at or after the cutoff is never acted on, even
         // a settled one: the wait has already ended.
         let left = remaining();

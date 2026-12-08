@@ -293,6 +293,56 @@ async fn the_compiled_request_full_access_raises_and_consumes_through_host_sock(
     assert_eq!(approval.action, SessionApprovalAction::SessionFullAccess);
     assert_eq!(approval.standing, SessionApprovalStanding::Approved);
     assert_eq!(approval.workspace_id, SESSION_WORKSPACE);
+
+    // Act: the create it names uses that exact approval once, through the
+    // registration's own full-access use over this Host's Central link.
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let registrar = switchboard_session_registration::ProviderSessionRegistration::new(
+        runtime.message_system.as_ref().unwrap().central_calls(),
+        super::persisted_wake_startup::test_session_key_custody(scratch.path().join("secrets")),
+        Arc::new(tokio::sync::Mutex::new(
+            switchboard_session_store::ProviderOperationStore::open(
+                &scratch.path().join("provider-operations.sqlite"),
+            )
+            .await
+            .unwrap(),
+        )),
+        Arc::new(tokio::sync::Mutex::new(
+            switchboard_credentials_store::CredentialsStore::open_in_directory(scratch.path())
+                .await
+                .unwrap(),
+        )),
+        clock.clone(),
+        Ok(None),
+    );
+    let used = registrar
+        .consume_full_access(
+            &approval_id.parse().unwrap(),
+            &SESSION_WORKSPACE.parse().unwrap(),
+            switchboard_session_registration::FullAccessRequest::Create {
+                endpoint_id: "claude-local",
+                operation_id: OPERATION,
+                mode: "bypassPermissions",
+            },
+        )
+        .await;
+
+    // Assert: Central used it, and `host.sock` now reads it spent.
+    assert_eq!(used, Ok(()));
+    let read = operator_exchange(
+        &root,
+        &runtime,
+        crate::OperatorRequest::CheckSessionApproval {
+            approval_id: approval_id.clone(),
+        },
+    )
+    .await;
+    assert_eq!(
+        read.session_approval().unwrap().standing,
+        SessionApprovalStanding::Used,
+        "{}",
+        read.message()
+    );
     runtime.shutdown().await.unwrap();
     central.close().await.unwrap();
 }

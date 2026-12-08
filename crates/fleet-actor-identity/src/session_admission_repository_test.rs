@@ -67,8 +67,10 @@ fn an_approval_row_whose_decision_time_is_not_a_timestamp_is_corrupt() {
     }
 }
 
-/// A session approval is never superseded: a stored `superseded` row, even
-/// with the resolution a superseded join request carries, is damage.
+/// A session approval is never superseded: a stored `superseded` row is damage
+/// even when every other field is exactly what a valid superseded join
+/// request carries (its resolution, a decision time, and no deciding person,
+/// since no manager decides it), so only the state check can refuse it.
 #[test]
 fn a_superseded_session_approval_row_is_corrupt() {
     for resolution in ["direct_enrollment", "workspace_archived"] {
@@ -76,9 +78,16 @@ fn a_superseded_session_approval_row_is_corrupt() {
             state: "superseded".to_owned(),
             resolution_reason: Some(resolution.to_owned()),
             decided_by_person_id: None,
-            decided_at: None,
+            decided_at: Some(AT.to_owned()),
             ..approved_row()
         };
+        // The same fields pass the shared outcome rules for this state.
+        let state = workspace_model::workspace_membership::JoinRequestState::Superseded;
+        let reason =
+            workspace_model::workspace_membership::JoinRequestResolution::from_stored(resolution)
+                .unwrap();
+        assert!(state.check_resolution(Some(reason)).is_ok());
+        assert!(state.check_decision(false, true).is_ok());
         assert!(is_corrupt(row.decode()), "{resolution}");
     }
 }

@@ -61,6 +61,32 @@ async fn a_settled_reply_arriving_at_or_after_the_cutoff_is_not_accepted() {
     }
 }
 
+/// A read that never answers is cut off by the deadline on the injected
+/// clock itself: it is still in flight just before 16 minutes, and the wait
+/// ends still pending as soon as the clock reaches them.
+#[tokio::test]
+async fn a_read_that_never_answers_is_cut_off_at_the_deadline() {
+    let clock = manual_clock();
+    let waiting = wait_for_owner(&clock, APPROVAL, async |_budget| {
+        std::future::pending::<Result<codex_router_host::SessionApprovalSummary, _>>().await
+    });
+    tokio::pin!(waiting);
+    // Start the wait: it sets its deadline and its read is now in flight.
+    assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+    // One second short of the deadline the read is still in flight.
+    clock
+        .advance(APPROVAL_WAIT_LIMIT - Duration::from_secs(1))
+        .unwrap();
+    assert!(
+        futures_util::poll!(waiting.as_mut()).is_pending(),
+        "the wait ended before its deadline"
+    );
+    // Reaching the deadline ends it at once, still pending.
+    clock.advance(Duration::from_secs(1)).unwrap();
+    let waited = waiting.await;
+    assert!(matches!(waited, Err(SessionCommandError::StillPending(ref id)) if id == APPROVAL));
+}
+
 #[tokio::test]
 async fn a_pending_wait_reads_until_its_absolute_deadline_and_no_longer() {
     let clock = manual_clock();
