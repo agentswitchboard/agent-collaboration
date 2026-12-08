@@ -44,7 +44,10 @@ mod collaboration_lifecycle;
 #[cfg(test)]
 mod host_restart_admission_tests;
 mod lifecycle_convergence;
-#[cfg(all(test, debug_assertions, feature = "runtime-test-support"))]
+#[cfg(all(
+    debug_assertions,
+    any(all(test, feature = "runtime-test-support"), feature = "test-support")
+))]
 pub(crate) mod operator_exchange_test_support;
 mod request_admission;
 mod retained_lifecycle;

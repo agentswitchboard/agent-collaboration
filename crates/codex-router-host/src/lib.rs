@@ -190,6 +190,10 @@ pub use lifecycle_owner::HostRuntime;
 pub use lifecycle_owner::ManagedChildLaunchPlans;
 pub use lifecycle_owner::ManagedUpdateInputs;
 pub use lifecycle_owner::PreExecTelemetry;
+/// One `host.sock` exchange through the lifecycle owner's real accept and
+/// dispatch path, for tests that drive the operator socket.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use lifecycle_owner::operator_exchange_test_support::serve_one_operator_exchange;
 pub use lifecycle_state::AppServerCondition;
 pub use lifecycle_state::ExecutableRelation;
 pub use lifecycle_state::HostOperation;
