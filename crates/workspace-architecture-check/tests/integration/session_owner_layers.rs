@@ -18,6 +18,8 @@ pub(super) const SESSION_EVENTS: (&str, &[&str]) = (
         "message-board",
         "router-clock",
         "session-event-model",
+        // The typed item view stamps the read contract's item (session-stream/DEL-12).
+        "switchboard-session-payloads",
         "switchboard-session-store",
     ],
 );
