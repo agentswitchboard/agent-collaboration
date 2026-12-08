@@ -597,3 +597,6 @@ async fn facts_the_log_refuses_by_its_own_rules_reach_no_reader_and_are_never_ap
     );
     assert_eq!(durable_numbers(&fixture).await, [1]);
 }
+
+#[path = "durable_publication_registration_test.rs"]
+mod registration;

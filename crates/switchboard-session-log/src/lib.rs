@@ -51,7 +51,7 @@ pub use session_log_probe::SessionLogProbe;
 pub use session_log_store::{
     SessionLogHead, SessionLogStore, SessionLogViewRow, StoredApprovalWait, StoredSessionLogEvent,
 };
-pub use session_rows::SessionLogSessionInput;
+pub use session_rows::{SessionLogSessionInput, SessionRegistrationBinding};
 
 /// The log's file name under the Router's state folder, beside `provider_operations.sqlite`.
 pub const SESSION_LOG_FILE_NAME: &str = "session-log.sqlite";

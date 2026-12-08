@@ -3,7 +3,11 @@
 Colocated unit tests cover publication and replay, owner inbox ordering and
 refusal, inventory metadata, the event hub's node-tap records, durable
 publication through the session log (facts the log refuses reach no reader and
-are never reported applied), the session-log writer's grouping,
+are never reported applied; a Central registration already known before a
+session's first lasting save is bound on its header in that save's own commit,
+read back while the writer is held just after the commit, and a
+workspace-scoped search then finds the session only from its workspace), the
+session-log writer's grouping,
 readiness and health, its settling of an uncertain commit by exact event ids,
 and the draft-journal writer's interval saves, including a late answer for a
 replaced history that must not touch the new history's text, and a journal

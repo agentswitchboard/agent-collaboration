@@ -20,7 +20,7 @@ use switchboard_session_log::{
     SessionLogGroupError, SessionLogGroupMember, SessionLogHead, SessionLogHistoryId,
     SessionLogIdMint, SessionLogKey, SessionLogMemberOutcome, SessionLogRepairReport,
     SessionLogSessionInput, SessionLogStore, SessionLogStoreError, SessionLogTrouble,
-    StoredSessionLogEvent,
+    SessionRegistrationBinding, StoredSessionLogEvent,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
@@ -115,6 +115,8 @@ enum WriterRequest {
         session: SessionLogKey,
         /// Gives the session its log in the same group if it has none.
         ensure: Option<SessionLogSessionInput>,
+        /// Central's registration, recorded on the header in the same group.
+        registration: Option<SessionRegistrationBinding>,
         events: Vec<NewSessionLogEvent>,
         queued_at: ClockInstant,
         reply: oneshot::Sender<Result<SessionLogCommitted, SessionLogCommitFailure>>,
@@ -350,10 +352,28 @@ impl SessionLogWriter {
         oneshot::Receiver<Result<SessionLogCommitted, SessionLogCommitFailure>>,
         SessionLogCommitFailure,
     > {
+        self.submit_events_with_registration(session, ensure, None, events)
+    }
+
+    /// [`Self::submit_events`], recording `registration` on the session's header in the same
+    /// forced save as the events, after `ensure` has given the session its log (D43). A crash
+    /// can then never leave saved events under a header without the workspace Central had
+    /// already registered.
+    pub fn submit_events_with_registration(
+        &self,
+        session: SessionLogKey,
+        ensure: Option<SessionLogSessionInput>,
+        registration: Option<SessionRegistrationBinding>,
+        events: Vec<NewSessionLogEvent>,
+    ) -> Result<
+        oneshot::Receiver<Result<SessionLogCommitted, SessionLogCommitFailure>>,
+        SessionLogCommitFailure,
+    > {
         let (reply, receiver) = oneshot::channel();
         self.queue(WriterRequest::Events {
             session,
             ensure,
+            registration,
             events,
             queued_at: self.clock.monotonic_now(),
             reply,
@@ -629,11 +649,18 @@ impl SessionLogWriterTask {
                 WriterRequest::Events {
                     session,
                     ensure,
+                    registration,
                     events,
                     ..
                 } => {
                     if let Some(input) = ensure {
                         members.push(SessionLogGroupMember::EnsureSession(input.clone()));
+                    }
+                    if let Some(binding) = registration {
+                        members.push(SessionLogGroupMember::BindRegistration {
+                            session_key: session.clone(),
+                            binding: binding.clone(),
+                        });
                     }
                     answer_at.push(members.len());
                     members.push(SessionLogGroupMember::Events {

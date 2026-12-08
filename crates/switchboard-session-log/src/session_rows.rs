@@ -2,6 +2,7 @@
 //! decoding of stored counters. Shared by the store's reads and by every save.
 
 use sqlx::SqliteConnection;
+use workspace_ids::{CentralSessionId, WorkspaceId};
 
 use crate::{SessionLogIdMint, SessionLogKey, SessionLogStoreError};
 
@@ -11,6 +12,36 @@ pub struct SessionLogSessionInput {
     pub session_key: SessionLogKey,
     pub agent_kind: Option<String>,
     pub agent_session_id: Option<String>,
+}
+
+/// Central's registration of a session as its log header records it (D43). `workspace_id` is
+/// `None` for a local-only session, which no remote ticket can read.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionRegistrationBinding {
+    pub central_session_id: CentralSessionId,
+    pub workspace_id: Option<WorkspaceId>,
+}
+
+/// Records `binding` on the session's header inside the caller's transaction; `false` when the
+/// session has no log yet.
+pub(crate) async fn bind_registration_in(
+    connection: &mut SqliteConnection,
+    session_key: &SessionLogKey,
+    binding: &SessionRegistrationBinding,
+    at_ms: i64,
+) -> Result<bool, SessionLogStoreError> {
+    let updated = sqlx::query(
+        "UPDATE session_headers SET central_session_id = ?, workspace_id = ?, updated_at = ? \
+         WHERE session_key = ?",
+    )
+    .bind(binding.central_session_id.as_str())
+    .bind(binding.workspace_id.as_ref().map(WorkspaceId::as_str))
+    .bind(at_ms)
+    .bind(session_key.as_str())
+    .execute(&mut *connection)
+    .await
+    .map_err(SessionLogStoreError::from_sqlx)?;
+    Ok(updated.rows_affected() == 1)
 }
 
 /// Inserts a session's header and first history inside the caller's transaction, unless the

@@ -18,7 +18,10 @@ use crate::{
     schema::{ItemState, TurnState, WaitLocalState, decode_kind},
     search_index::{remove_search_entry, replace_search_entry, searchable_words},
     session_log_probe::SessionLogFaultPoint,
-    session_rows::{SessionLogSessionInput, ensure_session_in, stored_count},
+    session_rows::{
+        SessionLogSessionInput, SessionRegistrationBinding, bind_registration_in,
+        ensure_session_in, stored_count,
+    },
 };
 
 /// The agent's ids and the Router run beside an event's Router ids.
@@ -46,6 +49,12 @@ pub struct NewSessionLogEvent {
 pub enum SessionLogGroupMember {
     /// Gives a session its log and first history if it has none, inside the group's save.
     EnsureSession(SessionLogSessionInput),
+    /// Records Central's registration on the session's header inside the group's save, so the
+    /// header carries its workspace in the same commit as the events after it (D43).
+    BindRegistration {
+        session_key: SessionLogKey,
+        binding: SessionRegistrationBinding,
+    },
     Events {
         session_key: SessionLogKey,
         events: Vec<NewSessionLogEvent>,
@@ -64,6 +73,10 @@ pub struct SavedSessionLogEvent {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SessionLogMemberOutcome {
     SessionEnsured,
+    /// `bound` is `false` when the session had no log to bind.
+    RegistrationBound {
+        bound: bool,
+    },
     EventsSaved {
         history_id: SessionLogHistoryId,
         events: Vec<SavedSessionLogEvent>,
@@ -162,6 +175,14 @@ pub(crate) async fn commit_group(
                     .map_err(SessionLogGroupError::NotSaved)?;
                 SessionLogMemberOutcome::SessionEnsured
             }
+            SessionLogGroupMember::BindRegistration {
+                session_key,
+                binding,
+            } => SessionLogMemberOutcome::RegistrationBound {
+                bound: bind_registration_in(&mut transaction, session_key, binding, at_ms)
+                    .await
+                    .map_err(SessionLogGroupError::NotSaved)?,
+            },
             SessionLogGroupMember::Events {
                 session_key,
                 events,

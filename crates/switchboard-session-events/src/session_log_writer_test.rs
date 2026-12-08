@@ -171,6 +171,7 @@ fn events_request(session: &SessionLogKey, events: Vec<NewSessionLogEvent>) -> W
     WriterRequest::Events {
         session: session.clone(),
         ensure: None,
+        registration: None,
         events,
         queued_at: manual_clock().monotonic_now(),
         reply: oneshot::channel().0,

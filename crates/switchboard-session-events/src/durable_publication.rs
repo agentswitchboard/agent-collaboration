@@ -16,7 +16,7 @@ use std::{
 use router_clock::RuntimeClock;
 use switchboard_session_log::{
     PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord, SessionLogEventRefusal,
-    SessionLogKey, SessionLogSessionInput, StoredSessionLogEvent,
+    SessionLogKey, SessionLogSessionInput, SessionRegistrationBinding, StoredSessionLogEvent,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -70,10 +70,16 @@ pub struct DurablePublisher {
 
 /// Binds Central's registration to the session's log header once Central has registered it
 /// (D43); a local-only session has none and stays invisible to remote readers.
+///
+/// A registration already found rides the next save of lasting facts, so the header gets its
+/// workspace in the same commit as those events; the lookup after a batch reaches its readers
+/// binds a header whose session registered after its first save.
 pub struct RegistrationLookup {
     hub: std::sync::Weak<crate::ProviderSessionEventHub>,
     session: message_board::SessionRef,
     bound: std::sync::atomic::AtomicBool,
+    /// Central's registration once a lookup has found it.
+    known: Mutex<Option<SessionRegistrationBinding>>,
 }
 
 impl RegistrationLookup {
@@ -86,7 +92,25 @@ impl RegistrationLookup {
             hub,
             session,
             bound: std::sync::atomic::AtomicBool::new(false),
+            known: Mutex::default(),
         }
+    }
+
+    /// The registration a save should record on the header: known and not yet bound.
+    fn for_next_save(&self) -> Option<SessionRegistrationBinding> {
+        if self.bound.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        self.known
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A save that carried the registration committed: its group gave the session its header
+    /// and bound it in the same transaction.
+    fn bound_by_save(&self) {
+        self.bound.store(true, std::sync::atomic::Ordering::Release);
     }
 
     async fn bind_once(&self, writer: &SessionLogWriter, key: &SessionLogKey) {
@@ -101,6 +125,11 @@ impl RegistrationLookup {
         else {
             return;
         };
+        *self.known.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(SessionRegistrationBinding {
+                central_session_id: central_session_id.clone(),
+                workspace_id: Some(workspace_id.clone()),
+            });
         if matches!(
             writer
                 .bind_registration(key, &central_session_id, Some(&workspace_id))
@@ -239,13 +268,18 @@ impl DurablePublisher {
                         )
                     })
                     .collect::<Vec<_>>();
+                // A registration already found is recorded on the header in this same save, so
+                // these events never commit under a header without its workspace (D43).
+                let registration = self.registration.for_next_save();
+                let carries_registration = registration.is_some();
                 writer
-                    .submit_events(
+                    .submit_events_with_registration(
                         self.session.session_key.clone(),
                         Some(self.session.clone()),
+                        registration,
                         events,
                     )
-                    .map(|receipt| Some((receipt, records)))
+                    .map(|receipt| Some((receipt, records, carries_registration)))
             }
             Some(_) | None => Ok(None),
         };
@@ -254,8 +288,13 @@ impl DurablePublisher {
         async move {
             let durable = match save {
                 Ok(None) => Ok(None),
-                Ok(Some((receipt, records))) => match receipt.await {
-                    Ok(Ok(committed)) => Ok(Some(stored_events(&committed, records))),
+                Ok(Some((receipt, records, carries_registration))) => match receipt.await {
+                    Ok(Ok(committed)) => {
+                        if carries_registration {
+                            registration.bound_by_save();
+                        }
+                        Ok(Some(stored_events(&committed, records)))
+                    }
                     Ok(Err(SessionLogCommitFailure::Refused(refusal))) => {
                         Err(BatchNotSaved::LogRefused(refusal))
                     }
@@ -301,10 +340,11 @@ impl DurablePublisher {
             let offered = context.offer(publication).await;
             let _next = turn.done.send(());
             let outcome = context.settle_commit(stamp, durable_end, offered).await;
-            // Central's registration is bound to the session's log header (D43) only after the
-            // batch has reached its readers and released the next batch: that write takes the
-            // log's store, and a batch that saves nothing (a settings change before any turn)
-            // must not wait on it to be seen.
+            // The fallback for a session Central registered after its first save: its lookup
+            // and header write run only after the batch has reached its readers and released
+            // the next batch, so a batch that saves nothing (a settings change before any turn)
+            // never waits on them. It also finds the registration the next save carries, and
+            // does nothing once a save has bound the header.
             if let Some(writer) = &context.writer {
                 registration.bind_once(writer, &context.session).await;
             }

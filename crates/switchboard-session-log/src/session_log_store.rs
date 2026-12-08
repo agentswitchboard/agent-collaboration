@@ -20,7 +20,8 @@ use crate::{
         self, SaveScope, SessionLogGroupError, SessionLogGroupMember, SessionLogMemberOutcome,
     },
     session_rows::{
-        SessionLogSessionInput, ensure_session_in, insert_history, stored_count, stored_flag,
+        SessionLogSessionInput, SessionRegistrationBinding, bind_registration_in,
+        ensure_session_in, insert_history, stored_count, stored_flag,
     },
 };
 
@@ -140,18 +141,16 @@ impl SessionLogStore {
         workspace_id: Option<&WorkspaceId>,
         at_ms: i64,
     ) -> Result<bool, SessionLogStoreError> {
-        let updated = sqlx::query(
-            "UPDATE session_headers SET central_session_id = ?, workspace_id = ?, updated_at = ? \
-             WHERE session_key = ?",
+        bind_registration_in(
+            &mut self.connection,
+            session_key,
+            &SessionRegistrationBinding {
+                central_session_id: central_session_id.clone(),
+                workspace_id: workspace_id.cloned(),
+            },
+            at_ms,
         )
-        .bind(central_session_id.as_str())
-        .bind(workspace_id.map(WorkspaceId::as_str))
-        .bind(at_ms)
-        .bind(session_key.as_str())
-        .execute(&mut self.connection)
         .await
-        .map_err(SessionLogStoreError::from_sqlx)?;
-        Ok(updated.rows_affected() == 1)
     }
 
     /// Starts a new history for a session whose history the agent replaced. The old history's
