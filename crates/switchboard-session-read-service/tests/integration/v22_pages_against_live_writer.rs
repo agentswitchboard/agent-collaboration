@@ -9,12 +9,12 @@ use std::time::Duration;
 use hegel::generators as gs;
 use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowEnd, FollowFrame, FollowRequest, FollowStart, PageBody,
-    PageRequest, PageResponse, PageSelector, ReadContractVersion, SessionCallResponse,
+    PageEdge, PageRequest, PageResponse, PageSelector, ReadContractVersion, SessionCallResponse,
     SessionPosition, SessionReadEnding, StartAgainReason,
 };
 use switchboard_session_events::{LivePartKind, LiveTextAddition};
 use switchboard_session_log::SessionLogEventPayload;
-use switchboard_session_payloads::{ItemOrder, SessionEventPayload};
+use switchboard_session_payloads::{Item, ItemOrder, SessionEventPayload};
 use switchboard_session_ports::{FollowFrames, SessionReadPort, VerifiedReadPrincipal};
 use switchboard_session_read_service::{ReadConnection, ReadFollow};
 
@@ -171,12 +171,60 @@ struct HeldPin {
 /// Draft text pieces start with this, so a page holding any of it is caught.
 const DRAFT_MARK: &str = "dtxt";
 
+/// The harder outcomes a run reached, each counted only after its assertions passed.
+#[derive(Clone, Copy, Debug, Default)]
+struct Reach {
+    /// A pin of a replaced history, reread: `StartAgain { HistoryReplaced }`.
+    stale_reread_after_replacement: usize,
+    /// A follow from a pin of a replaced history: ends `StartAgain { HistoryReplaced }`.
+    stale_follow_after_replacement: usize,
+    /// A pin from before a restart, reread: `StartAgain { PinExpired }`.
+    gone_pin_after_restart: usize,
+    /// A follow from a saved position from before a restart: exactly the model's later events.
+    saved_resume_after_restart: usize,
+    /// A reader that applied strictly fewer events than were offered resumes with exactly the
+    /// rest.
+    lagging_apply: usize,
+    /// A pin's page walked by its older cursor at least once, each page read twice alike, the
+    /// whole equal to the pin's page and the model.
+    cursor_walks: usize,
+}
+
+impl Reach {
+    /// Every drawn step of a kind reached its own outcome.
+    fn assert_covers(&self, steps: &[Step]) {
+        let drawn = |kind: fn(&Step) -> bool| steps.iter().filter(|step| kind(step)).count();
+        let replacements = drawn(|step| matches!(step, Step::ReplaceHistory));
+        let restarts = drawn(|step| matches!(step, Step::Restart));
+        assert!(
+            self.stale_reread_after_replacement >= replacements
+                && self.stale_follow_after_replacement >= replacements,
+            "each replacement reached its stale reread and follow: {self:?} for {replacements}"
+        );
+        assert!(
+            self.gone_pin_after_restart >= restarts && self.saved_resume_after_restart >= restarts,
+            "each restart reached its gone pin and saved resume: {self:?} for {restarts}"
+        );
+        assert_eq!(
+            self.lagging_apply,
+            drawn(|step| matches!(step, Step::ResumeApplied(..))),
+            "each resume applied strictly less than it was offered"
+        );
+        assert_eq!(
+            self.cursor_walks,
+            drawn(|step| matches!(step, Step::Reread(_))),
+            "each reread walked a page by a real cursor"
+        );
+    }
+}
+
 /// Against the model: a page under pin N equals the model as of N and reads identically while
-/// later saves and drafts arrive, never holds draft text; a follow from it sends exactly the
-/// model's events after N, each once and in order, with nothing after the last (a save racing
-/// its join included); a fresh baseline is the model's latest view; a reader that resumes from
-/// what it applied gets exactly the rest; a replaced history or a restart starts old pins again
-/// while a saved position outlives the restart. Every drawn step acts.
+/// later saves and drafts arrive, never holds draft text, and walks by its cursor to the same
+/// items; a follow from it sends exactly the model's events after N, each once and in order,
+/// with nothing after the last (a save racing its join included); a fresh baseline is the
+/// model's latest view; a reader that applied strictly less than it was offered resumes with
+/// exactly the rest; a replaced history or a restart starts old pins again while a saved
+/// position outlives the restart. Every drawn step acts and reaches its outcome.
 #[hegel::test(test_cases = 25)]
 fn pages_and_follows_agree_with_an_independent_saved_event_model(case: hegel::TestCase) {
     let steps: Vec<Step> = (0..case.draw(gs::integers::<u8>().min_value(4).max_value(24)))
@@ -206,6 +254,51 @@ fn pages_and_follows_agree_with_an_independent_saved_event_model(case: hegel::Te
         .block_on(Schedule::run(steps));
 }
 
+/// One fixed schedule reaches every harder outcome at least once, whatever the generator draws.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fixed_schedule_reaches_every_harder_outcome() {
+    let reach = Schedule::run(vec![
+        Step::Save,
+        Step::Draft,
+        Step::Save,
+        Step::Pin,
+        Step::Correct(0),
+        Step::Reread(3),
+        Step::ResumeApplied(0, 0),
+        Step::ResumeApplied(1, 7),
+        Step::Follow(1),
+        Step::Restart,
+        Step::Follow(0),
+        Step::Reread(0),
+        Step::SaveDuringJoin(2),
+        Step::FinishDraft,
+        Step::ReplaceHistory,
+        Step::Reread(5),
+        Step::Follow(2),
+        Step::Baseline,
+    ])
+    .await;
+    for (outcome, count) in [
+        (
+            "stale reread after replacement",
+            reach.stale_reread_after_replacement,
+        ),
+        (
+            "stale follow after replacement",
+            reach.stale_follow_after_replacement,
+        ),
+        ("gone pin after restart", reach.gone_pin_after_restart),
+        (
+            "saved resume after restart",
+            reach.saved_resume_after_restart,
+        ),
+        ("strictly lagging apply", reach.lagging_apply),
+        ("cursor walk", reach.cursor_walks),
+    ] {
+        assert!(count >= 1, "{outcome} was reached and asserted: {reach:?}");
+    }
+}
+
 /// One run of a generated schedule against the real writer and the model.
 struct Schedule {
     /// Taken only while a restart replaces it.
@@ -220,10 +313,11 @@ struct Schedule {
     drafting: (String, u64),
     draft_len: usize,
     pins: Vec<HeldPin>,
+    reach: Reach,
 }
 
 impl Schedule {
-    async fn run(steps: Vec<Step>) {
+    async fn run(steps: Vec<Step>) -> Reach {
         let rig = Rig::open().await;
         let a = workspace(1);
         let reader = ticket_reader(person(2), &[&a]);
@@ -238,15 +332,21 @@ impl Schedule {
             drafting: (String::new(), 0),
             draft_len: 0,
             pins: Vec::new(),
+            reach: Reach::default(),
         };
         schedule.open_drafting().await;
-        let drawn = steps.len();
         let mut acted = 0;
-        for step in steps {
-            schedule.act(step).await;
+        for step in &steps {
+            schedule.act(*step).await;
             acted += 1;
         }
-        assert_eq!(acted, drawn, "every drawn step acted; none was skipped");
+        assert_eq!(
+            acted,
+            steps.len(),
+            "every drawn step acted; none was skipped"
+        );
+        schedule.reach.assert_covers(&steps);
+        schedule.reach
     }
 
     fn rig(&self) -> &Rig {
@@ -426,8 +526,90 @@ impl Schedule {
         }
     }
 
+    /// Rereads a held pin, then walks a live pin's page by its cursor.
     async fn reread(&mut self, pick: u8) {
         let index = self.pick_pin(pick).await;
+        self.check_reread(index).await;
+        self.cursor_walk(pick).await;
+    }
+
+    /// A held pin of the current run and history with at least two items, so a page smaller than
+    /// it has a real older cursor; one is taken when none is held.
+    async fn live_pin_with_two_items(&mut self, pick: u8) -> usize {
+        let live: Vec<usize> = (0..self.pins.len())
+            .filter(|index| {
+                let held = &self.pins[*index];
+                !held.pin_gone && !held.history_replaced && held.page.items.len() >= 2
+            })
+            .collect();
+        if !live.is_empty() {
+            return live[usize::from(pick) % live.len()];
+        }
+        while self.model.as_of(self.model.head()).len() < 2 {
+            self.save_finished("saved").await;
+        }
+        self.take_pin().await
+    }
+
+    /// Walks a live pin's page a few items at a time by its older cursor, asking for every page
+    /// twice: each answer repeats exactly, at least one real cursor is followed, and the walk
+    /// together is the pin's page and the model as of its event.
+    async fn cursor_walk(&mut self, pick: u8) {
+        let index = self.live_pin_with_two_items(pick).await;
+        let held = &self.pins[index];
+        let connection = held.connection.as_ref().expect("a live pin's connection");
+        let size = 1 + usize::from(pick) % (held.page.items.len() - 1);
+        let request = |before: ItemOrder| PageRequest {
+            address: self.session.address.clone(),
+            selector: PageSelector::OlderThan {
+                pin_id: held.page.pin_id.clone(),
+                before,
+            },
+            limit: limit(u32::try_from(size).expect("size")),
+            max_bytes: limit(1 << 22),
+            read_version: ReadContractVersion::FIRST,
+        };
+        let mut before = ItemOrder::from(u64::MAX >> 1);
+        let mut walked: Vec<Item> = Vec::new();
+        let mut cursors = 0;
+        for _ in 0..=held.page.items.len() {
+            let first = body_of(connection.page(&self.reader, request(before)).await);
+            let again = body_of(connection.page(&self.reader, request(before)).await);
+            assert_eq!(
+                again, first,
+                "the same cursor under the same pin reads the same page"
+            );
+            assert_eq!(first.as_of, held.page.as_of);
+            assert!(first.items.len() <= size, "a page keeps to its limit");
+            // Each older page goes before what was walked so far.
+            let mut older = first.items;
+            older.append(&mut walked);
+            walked = older;
+            match first.older {
+                PageEdge::More { from } => {
+                    before = from;
+                    cursors += 1;
+                }
+                PageEdge::Exhausted => break,
+            }
+        }
+        assert!(
+            cursors >= 1,
+            "a page of {size} under {} items has a real cursor",
+            held.page.items.len()
+        );
+        assert_eq!(walked, held.page.items, "the walk is the pin's page");
+        assert_eq!(
+            page_view(&walked),
+            self.model.as_of(held.page.as_of.get()),
+            "and the model as of its event"
+        );
+        self.reach.cursor_walks += 1;
+    }
+
+    /// Rereads a held pin by its standing: gone after a restart, of a replaced history, or the
+    /// same page again.
+    async fn check_reread(&mut self, index: usize) {
         let held = &self.pins[index];
         let fresh;
         let connection = match &held.connection {
@@ -449,8 +631,10 @@ impl Schedule {
         if held.pin_gone {
             // Pins are memory-only: one from an ended run is gone, whatever its history.
             assert_eq!(reply, start_again(StartAgainReason::PinExpired));
+            self.reach.gone_pin_after_restart += 1;
         } else if held.history_replaced {
             assert_eq!(reply, start_again(StartAgainReason::HistoryReplaced));
+            self.reach.stale_reread_after_replacement += 1;
         } else {
             let again = body_of(reply);
             assert_eq!(again.as_of, held.page.as_of);
@@ -463,6 +647,13 @@ impl Schedule {
 
     async fn follow(&mut self, pick: u8) {
         let index = self.pick_pin(pick).await;
+        self.check_follow(index).await;
+    }
+
+    /// Follows from a held pin's saved position by its standing: a replaced history starts
+    /// again; otherwise exactly the model's later events come, whether or not the pin itself
+    /// outlived a restart.
+    async fn check_follow(&mut self, index: usize) {
         let mut follow = self.follow_pin(index, self.after_pin(index)).await;
         if self.pins[index].history_replaced {
             assert!(matches!(
@@ -478,11 +669,15 @@ impl Schedule {
                     ..
                 })
             ));
+            self.reach.stale_follow_after_replacement += 1;
             return;
         }
         // A saved position is honoured whether or not its pin outlived a restart.
         let expected = self.model.after(self.pins[index].page.as_of.get());
         self.expect_exactly(&mut follow, expected).await;
+        if self.pins[index].pin_gone {
+            self.reach.saved_resume_after_restart += 1;
+        }
     }
 
     /// A held pin of the current history: a pin of a replaced history cannot be followed, so a
@@ -547,13 +742,16 @@ impl Schedule {
         self.save_finished("offered").await;
         let after = self.pins[index].page.as_of.get();
         let expected = self.model.after(after);
-        let applied_count = usize::from(applied) % (expected.len() + 1);
+        // At least the two saves above are offered; the screen applies strictly fewer.
+        let applied_count = usize::from(applied) % expected.len();
         let offered = expected.len().min(applied_count + 2);
+        assert!(
+            applied_count < offered,
+            "{applied_count} applied of {offered}"
+        );
         let mut first = self.follow_pin(index, self.after_pin(index)).await;
-        let offered_events = match expected.get(offered.saturating_sub(1)) {
-            Some((through, _)) => saved_events_through(self.rig(), &mut first, *through).await,
-            None => Vec::new(),
-        };
+        let offered_events =
+            saved_events_through(self.rig(), &mut first, expected[offered - 1].0).await;
         assert_eq!(offered_events, expected[..offered]);
         // The link drops; the reader's screen holds only what it applied.
         drop(first);
@@ -574,6 +772,7 @@ impl Schedule {
             .await;
         let rest = self.model.after(resume_after);
         self.expect_exactly(&mut resumed, rest).await;
+        self.reach.lagging_apply += 1;
     }
 
     async fn finish_draft(&mut self) {
@@ -599,7 +798,10 @@ impl Schedule {
         self.open_drafting().await;
     }
 
+    /// Replaces the history under a pin of this run taken just before, then rereads and follows
+    /// from that pin: both start again.
     async fn replace_history(&mut self) {
+        let stale = self.take_pin().await;
         self.rig()
             .writer
             .replace_history(&self.session.key, false)
@@ -611,9 +813,14 @@ impl Schedule {
         self.model = SavedModel::default();
         self.finished.clear();
         self.open_drafting().await;
+        self.check_reread(stale).await;
+        self.check_follow(stale).await;
     }
 
+    /// Restarts the Router under a pin taken just before, then rereads it (gone) and follows
+    /// from its saved position (exactly the rest).
     async fn restart(&mut self) {
+        let survivor = self.take_pin().await;
         for pin in &mut self.pins {
             pin.connection = None;
             pin.pin_gone = true;
@@ -625,5 +832,7 @@ impl Schedule {
         let head = self.model.head() + 1;
         self.model.events.push((head, place, String::new()));
         self.open_drafting().await;
+        self.check_reread(survivor).await;
+        self.check_follow(survivor).await;
     }
 }

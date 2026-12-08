@@ -377,6 +377,22 @@ impl FollowRun {
 
 /// The frame of a saved event a reader is sent: only an event that carries an item has a
 /// published wire form; the log's own turn and wait events advance the position silently.
+/// The item a saved event ends or replaces: its finish, interruption or correction.
+fn item_ended_or_replaced(payload: &SessionLogEventPayload) -> Option<&ItemId> {
+    match payload {
+        SessionLogEventPayload::ItemFinished { item }
+        | SessionLogEventPayload::ItemInterrupted { item }
+        | SessionLogEventPayload::ItemCorrected { item } => Some(&item.id),
+        SessionLogEventPayload::ItemOpened { .. }
+        | SessionLogEventPayload::ApprovalWaitOpened { .. }
+        | SessionLogEventPayload::ApprovalWaitClosed { .. }
+        | SessionLogEventPayload::TurnStarted { .. }
+        | SessionLogEventPayload::TurnEnded { .. }
+        | SessionLogEventPayload::TurnInterrupted { .. }
+        | SessionLogEventPayload::Refilled { .. } => None,
+    }
+}
+
 fn event_frame(
     history_id: &HistoryId,
     event_number: u64,
@@ -492,8 +508,10 @@ impl LivePump {
                 if event.event_number <= self.last_saved {
                     return true;
                 }
-                // Text of this event's item told before it reaches the reader before it.
-                if let Some(item_id) = event.record.payload.item_id()
+                // Text told before an item's finish, interruption or correction reaches the
+                // reader before that event. Other records naming the item, such as its approval
+                // waits, leave the item open and its text on the send deadline.
+                if let Some(item_id) = item_ended_or_replaced(&event.record.payload)
                     && !self.send_item(&item_id.clone())
                 {
                     return false;

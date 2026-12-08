@@ -11,8 +11,9 @@
 //! dropped and the next send starts further on, so a reader sees a gap and keeps the latest
 //! window. Its finish carries the whole body.
 //!
-//! Text waits for the one send deadline, or for its own item's saved event or close; another
-//! item's saved event never sends it early.
+//! Text waits for the one send deadline, or for its own item's finish, interruption,
+//! correction or part close. Another item's saved event, and a record that names the item but
+//! leaves it open (an approval wait), never send it early.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

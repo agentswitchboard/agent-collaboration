@@ -3,8 +3,8 @@
 //! page while text arrives before, inside and after its join. Both rebuild exactly the source
 //! text under the right item and part, the page never shows text in progress, and the finish
 //! carries the whole body. A running tool's output keeps its newest 16 KiB, for a reader
-//! attached throughout and one joining after the cap. Saves of other items never send an open
-//! part's text ahead of its cadence.
+//! attached throughout and one joining after the cap. Saves of other items, and approval waits
+//! naming the still-open item, never send an open part's text ahead of its cadence.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,16 +12,18 @@ use std::time::Duration;
 use switchboard_session_calls::{
     FollowFrame, FollowRequest, FollowStart, ReadContractVersion, SessionPosition,
 };
-use switchboard_session_events::{LivePartKind, LiveTextAddition, LiveTextRefusal};
-use switchboard_session_log::SessionLogEventPayload;
+use switchboard_session_events::{
+    ApprovalWaitRecord, LivePartKind, LiveTextAddition, LiveTextRefusal,
+};
+use switchboard_session_log::{SessionLogEventPayload, SessionLogSessionInput};
 use switchboard_session_payloads::{ItemId, PartId, SessionEventPayload};
 use switchboard_session_ports::{SessionReadPort, VerifiedReadPrincipal};
 use switchboard_session_read_service::{ReadConnection, ReadFollow};
 use workspace_ids::HistoryId;
 
 use crate::support::{
-    Rig, TestSession, body_of, finished, limit, newest_page, next_stepping_clock, person, reply,
-    text_of, ticket_reader, workspace,
+    RUN, Rig, TestSession, body_of, finished, limit, newest_page, next_stepping_clock,
+    next_within_turns, person, reply, text_of, ticket_reader, workspace,
 };
 
 const STEP: Duration = Duration::from_millis(100);
@@ -487,5 +489,115 @@ async fn saves_of_other_items_never_send_an_open_parts_text_ahead_of_its_cadence
         "about ten sends in one second, not one per unrelated save: {} sends, {unrelated_saves} \
          unrelated saves",
         view.additions
+    );
+}
+
+/// Scheduler turns a stream gets to say something it has ready.
+const PROMPT_TURNS: usize = 64;
+
+#[tokio::test]
+async fn an_approval_wait_for_the_open_item_never_sends_its_text_ahead_of_its_cadence() {
+    let rig = Rig::open().await;
+    let a = workspace(1);
+    let reader = ticket_reader(person(2), &[&a]);
+    let session = rig.add_session("waiting", Some(&a), true).await;
+    let opened = rig
+        .save(
+            &session,
+            SessionLogEventPayload::ItemOpened {
+                item: reply("reply", 1, ""),
+            },
+        )
+        .await;
+    rig.writer
+        .begin_live_part(
+            &session.key,
+            &"reply".parse().expect("item"),
+            &"text".parse().expect("part"),
+            LivePartKind::Text,
+            1,
+        )
+        .expect("part");
+    let connection = rig.connect();
+    let page = body_of(newest_page(&connection, &reader, &session, 5).await);
+    let mut follow = follow_after(&connection, &reader, &session, page.history_id, opened).await;
+    let mut view = Rebuilt::new(None);
+    // The part was already open, empty, when this reader joined.
+    view.apply(
+        next_within_turns(&mut follow, PROMPT_TURNS)
+            .await
+            .expect("the join's open text"),
+    );
+    assert_eq!((view.open_texts, view.text.as_str()), (1, ""));
+    let mut teller = Teller {
+        rig: &rig,
+        session: &session,
+        told: String::new(),
+    };
+    teller.tell("Hel");
+    assert_eq!(
+        next_within_turns(&mut follow, PROMPT_TURNS).await,
+        None,
+        "told text waits for its send deadline"
+    );
+
+    // The item is still open while it waits for an approval: the wait records name it, and
+    // neither sends its waiting text before the deadline.
+    let wait = || ApprovalWaitRecord {
+        private_ref: "wait-ref-reply".to_owned(),
+        turn_id: Some("turn-1".parse().expect("turn")),
+        item_id: Some("reply".parse().expect("item")),
+    };
+    let input = SessionLogSessionInput {
+        session_key: session.key.clone(),
+        agent_kind: None,
+        agent_session_id: None,
+    };
+    rig.writer
+        .force_wait_open(input, wait(), RUN.to_owned())
+        .await
+        .expect("wait opened");
+    assert_eq!(
+        next_within_turns(&mut follow, PROMPT_TURNS).await,
+        None,
+        "a wait opened for the open item sends nothing early"
+    );
+    rig.writer
+        .record_wait_closed(wait())
+        .await
+        .expect("wait closed");
+    assert_eq!(
+        next_within_turns(&mut follow, PROMPT_TURNS).await,
+        None,
+        "a wait closed for the open item sends nothing early"
+    );
+
+    // At the deadline the waiting text is sent, once, from where the reader stands.
+    rig.clock.advance(STEP).expect("advance");
+    let sent = next_within_turns(&mut follow, PROMPT_TURNS)
+        .await
+        .expect("the text is sent at its deadline");
+    assert!(
+        matches!(&sent, FollowFrame::TextAddition { from_byte: 0, text, .. } if text == "Hel"),
+        "{sent:?}"
+    );
+    view.apply(sent);
+
+    teller.tell("lo");
+    let source = teller.told.clone();
+    let finish = rig
+        .save(
+            &session,
+            SessionLogEventPayload::ItemFinished {
+                item: reply("reply", 1, &source),
+            },
+        )
+        .await;
+    view.until(&mut follow, &rig, finish).await;
+    assert_eq!(view.text, source);
+    assert_eq!(view.finished_body.as_deref(), Some(source.as_str()));
+    assert_eq!(
+        view.additions, 2,
+        "one send at the deadline, one at the finish"
     );
 }

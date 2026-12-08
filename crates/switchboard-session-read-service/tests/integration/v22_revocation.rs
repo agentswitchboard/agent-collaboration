@@ -1,7 +1,9 @@
 //! V22 (S14-02): the multi-fence release barrier, under each of the four advances. A
-//! workspace's epoch or allowance advance cuts that workspace's idle follow, queued frames and
-//! prepared replies, a multi-workspace search included even where the revoked workspace had no
-//! hit, and leaves another workspace's untouched. A ticket-wide person or organization advance
+//! workspace's epoch or allowance advance cuts that workspace's idle follow (shown to have
+//! nothing to send before the advance), a follow whose event is shown held at release before
+//! the advance, and prepared replies, a multi-workspace search included even where the revoked
+//! workspace had no hit, and leaves another workspace's untouched: its event held at the same
+//! barrier is sent. A ticket-wide person or organization advance
 //! cuts every workspace read under the old ticket. A ticket renewed concurrently reads on. An
 //! advance between a follow's admission and the start of its stream still ends it at once.
 
@@ -9,10 +11,11 @@ use std::sync::Arc;
 
 use switchboard_session_calls::{
     FollowEnd, FollowFrame, FollowStart, ReadContractVersion, SearchRequest, SearchResponse,
-    SearchSelector, SessionCallResponse, SessionReadEnding,
+    SearchSelector, SessionCallResponse, SessionPosition, SessionReadEnding,
 };
+use switchboard_session_payloads::SessionEventPayload;
 use switchboard_session_ports::{
-    SessionReadPort, TicketAuthorityFloors, VerifiedReadPrincipal,
+    FollowFrames, SessionReadPort, TicketAuthorityFloors, VerifiedReadPrincipal,
     test_support::{read_grant, workspace_ticket_reader},
 };
 use switchboard_session_read_service::{ReadConnection, ReadFollow};
@@ -20,7 +23,7 @@ use workspace_ids::{MachineId, WorkspaceId};
 
 use crate::support::{
     FLOORS, Rig, TestSession, body_of, finished, limit, newest_page, next_within_turns, person,
-    ticket_reader, workspace,
+    text_of, ticket_reader, workspace,
 };
 use crate::v22_pages_against_live_writer::{follow_from, saved_events_through};
 
@@ -143,23 +146,58 @@ impl Advance {
     }
 }
 
+/// Takes a follow's next frame on its own task, so the frame can wait at the release barrier
+/// while the test moves on; the follow comes back with it.
+fn spawn_next_frame(
+    mut follow: ReadFollow,
+) -> tokio::task::JoinHandle<(Option<FollowFrame>, ReadFollow)> {
+    tokio::spawn(async move {
+        let frame = follow.next_frame().await;
+        (frame, follow)
+    })
+}
+
+/// The saved event number and item text a frame carries, if it is a saved event.
+fn saved_event(frame: Option<&FollowFrame>) -> Option<(u64, String)> {
+    match frame {
+        Some(FollowFrame::Event {
+            position: SessionPosition::SavedHistory { event, .. },
+            record,
+            ..
+        }) => {
+            let SessionEventPayload::Item { item } = &record.payload;
+            Some((event.get(), text_of(item).to_owned()))
+        }
+        _ => None,
+    }
+}
+
 async fn release_barrier_matrix(advance: Advance) {
     let rig = Rig::open().await;
     let (a, b) = (workspace(1), workspace(2));
     let old = ticket_reader(person(2), &[&a, &b]);
     let renewed = advance.renewed(&a, &b);
+    let quiet_a = rig.add_session("quiet-a", Some(&a), true).await;
     let in_a = rig.add_session("in-a", Some(&a), true).await;
     let in_b = rig.add_session("in-b", Some(&b), true).await;
+    rig.save(&quiet_a, finished("q1", 1, "nothing after this"))
+        .await;
     rig.save(&in_a, finished("a1", 1, "dunlin in a")).await;
     rig.save(&in_b, finished("b1", 1, "dunlin in b")).await;
     rig.save(&in_b, finished("b2", 2, "plover only in b")).await;
     let connection = Arc::new(rig.connect());
-    let mut idle_a = live_follow(&connection, &old, &in_a).await;
-    let mut queued_a = live_follow(&connection, &old, &in_a).await;
-    let mut follow_b = live_follow(&connection, &old, &in_b).await;
-    // A frame of each workspace is queued, not yet taken, when the advance lands.
+    // The idle follow is on a session nothing is saved to after it joins: it has no frame
+    // queued or waiting when the advance lands.
+    let mut idle_a = live_follow(&connection, &old, &quiet_a).await;
+    let queued_a = live_follow(&connection, &old, &in_a).await;
+    let follow_b = live_follow(&connection, &old, &in_b).await;
     let queued_a_event = rig.save(&in_a, finished("a2", 2, "queued a")).await;
     let queued_b_event = rig.save(&in_b, finished("b3", 3, "queued b")).await;
+    let idle_before = next_within_turns(&mut idle_a, PROMPT_TURNS).await;
+    assert_eq!(
+        idle_before, None,
+        "{advance:?}: the idle A follow has nothing to send before the advance"
+    );
 
     // Every reply below is prepared before the advance and waits at the barrier.
     let held = rig.gate.release_hold().hold().await;
@@ -179,7 +217,12 @@ async fn release_barrier_matrix(advance: Advance) {
     let old_search_b_only = spawn_search(&old, "plover");
     let renewed_page_a = spawn_page(&renewed, &in_a);
     let renewed_search = spawn_search(&renewed, "plover");
-    rig.gate.release_hold().until_waiting(6).await;
+    // Each follow takes its queued saved event off its queue and offers it for release: the
+    // frame is prepared and held at the barrier. Eight waiters are the six replies above and
+    // these two frames; the idle follow is not asked for a frame here.
+    let queued_a_next = spawn_next_frame(queued_a);
+    let follow_b_next = spawn_next_frame(follow_b);
+    rig.gate.release_hold().until_waiting(8).await;
     advance.apply(&rig, &a);
     drop(held);
 
@@ -232,27 +275,38 @@ async fn release_barrier_matrix(advance: Advance) {
     let idle = next_within_turns(&mut idle_a, PROMPT_TURNS).await;
     assert!(
         refused_end(idle.as_ref()),
-        "{advance:?}: idle A ends at once: {idle:?}"
+        "{advance:?}: idle A ends at once, with no new event: {idle:?}"
     );
-    let queued = next_within_turns(&mut queued_a, PROMPT_TURNS).await;
+    assert_eq!(idle_a.next_frame().await, None, "nothing follows its end");
+
+    let (queued, mut queued_a) = queued_a_next.await.expect("task");
     assert!(
         refused_end(queued.as_ref()),
-        "{advance:?}: queued A event {queued_a_event} is not released: {queued:?}"
+        "{advance:?}: queued A event {queued_a_event}, held at release, is not sent: {queued:?}"
     );
+    assert_eq!(
+        queued_a.next_frame().await,
+        None,
+        "{advance:?}: the held A event never comes after the end"
+    );
+
+    let (b_frame, mut follow_b) = follow_b_next.await.expect("task");
     if advance.ticket_wide() {
-        let b = next_within_turns(&mut follow_b, PROMPT_TURNS).await;
         assert!(
-            refused_end(b.as_ref()),
-            "{advance:?}: B's queued event is cut too: {b:?}"
+            refused_end(b_frame.as_ref()),
+            "{advance:?}: B's held event is cut too: {b_frame:?}"
         );
+        assert_eq!(follow_b.next_frame().await, None);
     } else {
+        assert_eq!(
+            saved_event(b_frame.as_ref()),
+            Some((queued_b_event, "queued b".to_owned())),
+            "{advance:?}: B's event, held at the same barrier, is sent"
+        );
         let later_b = rig.save(&in_b, finished("b4", 4, "still flowing")).await;
         assert_eq!(
             saved_events_through(&rig, &mut follow_b, later_b).await,
-            vec![
-                (queued_b_event, "queued b".to_owned()),
-                (later_b, "still flowing".to_owned())
-            ],
+            vec![(later_b, "still flowing".to_owned())],
             "{advance:?}: the same person's B follow is uninterrupted"
         );
     }
