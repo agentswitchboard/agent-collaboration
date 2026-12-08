@@ -1,0 +1,170 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT approval_id, workspace_id, requester_person_id, requester_org_revision, requester_person_revision, state, resolution_reason, decided_by_person_id, decided_at, expires_at, detail_json, created_at, updated_at\nFROM durable_action_approvals\nWHERE approval_id = ?1 AND kind = 'session_admission'\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "approval_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "approval_id"
+          }
+        }
+      },
+      {
+        "name": "workspace_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "workspace_id"
+          }
+        }
+      },
+      {
+        "name": "requester_person_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "requester_person_id"
+          }
+        }
+      },
+      {
+        "name": "requester_org_revision",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "requester_org_revision"
+          }
+        }
+      },
+      {
+        "name": "requester_person_revision",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "requester_person_revision"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "resolution_reason",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "resolution_reason"
+          }
+        }
+      },
+      {
+        "name": "decided_by_person_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "decided_by_person_id"
+          }
+        }
+      },
+      {
+        "name": "decided_at",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "decided_at"
+          }
+        }
+      },
+      {
+        "name": "expires_at",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "name": "detail_json",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "detail_json"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "durable_action_approvals",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "378420d3774ab4ea014426e0366ecd259ca66a026135d1b5f10879342bde1403"
+}

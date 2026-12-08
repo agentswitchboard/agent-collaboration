@@ -10,6 +10,7 @@ workspace = true
 [features]
 test-support = []
 [dependencies]
+workspace-ids.workspace = true
 regex-syntax = "0.8.11"
 router-clock.workspace = true
 reqwest = { workspace = true, features = ["json"] }

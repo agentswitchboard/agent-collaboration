@@ -203,6 +203,7 @@ pub use lifecycle_state::RecoveryBudget;
 pub use lifecycle_state::RemoteControlCondition;
 pub use lifecycle_state::RemoteControlIdentity;
 pub use lifecycle_state::RouterCondition;
+pub use operator_messages::FullAccessTargetRequest;
 pub use operator_messages::HostProgress;
 pub use operator_messages::HostTerminalResponse;
 pub use operator_messages::MAX_OPERATOR_FRAME_BYTES;
@@ -235,7 +236,10 @@ pub use router_executable_observation::{
 pub use switchboard_message_system::{
     MessageSystemObservation, MessageSystemReason, MessageSystemStatus,
 };
-pub use switchboard_session_registration::AdmittedSessionSummary;
+pub use switchboard_session_registration::{
+    AdmittedSessionSummary, PendingSessionAdmissionSummary, SessionApprovalAction,
+    SessionApprovalStanding, SessionApprovalSummary,
+};
 mod backend_publication;
 pub use backend_publication::BackendPublication;
 mod collaboration_runtime;

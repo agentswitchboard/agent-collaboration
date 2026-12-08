@@ -11,6 +11,10 @@ pub struct ProviderSettingsSetRequest {
     pub actor: ProviderIdentity,
     pub setting: ProviderSettingName,
     pub value: String,
+    /// The Mac owner's approved `session_full_access` for moving this running
+    /// session into this full-access mode once (D119, P1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_access_approval_id: Option<workspace_ids::SessionApprovalId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, JsonSchema, Serialize, Deserialize)]

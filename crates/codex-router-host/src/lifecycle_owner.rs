@@ -49,6 +49,7 @@ pub(crate) mod operator_exchange_test_support;
 mod request_admission;
 mod retained_lifecycle;
 mod session_admission_work;
+mod session_approval_work;
 mod startup_convergence;
 mod status_observation;
 #[cfg(test)]

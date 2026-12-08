@@ -234,6 +234,7 @@ impl SessionCommandPort for HostSessionCommandPort {
                 }),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             };
             self.supervisor
                 .create(request)
@@ -634,6 +635,7 @@ impl SessionCommandPort for HostSessionCommandPort {
                         actor: provider_actor(&command.actor)?,
                         setting,
                         value: command.value,
+                        full_access_approval_id: None,
                     },
                     command.intent,
                     command.expected_model,

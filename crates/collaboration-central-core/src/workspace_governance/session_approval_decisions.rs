@@ -1,0 +1,222 @@
+//! A Mac owner's session approval calls on the Person link (`initiative/D119`,
+//! owner decision P1). Only the approval machine's enrolled owner who is also
+//! an active `UseMachines` member of its workspace, standing active in Sign-in
+//! with a fresh second factor, may decide one; anyone else is refused before
+//! the 24-hour request log is consulted. Writes replay from that log.
+use super::replay::{Retained, digest};
+use super::session_approval_lifecycle::{OwnerStanding, owner_standing};
+use crate::WorkspaceRuntime;
+use crate::workspace_governance_store::caller::{GovernanceCaller, second_factor_window};
+use crate::workspace_governance_store::join_request_store::GovernanceActor;
+use crate::workspace_governance_store::session_approval_store::{
+    SessionApprovalRow, read_owner_page, read_session_approval,
+};
+use central_link_protocol::person_link_rpc::{
+    JoinRequestDecision, PersonSessionApprovalOp as Op, PersonSessionApprovalRefusal as Refusal,
+    PersonSessionApprovalReply as Reply, SessionApprovalCursor,
+};
+use central_storage::{GuardedStatement, StoreFailure};
+use fleet_contracts::WorkspaceDirectory;
+use fleet_runtime_ports::{CentralStore, WorkspaceStores, workspace_decode_error::corrupt};
+use fleet_workspace_directory::CentralWorkspaceDirectory;
+use workspace_ids::RequestId;
+use workspace_model::{Timestamp, WorkspaceState};
+use workspace_rules::session_approval_machine::{SessionApprovalDecision, SessionApprovalEvent};
+
+fn refused(reason: Refusal) -> Reply {
+    Reply::Refused { reason }
+}
+
+impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores> {
+    /// Answer one Mac owner session approval call under the organization turn.
+    pub(crate) async fn execute_person_session_approval_held(
+        &self,
+        caller: &GovernanceCaller,
+        op: Op,
+        now: Timestamp,
+    ) -> Result<Reply, StoreFailure> {
+        match op {
+            Op::ListMyMachineSessionApprovals {
+                workspace_id,
+                kind,
+                after,
+                limit,
+            } => {
+                if after
+                    .as_ref()
+                    .is_some_and(|cursor| &cursor.owner_person_id != caller.person())
+                {
+                    return Ok(refused(Refusal::InvalidCursor {}));
+                }
+                self.expire_due_session_approvals(caller.person(), now)
+                    .await?;
+                let limit = u16::from(limit);
+                let mut page = read_owner_page(
+                    self.execution.statement_host(),
+                    caller.person(),
+                    workspace_id.as_ref(),
+                    kind,
+                    after.as_ref().map(|cursor| &cursor.approval_id),
+                    limit,
+                )
+                .await?;
+                let has_more = page.len() > usize::from(limit);
+                page.truncate(usize::from(limit));
+                let next = page
+                    .last()
+                    .filter(|_| has_more)
+                    .map(|row| SessionApprovalCursor {
+                        owner_person_id: caller.person().clone(),
+                        approval_id: row.id.clone(),
+                    });
+                Ok(Reply::Page {
+                    approvals: page.iter().map(SessionApprovalRow::record).collect(),
+                    next,
+                })
+            }
+            Op::DecideSessionApproval {
+                ref operation_id,
+                ref approval_id,
+                decision,
+            } => {
+                let host = self.execution.statement_host();
+                let Some(row) = read_session_approval(host, approval_id).await? else {
+                    return Ok(refused(Refusal::ApprovalNotFound {}));
+                };
+                if let Some(reason) = self.decider_refusal(caller, &row).await? {
+                    return Ok(refused(reason));
+                }
+                let event = SessionApprovalEvent::Decide(match decision {
+                    JoinRequestDecision::Approve => SessionApprovalDecision::Approve,
+                    JoinRequestDecision::Decline => SessionApprovalDecision::Decline,
+                });
+                let operation = operation_id.clone();
+                self.session_approval_write(caller, &operation, &op, now, row, event)
+                    .await
+            }
+            Op::WithdrawSessionApproval {
+                ref operation_id,
+                ref approval_id,
+            } => {
+                // Another person's approval answers exactly like a missing one.
+                let Some(row) = read_session_approval(self.execution.statement_host(), approval_id)
+                    .await?
+                    .filter(|row| &row.owner == caller.person())
+                else {
+                    return Ok(refused(Refusal::ApprovalNotFound {}));
+                };
+                let operation = operation_id.clone();
+                self.session_approval_write(
+                    caller,
+                    &operation,
+                    &op,
+                    now,
+                    row,
+                    SessionApprovalEvent::Withdraw,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Why `caller` may not decide `row`: the dual gate, then the second factor.
+    async fn decider_refusal(
+        &self,
+        caller: &GovernanceCaller,
+        row: &SessionApprovalRow,
+    ) -> Result<Option<Refusal>, StoreFailure> {
+        let host = self.execution.statement_host();
+        let workspace = CentralWorkspaceDirectory::new(host)
+            .read_by_id(&row.workspace_id)
+            .await?
+            .ok_or_else(|| corrupt("durable_action_approvals.workspace_id"))?;
+        let standing = owner_standing(
+            host,
+            caller.organization().as_str(),
+            &row.machine_id,
+            &row.enrollment_id,
+            &row.workspace_id,
+            caller.person(),
+        )
+        .await?;
+        Ok(match standing {
+            OwnerStanding::NotMachineOwner => Some(Refusal::NotMachineOwner {}),
+            OwnerStanding::StandingInactive => Some(Refusal::NotPermitted {}),
+            OwnerStanding::NotMember => Some(Refusal::NotMember {}),
+            // The Sign-in revisions the approval pinned when it was raised must
+            // still be the live ones.
+            OwnerStanding::Stands {
+                org_revision,
+                person_revision,
+            } if !row.pins_revisions(org_revision, person_revision) => {
+                Some(Refusal::NotPermitted {})
+            }
+            OwnerStanding::Stands { .. } if workspace.state == WorkspaceState::Archived => {
+                Some(Refusal::WorkspaceArchived {})
+            }
+            OwnerStanding::Stands { .. } if !caller.has_fresh_second_factor() => {
+                Some(Refusal::SecondFactorRequired {
+                    within_seconds: second_factor_window()?,
+                })
+            }
+            OwnerStanding::Stands { .. } => None,
+        })
+    }
+
+    /// Replay or move one approval, then commit it with its retained answer.
+    async fn session_approval_write(
+        &self,
+        caller: &GovernanceCaller,
+        operation: &RequestId,
+        request: &Op,
+        now: Timestamp,
+        row: SessionApprovalRow,
+        event: SessionApprovalEvent,
+    ) -> Result<Reply, StoreFailure> {
+        let actor = self
+            .plan_verified_person_actor(caller.person(), now)
+            .await?;
+        let digest = digest(request)?;
+        match self
+            .retained_governance_answer::<Reply>(operation, &actor.actor, &digest, now)
+            .await?
+        {
+            Retained::Same(answer) => return Ok(answer),
+            Retained::Conflict => return Ok(refused(Refusal::OperationConflict {})),
+            Retained::Absent => {}
+        }
+        let mut statements: Vec<GuardedStatement> = caller.floor_guards()?;
+        statements.extend(actor.statements);
+        let answer = if row.is_due(now) {
+            if let Some((_, expired)) = self.expire_session_approval(&row, now)? {
+                statements.extend(expired);
+            }
+            refused(Refusal::ApprovalAlreadyTerminal {})
+        } else {
+            match self.move_session_approval(
+                &row,
+                event,
+                GovernanceActor::Person(caller.person()),
+                now,
+            )? {
+                Ok((next, moved)) => {
+                    statements.extend(moved);
+                    match event {
+                        SessionApprovalEvent::Withdraw => Reply::Withdrawn {
+                            approval_id: next.id,
+                        },
+                        SessionApprovalEvent::Decide(_)
+                        | SessionApprovalEvent::Expire
+                        | SessionApprovalEvent::Consume => Reply::Decided {
+                            approval: Box::new(next.record()),
+                        },
+                    }
+                }
+                Err(_) => refused(Refusal::ApprovalAlreadyTerminal {}),
+            }
+        };
+        self.commit_governance(operation, &actor.actor, &digest, &answer, now, statements)
+            .await?;
+        Ok(answer)
+    }
+}

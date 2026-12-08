@@ -6,7 +6,8 @@ mod closed_wire_test_support;
 mod machine_management;
 mod machine_revocation;
 mod org_workspace_settings;
-mod person_wire_codec;
+pub(crate) mod person_wire_codec;
+mod session_approvals;
 #[cfg(test)]
 #[path = "person_link_rpc_test.rs"]
 mod tests;
@@ -42,6 +43,13 @@ pub use org_workspace_settings::{
     FieldPatch, OrgWorkspaceTargetState, UpdateOrgWorkspaceSettings,
     UpdateOrgWorkspaceSettingsRefusal, UpdateOrgWorkspaceSettingsReply,
     UpdateOrgWorkspaceSettingsRpc,
+};
+pub use session_approvals::{
+    FULL_ACCESS_TARGET_TEXT_MAX_BYTES, FullAccessTargetText, InvalidFullAccessTargetText,
+    PersonSessionApprovalOp, PersonSessionApprovalRefusal, PersonSessionApprovalReply,
+    PersonSessionApprovalRpc, SessionActionApprovalRecord, SessionApprovalCursor,
+    SessionApprovalKind, SessionApprovalOutcomeError, SessionApprovalSubject,
+    SessionFullAccessTarget,
 };
 pub use workspace_directory_list::{
     CallerWorkspaceMembership, OrganizationWorkspaceListEntry, OrganizationWorkspacePage,

@@ -39,6 +39,10 @@ impl CollaborationMcpServer {
             );
         }
         if is_remote {
+            // Refused before authentication and before anything reaches Central.
+            if let Err(error) = request.remote_input_refusal() {
+                return conversation_create_tool_result(Err(error), operation_id);
+            }
             if timeout.is_zero() || !request.create.working_directory.is_absolute() {
                 return conversation_create_tool_result(
                     Err(ConversationClientError::InvalidInput(
@@ -441,6 +445,8 @@ impl CollaborationMcpServer {
             settings,
             work_roots,
             target_machine_id: request.target_machine_id,
+            // Refused above: a cross-Mac create never names a full-access approval.
+            full_access_approval_id: None,
         };
         let timeout =
             Duration::from_secs(u64::from(request.timeout_seconds.map_or(300, u32::from)));

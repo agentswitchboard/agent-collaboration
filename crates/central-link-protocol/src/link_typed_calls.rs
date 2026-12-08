@@ -11,12 +11,13 @@ use crate::{
     person_link_rpc::{
         CreateOrganizationWorkspaceRpc, DecidePersonApprovalRpc, ListOrganizationMachinesRpc,
         ListOrganizationWorkspacesRpc, ListPersonApprovalsRpc, LookupOrganizationWorkspaceRpc,
-        ReadOrganizationChangeRecordsRpc, ReadPersonApprovalRpc,
+        PersonSessionApprovalRpc, ReadOrganizationChangeRecordsRpc, ReadPersonApprovalRpc,
         RevokeOrganizationMachineEnrollmentRpc, SetMachineWorkspaceAllowanceRpc,
         UpdateOrgWorkspaceSettingsRpc, WorkspaceBotRpc, WorkspaceCollaborationRpc,
         WorkspaceJoinRequestRpc, WorkspaceMembershipRpc,
     },
     schedule_rpc::{ReportScheduleRunOutcomeRpc, ScheduleCommandRpc, StartScheduleRunRpc},
+    session_action_approval_rpc::SessionActionApprovalRpc,
     session_create_rpc::{CreateSessionRpc, ExecuteCreateSessionRpc},
     session_lifecycle_rpc::{
         AuthorizeSessionReattachmentRpc, EndFleetSessionRpc, EndedSessionsSinceRpc,
@@ -302,6 +303,8 @@ register_calls! {
     "workspaceMembership" => WorkspaceMembership(WorkspaceMembershipRpc),
     "workspaceJoinRequest" => WorkspaceJoinRequest(WorkspaceJoinRequestRpc),
     "updateOrgWorkspaceSettings" => UpdateOrgWorkspaceSettings(UpdateOrgWorkspaceSettingsRpc),
+    "personSessionApproval" => PersonSessionApproval(PersonSessionApprovalRpc),
+    "sessionActionApproval" => SessionActionApproval(SessionActionApprovalRpc),
     "registerRun" => RegisterRun(RegisterRunRpc),
     "raise" => Raise(RaiseApprovalRpc),
     "stop" => Stop(StopApprovalRpc),

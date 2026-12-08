@@ -242,6 +242,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             | PersonFrame::WorkspaceMembership { .. }
             | PersonFrame::WorkspaceJoinRequest { .. }
             | PersonFrame::UpdateOrgWorkspaceSettings { .. }
+            | PersonFrame::PersonSessionApproval { .. }
             | PersonFrame::AuthorizeSessionReattachment { .. }
             | PersonFrame::Approval { .. } => Ok(PersonLinkReply::ProtocolViolation),
         }

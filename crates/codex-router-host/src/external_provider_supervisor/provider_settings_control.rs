@@ -5,7 +5,8 @@ use provider_session_machines::{ProviderSettingKind, harness_lifecycle::AUTO_PER
 use super::ExternalProviderSupervisor;
 use crate::provider_operation_settlement::effective_settings;
 use collaboration_contracts::{
-    SettingsAuthorityRole, SettingsTransportAuthority, authorize_running_session_setting,
+    FullAccessApproval, SettingsDecision, SettingsTransportAuthority,
+    authorize_running_session_setting,
 };
 use collaboration_protocol::{
     ProviderIdentity, ProviderSettingName, ProviderSettingsAcceptRequest, ProviderSettingsFailure,
@@ -64,14 +65,31 @@ pub(super) async fn apply(
     intent: session_event_model::SettingApplicationIntent,
     expected_model: Option<String>,
 ) -> Result<ProviderSettingsResult, SettingControlFailure> {
-    let (record, _role) = authorize_session_settings(
+    // The settings authority decides; the Host only uses the Mac owner's
+    // approval at Central when told to (D76, D119 P1, R004).
+    let (record, decision) = authorize_session_settings(
         supervisor,
         transport,
         &request.target,
         &request.actor,
-        Some((request.setting, &request.value)),
+        Some((request.setting, request.value.as_str())),
+        match request.full_access_approval_id {
+            Some(_) => FullAccessApproval::Presented,
+            None => FullAccessApproval::NotPresented,
+        },
     )
     .await?;
+    if let (SettingsDecision::ApplyAfterApprovalUsed(_), Some(approval_id)) =
+        (decision, &request.full_access_approval_id)
+    {
+        super::provider_full_access_guard::use_elevation_approval(
+            supervisor,
+            &request.target,
+            approval_id,
+            &request.value,
+        )
+        .await?;
+    }
     if request.value.trim().is_empty() {
         return Err(ProviderSettingsFailure {
             kind: ProviderSettingsFailureKind::InvalidSetting,
@@ -276,9 +294,15 @@ pub(super) async fn accept(
     request: ProviderSettingsAcceptRequest,
     transport: SettingsTransportAuthority,
 ) -> Result<ProviderSettingsResult, ProviderSettingsFailure> {
-    let (record, _role) =
-        authorize_session_settings(supervisor, transport, &request.target, &request.actor, None)
-            .await?;
+    let (record, _decision) = authorize_session_settings(
+        supervisor,
+        transport,
+        &request.target,
+        &request.actor,
+        None,
+        FullAccessApproval::NotPresented,
+    )
+    .await?;
     use provider_session_machines::{
         session_lifecycle_machine::SessionLifecycle, session_owner::SessionOwnerCommand,
     };
@@ -321,7 +345,8 @@ async fn authorize_session_settings(
     target: &SessionRef,
     actor: &ProviderIdentity,
     setting: Option<(ProviderSettingName, &str)>,
-) -> Result<(ProviderSessionRecord, SettingsAuthorityRole), ProviderSettingsFailure> {
+    approval: FullAccessApproval,
+) -> Result<(ProviderSessionRecord, SettingsDecision), ProviderSettingsFailure> {
     let record = supervisor
         .inner
         .store
@@ -343,7 +368,7 @@ async fn authorize_session_settings(
                 "provider Session is unknown",
             )
         })?;
-    let role = authorize_running_session_setting(
+    let decision = authorize_running_session_setting(
         transport,
         supervisor.owner_human_id(),
         supervisor.provider_kind_for(&target.endpoint),
@@ -352,8 +377,9 @@ async fn authorize_session_settings(
         &record.approver,
         actor,
         setting,
+        approval,
     )?;
-    Ok((record, role))
+    Ok((record, decision))
 }
 
 fn result(

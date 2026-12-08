@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO workspace_governance_events(event_id, workspace_id, actor_kind, actor_person_id, subject_kind, join_request_id, requester_person_id, action, detail_json, created_at, updated_at)\nVALUES (?1, ?2, 'person', ?3, 'session_approval', ?4, ?5, 'session_approval_consumed', ?6, ?7, ?8)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "1017e43ba441cdb12de107a10488185234ad9767426e81c7b4ca615e6699cc75"
+}

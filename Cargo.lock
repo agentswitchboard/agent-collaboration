@@ -1876,6 +1876,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "uuid",
+ "workspace-ids",
  "zeroize",
 ]
 
@@ -1970,6 +1971,7 @@ dependencies = [
  "switchboard-workspace-ports",
  "thiserror 2.0.18",
  "uuid",
+ "workspace-ids",
 ]
 
 [[package]]
@@ -6536,6 +6538,7 @@ name = "switchboard-session-registration"
 version = "0.1.192"
 dependencies = [
  "central-link-protocol",
+ "chrono",
  "codex-router-secret-store",
  "collaboration-protocol",
  "fleet-identity-protocol",
@@ -6548,7 +6551,9 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
+ "uuid",
  "workspace-ids",
+ "workspace-model",
 ]
 
 [[package]]

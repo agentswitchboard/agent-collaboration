@@ -89,6 +89,7 @@ async fn initialization_authentication_precedes_models_and_is_once_per_connectio
                     target,
                     actor,
                     setting: ProviderSettingName::Effort,
+                    full_access_approval_id: None,
                     value: "high".to_owned(),
                 })
                 .await,

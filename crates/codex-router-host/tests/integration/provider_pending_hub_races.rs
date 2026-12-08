@@ -115,6 +115,7 @@ async fn create_session(
             },
 
             target_machine_id: None,
+            full_access_approval_id: None,
         },
     )
     .await?;

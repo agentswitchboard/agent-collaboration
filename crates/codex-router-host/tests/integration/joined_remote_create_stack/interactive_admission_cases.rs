@@ -5,13 +5,12 @@
 //! Host's token registry re-binds the same token files.
 #![expect(
     clippy::unwrap_used,
-    clippy::panic,
     reason = "Joined E2E cases fail immediately on broken fixture preconditions."
 )]
 
 use std::{os::unix::fs::PermissionsExt as _, sync::Arc};
 
-use central_storage::{SqlValue, Statement};
+use central_storage::SqlValue;
 use codex_router_host::{AdmittedSessionSummary, HostInteractiveSessionBearers};
 use collaboration_contracts::ProviderConversationBackend as _;
 use collaboration_contracts::{McpTokenAuthOutcome, SessionMcpTokenAuthenticator as _};
@@ -30,6 +29,8 @@ use switchboard_session_registration::{
 };
 
 use super::fixture::{MacNode, TwoMacRemoteCreateStack, post_mcp_http};
+use super::fixture_admissions::{admit_approved, admitted as admitted_outcome};
+use super::fixture_central_rows::{central_rows, delegates_of};
 
 const HARNESS_CHATS: [(&str, &str); 4] = [
     ("antigravity", "agy-chat-1"),
@@ -87,50 +88,6 @@ fn create_call(op_id: &str, target: &MacNode, parent: &SessionRef, remote: bool)
     })
 }
 
-async fn central_rows(
-    stack: &TwoMacRemoteCreateStack,
-    sql: &'static str,
-    arg: &str,
-) -> Vec<Vec<SqlValue>> {
-    stack
-        .central
-        .host
-        .central(&stack.central.organization_id)
-        .await
-        .unwrap()
-        .runtime()
-        .statement_host()
-        .read(Statement {
-            sql,
-            args: vec![SqlValue::Text(arg.to_owned())],
-        })
-        .await
-        .unwrap()
-        .rows
-}
-
-/// The delegates Central recorded under `parent_central_id`, as `(machine, agent session)`.
-async fn delegates_of(
-    stack: &TwoMacRemoteCreateStack,
-    parent_central_id: &str,
-) -> Vec<(String, String)> {
-    central_rows(
-        stack,
-        "SELECT s.current_machine_id, s.current_agent_session_id \
-         FROM actor_machine_sessions s \
-         JOIN actor_delegates d ON d.delegate_session_id = s.central_session_id \
-         WHERE d.parent_session_id = ? ORDER BY s.current_agent_session_id",
-        parent_central_id,
-    )
-    .await
-    .into_iter()
-    .map(|row| match row.as_slice() {
-        [SqlValue::Text(machine), SqlValue::Text(agent)] => (machine.clone(), agent.clone()),
-        other => panic!("unexpected delegate row {other:?}"),
-    })
-    .collect()
-}
-
 #[tokio::test]
 async fn admitted_interactive_sessions_prove_themselves_start_delegates_and_survive_restart() {
     let stack = TwoMacRemoteCreateStack::start().await;
@@ -150,19 +107,23 @@ async fn admitted_interactive_sessions_prove_themselves_start_delegates_and_surv
         Err(RequestSessionProofRefusal::NotRegistered)
     );
 
+    let input = |session_id: &str, harness: &str| InteractiveAdmissionInput {
+        session_id: session_id.to_owned(),
+        workspace_id: stack.workspace_a.as_str().to_owned(),
+        harness: Some(harness.to_owned()),
+        approval_id: None,
+    };
     let mut admitted_chats = Vec::new();
     for (index, (harness, session_id)) in HARNESS_CHATS.into_iter().enumerate() {
         let parent = interactive_ref(mac_a, harness, session_id);
         let admitted = AdmittedSessionSummary::from(
-            mac_a
-                .interactive
-                .admit(InteractiveAdmissionInput {
-                    session_id: session_id.to_owned(),
-                    workspace_id: stack.workspace_a.as_str().to_owned(),
-                    harness: Some(harness.to_owned()),
-                })
-                .await
-                .unwrap_or_else(|refusal| panic!("admit {harness}: {refusal}")),
+            admit_approved(
+                &stack.central,
+                &mac_a.interactive,
+                input(session_id, harness),
+            )
+            .await
+            .unwrap_or_else(|refusal| panic!("admit {harness}: {refusal}")),
         );
 
         // Admission answers exactly what it registered.
@@ -281,15 +242,14 @@ async fn admitted_interactive_sessions_prove_themselves_start_delegates_and_surv
 
         // Admitting again keeps the same credential and token.
         let again = AdmittedSessionSummary::from(
-            mac_a
-                .interactive
-                .admit(InteractiveAdmissionInput {
-                    session_id: session_id.to_owned(),
-                    workspace_id: stack.workspace_a.as_str().to_owned(),
-                    harness: Some(harness.to_owned()),
-                })
-                .await
-                .unwrap(),
+            admitted_outcome(
+                mac_a
+                    .interactive
+                    .admit(input(session_id, harness))
+                    .await
+                    .unwrap(),
+            )
+            .unwrap(),
         );
         assert!(again.already_admitted);
         assert_eq!(again.central_session_id, admitted.central_session_id);
@@ -372,6 +332,7 @@ async fn admitted_interactive_sessions_prove_themselves_start_delegates_and_surv
             fork: None,
             root_message_id: None,
             work_roots: Vec::new(),
+            full_access_approval_id: None,
         },
         stack.mac_b.machine_id.as_str(),
         std::time::Duration::from_secs(300),
@@ -495,16 +456,15 @@ async fn admitted_interactive_sessions_prove_themselves_start_delegates_and_surv
     }
 
     // Re-admitting the chat whose file was lost writes and binds a fresh token.
-    let readmit = |session_id: &str, harness: &str| InteractiveAdmissionInput {
-        session_id: session_id.to_owned(),
-        workspace_id: stack.workspace_a.as_str().to_owned(),
-        harness: Some(harness.to_owned()),
-    };
+    let readmit = input;
     let repaired = AdmittedSessionSummary::from(
-        restarted
-            .admit(readmit(&lost_id, "antigravity"))
-            .await
-            .unwrap(),
+        admitted_outcome(
+            restarted
+                .admit(readmit(&lost_id, "antigravity"))
+                .await
+                .unwrap(),
+        )
+        .unwrap(),
     );
     assert!(repaired.already_admitted);
     let fresh = std::fs::read_to_string(files.path_for(&lost_id)).unwrap();
@@ -518,9 +478,8 @@ async fn admitted_interactive_sessions_prove_themselves_start_delegates_and_surv
     let other_workspace = "019f0000-0000-7000-8000-0000000000ff";
     let refused_new = restarted
         .admit(InteractiveAdmissionInput {
-            session_id: "never-registered-chat".to_owned(),
             workspace_id: other_workspace.to_owned(),
-            harness: Some("codex".to_owned()),
+            ..input("never-registered-chat", "codex")
         })
         .await;
     assert!(
@@ -532,9 +491,8 @@ async fn admitted_interactive_sessions_prove_themselves_start_delegates_and_surv
     ));
     let refused_existing = restarted
         .admit(InteractiveAdmissionInput {
-            session_id: lost_id.clone(),
             workspace_id: other_workspace.to_owned(),
-            harness: Some("antigravity".to_owned()),
+            ..input(&lost_id, "antigravity")
         })
         .await
         .unwrap_err();

@@ -81,6 +81,7 @@ async fn supervisor_create_grants_the_agent_a_fresh_session_folder() {
                 },
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await
             .unwrap();

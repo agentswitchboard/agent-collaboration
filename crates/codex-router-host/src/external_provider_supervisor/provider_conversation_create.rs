@@ -51,7 +51,9 @@ impl ExternalProviderSupervisor {
                         )
                     })
             })
-            .unwrap_or(false);
+            .unwrap_or(false)
+            // With an approval, the create path uses it at Central instead.
+            && request.full_access_approval_id.is_none();
         let admitted =
             switchboard_session_registration::create_admission_policy::admit_authenticated_session_create(
                 self.inner.central_start_admission.get(),
@@ -145,14 +147,15 @@ impl ExternalProviderSupervisor {
                     mode,
                 )
             {
-                return Err(failure(
-                    ConversationOperationFailureKind::AuthenticationRequired,
-                    ConversationOperationFailureStage::Validation,
-                    ProviderOperationEffect::None,
-                    super::provider_full_access_guard::FULL_ACCESS_REFUSAL,
-                    request.operation_id.clone(),
-                    None,
-                ));
+                // Full access only with the Mac owner's approval, used once at
+                // Central before anything launches (D119, P1).
+                super::provider_full_access_guard::use_create_approval(
+                    &backend,
+                    &request,
+                    registration.as_ref(),
+                    mode,
+                )
+                .await?;
             }
             // Claude in auto never starts without its work-roots hook (D1 R18).
             if request

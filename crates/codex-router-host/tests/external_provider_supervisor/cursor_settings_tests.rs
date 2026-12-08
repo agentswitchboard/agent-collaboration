@@ -62,6 +62,7 @@ async fn cursor_effort_setting_reports_adjusted_catalog_without_public_api_expan
                 requested_policy: policy(),
 
                 target_machine_id: None,
+                full_access_approval_id: None,
             })
             .await,
     )?;
@@ -77,6 +78,7 @@ async fn cursor_effort_setting_reports_adjusted_catalog_without_public_api_expan
             target: target.clone(),
             actor: actor(provider_endpoint, "stranger")?.into(),
             setting: ProviderSettingName::Effort,
+            full_access_approval_id: None,
             value: "high".into(),
         })
         .await
@@ -87,6 +89,7 @@ async fn cursor_effort_setting_reports_adjusted_catalog_without_public_api_expan
             target: target.clone(),
             actor: creator.into(),
             setting: ProviderSettingName::Effort,
+            full_access_approval_id: None,
             value: "high".into(),
         })
         .await
@@ -217,6 +220,7 @@ impl ReactiveCursor {
                     requested_policy: policy(),
 
                     target_machine_id: None,
+                    full_access_approval_id: None,
                 })
                 .await,
         )?;
@@ -251,6 +255,7 @@ impl ReactiveCursor {
                 actor: self.creator.clone().into(),
                 setting,
                 value: value.into(),
+                full_access_approval_id: None,
             })
             .await
     }
