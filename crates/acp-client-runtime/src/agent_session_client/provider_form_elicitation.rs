@@ -318,6 +318,8 @@ impl<P: AcpRequestPayloads> HandleDispatchFrom<Agent> for ProviderFormElicitatio
                     incarnation: context.incarnation,
                     generation: context.generation,
                     turn: admitted_turn,
+                    // A session form names no tool call; its wait has no item.
+                    tool_call: None,
                     sdk_id,
                     callback_claims: Arc::clone(&self.callback_claims),
                     is_batch,

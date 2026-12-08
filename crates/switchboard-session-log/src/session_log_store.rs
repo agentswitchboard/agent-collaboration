@@ -1,0 +1,507 @@
+//! The log's one store: its file, its sessions and histories, and what readers read from it.
+
+use std::path::Path;
+
+use sqlx::{Row, SqliteConnection};
+use switchboard_session_payloads::Item;
+use workspace_ids::{CentralSessionId, WorkspaceId};
+
+use crate::{
+    DraftBounds, SessionLogCodec, SessionLogEventId, SessionLogEventPayload, SessionLogEventRecord,
+    SessionLogHistoryId, SessionLogIdMint, SessionLogKey, SessionLogStoreError,
+    draft_journal::{DraftText, current_history, item_draft_texts},
+    restart_recovery::{self, SessionLogRepairReport},
+    schema::{
+        ItemState, SessionLogDurability, WaitLocalState, decode_kind, open_writer_connection,
+        read_durability,
+    },
+    search_index::{self, SearchHit, SearchReadScope},
+    session_log_commit::{
+        self, SaveScope, SessionLogGroupError, SessionLogGroupMember, SessionLogMemberOutcome,
+    },
+    session_rows::{
+        SessionLogSessionInput, SessionRegistrationBinding, bind_registration_in,
+        ensure_session_in, insert_history, stored_count, stored_flag,
+    },
+};
+
+/// The log file's single writer connection and everything that reads through it.
+pub struct SessionLogStore {
+    pub(crate) connection: SqliteConnection,
+    pub(crate) codec: SessionLogCodec,
+    pub(crate) ids: SessionLogIdMint,
+    pub(crate) draft_bounds: DraftBounds,
+    #[cfg(feature = "test-support")]
+    pub(crate) probe: Option<crate::session_log_probe::SessionLogProbe>,
+}
+
+/// A session's current history and newest saved number.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionLogHead {
+    pub session_log_id: String,
+    pub history_id: SessionLogHistoryId,
+    pub newest_event_number: u64,
+    pub workspace_id: Option<WorkspaceId>,
+    pub central_session_id: Option<CentralSessionId>,
+    pub start_may_be_missing: bool,
+}
+
+/// One saved event at its number.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredSessionLogEvent {
+    pub event_id: SessionLogEventId,
+    pub history_id: SessionLogHistoryId,
+    pub event_number: u64,
+    pub record: SessionLogEventRecord,
+}
+
+/// One item of the readable view at its fixed place.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionLogViewRow {
+    pub place: u64,
+    pub state: ItemState,
+    pub latest_event_number: u64,
+    pub item: Item,
+}
+
+/// One approval wait as the log keeps it (R49).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredApprovalWait {
+    pub private_ref: String,
+    pub history_id: SessionLogHistoryId,
+    pub turn_id: Option<String>,
+    pub item_id: Option<String>,
+    pub router_run_id: String,
+    pub local_state: WaitLocalState,
+}
+
+impl SessionLogStore {
+    /// Opens or creates the log at `path` with its forced-write settings and schema.
+    pub async fn open(path: &Path) -> Result<Self, SessionLogStoreError> {
+        Ok(Self {
+            connection: open_writer_connection(path).await?,
+            codec: SessionLogCodec::production(),
+            ids: SessionLogIdMint::new(),
+            draft_bounds: DraftBounds::default(),
+            #[cfg(feature = "test-support")]
+            probe: None,
+        })
+    }
+
+    #[must_use]
+    pub fn with_codec(mut self, codec: SessionLogCodec) -> Self {
+        self.codec = codec;
+        self
+    }
+
+    #[must_use]
+    pub fn with_draft_bounds(mut self, bounds: DraftBounds) -> Self {
+        self.draft_bounds = bounds;
+        self
+    }
+
+    #[must_use]
+    pub fn ids(&self) -> &SessionLogIdMint {
+        &self.ids
+    }
+
+    /// The durability settings SQLite reports for the writer connection.
+    pub async fn durability(&mut self) -> Result<SessionLogDurability, SessionLogStoreError> {
+        read_durability(&mut self.connection).await
+    }
+
+    /// Gives a session its log and first history if it has none, and returns its head.
+    pub async fn ensure_session(
+        &mut self,
+        input: &SessionLogSessionInput,
+        at_ms: i64,
+    ) -> Result<SessionLogHead, SessionLogStoreError> {
+        if let Some(head) = self.head(&input.session_key).await? {
+            return Ok(head);
+        }
+        let mut transaction = sqlx::Connection::begin_with(&mut self.connection, "BEGIN IMMEDIATE")
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        ensure_session_in(&mut transaction, &self.ids, input, at_ms).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        self.head(&input.session_key)
+            .await?
+            .ok_or(SessionLogStoreError::InvalidRow("session header"))
+    }
+
+    /// Binds Central's registration to the session's header (D43). `workspace_id` is `None`
+    /// for a local-only session, which no remote ticket can read.
+    pub async fn bind_registration(
+        &mut self,
+        session_key: &SessionLogKey,
+        central_session_id: &CentralSessionId,
+        workspace_id: Option<&WorkspaceId>,
+        at_ms: i64,
+    ) -> Result<bool, SessionLogStoreError> {
+        bind_registration_in(
+            &mut self.connection,
+            session_key,
+            &SessionRegistrationBinding {
+                central_session_id: central_session_id.clone(),
+                workspace_id: workspace_id.cloned(),
+            },
+            at_ms,
+        )
+        .await
+    }
+
+    /// Starts a new history for a session whose history the agent replaced. The old history's
+    /// events stay; its search entries are removed in the same save.
+    pub async fn replace_history(
+        &mut self,
+        session_key: &SessionLogKey,
+        start_may_be_missing: bool,
+        at_ms: i64,
+    ) -> Result<SessionLogHistoryId, SessionLogStoreError> {
+        let head = self
+            .head(session_key)
+            .await?
+            .ok_or(SessionLogStoreError::InvalidRow("session header"))?;
+        let history_id = self.ids.mint_text(at_ms);
+        let mut transaction = sqlx::Connection::begin_with(&mut self.connection, "BEGIN IMMEDIATE")
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        sqlx::query(
+            "UPDATE session_histories SET replaced = 1, updated_at = ? WHERE history_id = ?",
+        )
+        .bind(at_ms)
+        .bind(head.history_id.as_str())
+        .execute(&mut *transaction)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        search_index::remove_history_entries(&mut transaction, head.history_id.as_str()).await?;
+        insert_history(
+            &mut transaction,
+            &history_id,
+            &head.session_log_id,
+            start_may_be_missing,
+            at_ms,
+        )
+        .await?;
+        sqlx::query(
+            "UPDATE session_headers SET current_history_id = ?, updated_at = ? WHERE session_log_id = ?",
+        )
+        .bind(&history_id)
+        .bind(at_ms)
+        .bind(&head.session_log_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        transaction
+            .commit()
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        Ok(SessionLogHistoryId::minted(history_id))
+    }
+
+    /// Whether a save could take the file's write lock now, without writing anything: the
+    /// writer asks this while recording is behind because the file was busy.
+    pub async fn probe_writable(&mut self) -> Result<(), SessionLogStoreError> {
+        let transaction = sqlx::Connection::begin_with(&mut self.connection, "BEGIN IMMEDIATE")
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        transaction
+            .rollback()
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)
+    }
+
+    pub async fn head(
+        &mut self,
+        session_key: &SessionLogKey,
+    ) -> Result<Option<SessionLogHead>, SessionLogStoreError> {
+        let row = sqlx::query(
+            "SELECT headers.session_log_id, headers.current_history_id, histories.newest_event_number, \
+                    headers.workspace_id, headers.central_session_id, histories.start_may_be_missing \
+             FROM session_headers AS headers \
+             JOIN session_histories AS histories ON histories.history_id = headers.current_history_id \
+             WHERE headers.session_key = ?",
+        )
+        .bind(session_key.as_str())
+        .fetch_optional(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        row.map(|row| {
+            Ok(SessionLogHead {
+                session_log_id: row.get(0),
+                history_id: SessionLogHistoryId::from_stored(row.get(1))?,
+                newest_event_number: stored_count(row.get(2), "newest_event_number")?,
+                workspace_id: row
+                    .get::<Option<String>, _>(3)
+                    .map(WorkspaceId::try_from)
+                    .transpose()
+                    .map_err(|_| SessionLogStoreError::InvalidRow("workspace_id"))?,
+                central_session_id: row
+                    .get::<Option<String>, _>(4)
+                    .map(CentralSessionId::try_from)
+                    .transpose()
+                    .map_err(|_| SessionLogStoreError::InvalidRow("central_session_id"))?,
+                start_may_be_missing: stored_flag(row.get(5), "start_may_be_missing")?,
+            })
+        })
+        .transpose()
+    }
+
+    /// The events of a history after `after_number`, in order, at most `limit`.
+    pub async fn events_after(
+        &mut self,
+        history_id: &SessionLogHistoryId,
+        after_number: u64,
+        limit: u32,
+    ) -> Result<Vec<StoredSessionLogEvent>, SessionLogStoreError> {
+        let rows = sqlx::query(
+            "SELECT event_id, event_number, format_version, encoding, event_kind, request_id, body \
+             FROM session_events WHERE history_id = ? AND event_number > ? \
+             ORDER BY event_number LIMIT ?",
+        )
+        .bind(history_id.as_str())
+        .bind(i64::try_from(after_number).unwrap_or(i64::MAX))
+        .bind(i64::from(limit))
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(StoredSessionLogEvent {
+                    event_id: SessionLogEventId::from_stored(row.get(0))?,
+                    history_id: history_id.clone(),
+                    event_number: stored_count(row.get(1), "event_number")?,
+                    record: self
+                        .codec
+                        .decode(row.get(2), row.get(3), row.get(4), row.get(5), row.get(6))
+                        .map_err(SessionLogStoreError::Decode)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Where an exact event was saved, if it was (R48 reconciliation).
+    pub async fn find_event(
+        &mut self,
+        event_id: &SessionLogEventId,
+    ) -> Result<Option<(SessionLogHistoryId, u64)>, SessionLogStoreError> {
+        let row =
+            sqlx::query("SELECT history_id, event_number FROM session_events WHERE event_id = ?")
+                .bind(event_id.as_str())
+                .fetch_optional(&mut self.connection)
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
+        row.map(|row| {
+            Ok((
+                SessionLogHistoryId::from_stored(row.get(0))?,
+                stored_count(row.get(1), "event_number")?,
+            ))
+        })
+        .transpose()
+    }
+
+    /// The kept view of a history, in place order (R35).
+    pub async fn view(
+        &mut self,
+        history_id: &SessionLogHistoryId,
+    ) -> Result<Vec<SessionLogViewRow>, SessionLogStoreError> {
+        let rows = sqlx::query(
+            "SELECT items.place, items.item_state, events.event_number, events.format_version, \
+                    events.encoding, events.event_kind, events.request_id, events.body \
+             FROM session_items AS items \
+             JOIN session_events AS events ON events.event_id = items.latest_event_id \
+             WHERE items.history_id = ? ORDER BY items.place, items.item_id",
+        )
+        .bind(history_id.as_str())
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                let record = self
+                    .codec
+                    .decode(row.get(3), row.get(4), row.get(5), row.get(6), row.get(7))
+                    .map_err(SessionLogStoreError::Decode)?;
+                let item =
+                    record
+                        .payload
+                        .item()
+                        .cloned()
+                        .ok_or(SessionLogStoreError::InvalidRow(
+                            "view row event has no item",
+                        ))?;
+                Ok(SessionLogViewRow {
+                    place: stored_count(row.get(0), "place")?,
+                    state: decode_kind(row.get(1))?,
+                    latest_event_number: stored_count(row.get(2), "event_number")?,
+                    item,
+                })
+            })
+            .collect()
+    }
+
+    /// The view as rebuilt from the history's events alone, from the first event (R35).
+    pub async fn rebuild_view_from_log(
+        &mut self,
+        history_id: &SessionLogHistoryId,
+    ) -> Result<Vec<SessionLogViewRow>, SessionLogStoreError> {
+        let mut rows: std::collections::BTreeMap<String, SessionLogViewRow> =
+            std::collections::BTreeMap::new();
+        let mut after = 0;
+        loop {
+            let page = self.events_after(history_id, after, 512).await?;
+            let Some(last) = page.last() else { break };
+            after = last.event_number;
+            for event in page {
+                let state = match &event.record.payload {
+                    SessionLogEventPayload::ItemOpened { .. } => ItemState::Open,
+                    SessionLogEventPayload::ItemFinished { .. }
+                    | SessionLogEventPayload::ItemCorrected { .. } => ItemState::Finished,
+                    SessionLogEventPayload::ItemInterrupted { .. } => ItemState::Interrupted,
+                    _ => continue,
+                };
+                if let Some(item) = event.record.payload.item() {
+                    rows.insert(
+                        item.id.as_str().to_owned(),
+                        SessionLogViewRow {
+                            place: item.order.get(),
+                            state,
+                            latest_event_number: event.event_number,
+                            item: item.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        let mut rebuilt: Vec<SessionLogViewRow> = rows.into_values().collect();
+        rebuilt.sort_by(|left, right| {
+            (left.place, left.item.id.as_str()).cmp(&(right.place, right.item.id.as_str()))
+        });
+        Ok(rebuilt)
+    }
+
+    /// The text so far of each open part of one item.
+    pub async fn draft_texts(
+        &mut self,
+        session_key: &SessionLogKey,
+        item_id: &str,
+    ) -> Result<Vec<DraftText>, SessionLogStoreError> {
+        let Some(history_id) = current_history(&mut self.connection, session_key).await? else {
+            return Ok(Vec::new());
+        };
+        item_draft_texts(&mut self.connection, &history_id, item_id).await
+    }
+
+    /// How many draft rows the log holds, across every journal.
+    pub async fn draft_row_count(&mut self) -> Result<u64, SessionLogStoreError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_drafts")
+            .fetch_one(&mut self.connection)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        stored_count(count, "draft count")
+    }
+
+    pub async fn search(
+        &mut self,
+        query: &str,
+        scope: &SearchReadScope,
+        limit: u32,
+    ) -> Result<Vec<SearchHit>, SessionLogStoreError> {
+        search_index::search(&mut self.connection, query, scope, limit).await
+    }
+
+    /// The session an approval wait was opened in, if the log keeps it.
+    pub async fn wait_session(
+        &mut self,
+        private_ref: &str,
+    ) -> Result<Option<SessionLogKey>, SessionLogStoreError> {
+        let key: Option<String> = sqlx::query_scalar(
+            "SELECT headers.session_key FROM approval_waits AS waits \
+             JOIN session_histories AS histories ON histories.history_id = waits.history_id \
+             JOIN session_headers AS headers ON headers.session_log_id = histories.session_log_id \
+             WHERE waits.private_ref = ?",
+        )
+        .bind(private_ref)
+        .fetch_optional(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        Ok(key.map(SessionLogKey::new))
+    }
+
+    /// Every approval wait the log keeps, oldest first.
+    pub async fn approval_waits(
+        &mut self,
+    ) -> Result<Vec<StoredApprovalWait>, SessionLogStoreError> {
+        let rows = sqlx::query(
+            "SELECT private_ref, history_id, turn_id, item_id, router_run_id, local_state \
+             FROM approval_waits ORDER BY wait_row_id",
+        )
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(SessionLogStoreError::from_sqlx)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(StoredApprovalWait {
+                    private_ref: row.get(0),
+                    history_id: SessionLogHistoryId::from_stored(row.get(1))?,
+                    turn_id: row.get(2),
+                    item_id: row.get(3),
+                    router_run_id: row.get(4),
+                    local_state: decode_kind(row.get(5))?,
+                })
+            })
+            .collect()
+    }
+
+    /// Saves one sealed group in one forced transaction.
+    pub async fn commit_group(
+        &mut self,
+        members: &[SessionLogGroupMember],
+        at_ms: i64,
+    ) -> Result<Vec<SessionLogMemberOutcome>, SessionLogGroupError> {
+        session_log_commit::commit_group(self.save_scope(), members, at_ms).await
+    }
+
+    /// Closes every open turn, item and approval wait, one history per forced save.
+    pub async fn repair_open_work(
+        &mut self,
+        at_ms: i64,
+    ) -> Result<SessionLogRepairReport, SessionLogStoreError> {
+        restart_recovery::repair_open_work(self.save_scope(), at_ms).await
+    }
+
+    /// Test support: caps the file at `max_pages` pages on the writer connection, so a save
+    /// that needs more meets a full store as a full disk would (V25).
+    #[cfg(feature = "test-support")]
+    pub async fn cap_file_pages(&mut self, max_pages: u32) -> Result<(), SessionLogStoreError> {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA max_page_count = {max_pages}"
+        )))
+        .execute(&mut self.connection)
+        .await
+        .map(|_| ())
+        .map_err(SessionLogStoreError::from_sqlx)
+    }
+
+    /// Installs the probe every later save calls at its fault points.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_probe(mut self, probe: crate::session_log_probe::SessionLogProbe) -> Self {
+        self.probe = Some(probe);
+        self
+    }
+
+    fn save_scope(&mut self) -> SaveScope<'_> {
+        SaveScope {
+            connection: &mut self.connection,
+            codec: &self.codec,
+            ids: &self.ids,
+            draft_bounds: self.draft_bounds,
+            #[cfg(feature = "test-support")]
+            probe: self.probe.as_ref(),
+        }
+    }
+}

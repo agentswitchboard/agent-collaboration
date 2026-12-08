@@ -7,7 +7,7 @@ use super::super::{
 use super::{
     AuthorizedWork, BatchId, DeliveryPlacement, DeliveryPlacementKind, DispatchAuthorization,
     HistoryAvailability, OwnerAddress, OwnerDeadline, PermissionModeReason, PublicationStatus,
-    RestoreResult, RevokeReason, SettingEvidence, TerminalWriteId,
+    RestoreResult, RevokeReason, SessionObservation, SettingEvidence, TerminalWriteId,
 };
 use crate::session_lifecycle_machine::{CloseAttempt, LoadAttempt};
 use crate::session_owner::owner_reducer::{
@@ -15,7 +15,7 @@ use crate::session_owner::owner_reducer::{
 };
 use crate::session_setting_machine::SettingValueId;
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
-use session_event_model::{CapabilityReport, SessionEvent, SessionSettings};
+use session_event_model::{CapabilityReport, SessionSettings};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -97,7 +97,9 @@ pub(in crate::session_owner) struct PendingPorts {
     pub publication: PublicationStatus,
     pub history: HistoryAvailability,
     pub last_restore: Option<RestoreResult>,
-    pub replay: Vec<SessionEvent>,
+    /// The load's history, events and typed item changes in harness order, released at
+    /// activation in that order.
+    pub replay: Vec<SessionObservation>,
     pub replay_completeness: Option<switchboard_harness_contracts::ReplayCompleteness>,
     pub observed: BTreeMap<ProviderSettingKind, SettingEvidence>,
     pub settings_catalogue: Option<Arc<ProviderSettingsCatalog>>,

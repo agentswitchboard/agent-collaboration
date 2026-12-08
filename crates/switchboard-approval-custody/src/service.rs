@@ -15,6 +15,7 @@ use crate::{
     executor::{
         admit_ask_locked, attempt_settled_locked, claim_deliver_ending_locked,
         reply_handle_unavailable_locked, submit_claimed_locked, wait_ended_locked,
+        wait_forced_locked,
     },
     executor_gate::{
         PublishDispatchOutcome, StepContext, begin_run_authority_locked, publish_all_due_locked,
@@ -25,7 +26,14 @@ use crate::{
         CustodyObserver, NoopCustodyObserver,
     },
     state::{CustodyState, PendingWireCommand},
+    wait_log::{
+        ApprovalWaitForceCallbacks, ApprovalWaitLogPort, WaitForceOutcome, WaitLogClose,
+        WaitLogOpen,
+    },
 };
+
+/// The session log as custody holds it, for one association type.
+pub type SharedWaitLog<Association> = Arc<dyn ApprovalWaitLogPort<Association>>;
 
 /// Owns the run gate, live session bindings, and active waits for one Router run.
 pub struct ApprovalCustodyService<H, L, S, M>
@@ -40,6 +48,8 @@ where
     session_record: S,
     id_mint: M,
     observer: Arc<dyn CustodyObserver>,
+    /// Every forwarded wait's record is forced here first (R49).
+    wait_log: SharedWaitLog<S::ManagedAssociation>,
 }
 
 impl<H, L, S, M> ApprovalCustodyService<H, L, S, M>
@@ -57,6 +67,7 @@ where
         link: L,
         session_record: S,
         id_mint: M,
+        wait_log: SharedWaitLog<S::ManagedAssociation>,
     ) -> Self {
         Self::with_observer(
             authority,
@@ -66,6 +77,7 @@ where
             session_record,
             id_mint,
             Arc::new(NoopCustodyObserver),
+            wait_log,
         )
     }
 
@@ -77,6 +89,7 @@ where
         link: L,
         session_record: S,
         id_mint: M,
+        wait_log: SharedWaitLog<S::ManagedAssociation>,
     ) -> Self {
         Self {
             state: Mutex::new(CustodyState::awaiting_authority()),
@@ -86,10 +99,15 @@ where
             session_record,
             id_mint,
             observer: Arc::new(NoopCustodyObserver),
+            wait_log,
         }
     }
 
     #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "custody is composed from its run, values, ports, observer and the session log"
+    )]
     pub fn with_observer(
         authority: RunAuthority<L::Enrollment>,
         values: CustodyApprovalValues,
@@ -98,6 +116,7 @@ where
         session_record: S,
         id_mint: M,
         observer: Arc<dyn CustodyObserver>,
+        wait_log: SharedWaitLog<S::ManagedAssociation>,
     ) -> Self {
         Self {
             state: Mutex::new(CustodyState::new(authority)),
@@ -107,7 +126,41 @@ where
             session_record,
             id_mint,
             observer,
+            wait_log,
         }
+    }
+
+    /// Starts the log forces and close records the last locked step queued. Never called
+    /// under the custody lock: the log's calls do no blocking work under it (R49).
+    fn run_due_log_work(&self) {
+        let (forces, closes) = {
+            let mut state = self.lock();
+            (
+                std::mem::take(&mut state.forces_due),
+                std::mem::take(&mut state.closes_due),
+            )
+        };
+        for due in forces {
+            self.wait_log.force_wait_open(WaitLogOpen {
+                waiting_request: due.waiting_request,
+                private_ref: due.private_ref,
+                session: due.session,
+                link: due.link,
+                router_run: due.router_run,
+            });
+        }
+        for close in closes {
+            self.wait_log.record_wait_closed(close);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn wait_is_forced(&self, waiting_request: &WaitingRequestId) -> Option<bool> {
+        self.lock()
+            .waits
+            .get(waiting_request)
+            .map(crate::state::WaitEntry::may_reach_link)
     }
 
     /// Installs or switches the active run authority, fencing any waits of a prior run first.
@@ -259,8 +312,17 @@ where
         &self,
         mut pending: Vec<PendingWireCommand<L::Enrollment, L::Connection>>,
     ) {
+        self.run_due_log_work();
+        self.dispatch_wire_calls(&mut pending);
+        self.run_due_log_work();
+    }
+
+    fn dispatch_wire_calls(
+        &self,
+        pending: &mut Vec<PendingWireCommand<L::Enrollment, L::Connection>>,
+    ) {
         while !pending.is_empty() {
-            let batch = std::mem::take(&mut pending);
+            let batch = std::mem::take(pending);
             let mut link_full = false;
             for command in batch {
                 match command {
@@ -315,6 +377,34 @@ where
                 }
             }
         }
+    }
+}
+
+impl<H, L, S, M> ApprovalWaitForceCallbacks for ApprovalCustodyService<H, L, S, M>
+where
+    H: ApprovalHarnessPort + Send + Sync,
+    L: ApprovalLinkPort,
+    S: ApprovalSessionRecordPort,
+    M: ApprovalIdMint,
+{
+    /// The log forced (or could not save) a wait's record; only a forced wait is published.
+    fn on_wait_forced(&self, waiting_request: &WaitingRequestId, outcome: WaitForceOutcome) {
+        let commands = {
+            let mut state = self.lock();
+            let ctx = self.step_context();
+            wait_forced_locked(&mut state, waiting_request, outcome, &ctx)
+        };
+        self.dispatch_wire_commands(commands);
+    }
+
+    /// Keeps a close the log could not save; it is asked for again with custody's next step.
+    fn on_wait_close_not_saved(&self, close: WaitLogClose) {
+        self.lock().closes_due.push(close);
+    }
+
+    /// Hands the log every kept close and owed force; offers nothing to the link.
+    fn retry_unsaved_log_work(&self) {
+        self.run_due_log_work();
     }
 }
 

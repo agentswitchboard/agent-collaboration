@@ -1,19 +1,28 @@
 //! Pure Host startup composition for Mac approval custody (R004: construction and injection only).
 
-use std::sync::Arc;
+use std::sync::{
+    Arc, OnceLock, Weak,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 use acp_client_runtime::approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness};
 use collaboration_protocol::SessionRef;
 use router_clock::RuntimeClock;
 use switchboard_approval_custody::{
-    ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ClockApprovalIdMint,
+    ApprovalCustodyLinkCallbacks, ApprovalCustodyService, ApprovalWaitForceCallbacks,
+    ApprovalWaitLogPort, ClockApprovalIdMint, WaitForceOutcome, WaitLogClose, WaitLogLink,
+    WaitLogOpen,
 };
 use switchboard_approval_ports::{
     ApprovalCustodyPort, SessionBindingCustodyPort, SessionOwnerApprovalValues,
     approval_value_builders,
 };
 use switchboard_message_system::{ApprovalLinkBridge, WorkLinkEnrollment};
+use switchboard_session_events::{
+    ApprovalWaitRecord, SessionLogCommitFailure, SessionLogEventRefusal, SessionLogWriter,
+};
 use switchboard_session_registration::ApprovalSessionRecord;
+use tokio_util::task::TaskTracker;
 
 /// Composed handles handed once at startup to the message system and provider supervisor.
 pub struct ComposedApprovalCore {
@@ -24,16 +33,152 @@ pub struct ComposedApprovalCore {
     pub owner_values: Arc<SessionOwnerApprovalValues>,
 }
 
+/// Approval custody's session-log work as the Host owns it: every force and close runs as one
+/// of its tasks, and a clean stop finishes them all before the session log stops.
+#[derive(Clone, Default)]
+pub struct ApprovalLogEffects {
+    tasks: TaskTracker,
+    custody: Arc<OnceLock<Weak<dyn ApprovalWaitForceCallbacks>>>,
+    closes: Arc<UnsavedCloses>,
+}
+
+/// The closes no retry will save, for the clean stop's outcome.
+#[derive(Default)]
+struct UnsavedCloses {
+    /// Set once the clean stop makes its one retry: from then on a close custody keeps is not
+    /// saved again before the writer stops.
+    final_retry_started: AtomicBool,
+    left_open: AtomicUsize,
+}
+
+impl UnsavedCloses {
+    fn not_saved(&self, kept_for_retry: bool) {
+        if !kept_for_retry || self.final_retry_started.load(Ordering::Acquire) {
+            self.left_open.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// The clean stop ended with waits whose ordinary close the log never saved. Each stays open
+/// in the log until the next start's repair closes it as interrupted.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "{left_open} approval wait close(s) were not saved before the session log stopped; the next \
+     start closes those waits as interrupted"
+)]
+pub(crate) struct ApprovalClosesNotSaved {
+    pub(crate) left_open: usize,
+}
+
+impl ApprovalLogEffects {
+    /// Runs one force or close as a task the Host waits for; never a detached task.
+    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.tasks.spawn(task);
+    }
+
+    /// Saves one wait's close as a task the Host waits for. A close the log could not save is
+    /// handed to custody to keep and retry with its next step. A close no retry will save is
+    /// counted for the clean stop: custody has ended, the log refused it for any reason but the
+    /// wait already being closed, the writer has stopped, or the stop's final retry failed.
+    pub(crate) fn save_wait_close(&self, session_log: Arc<SessionLogWriter>, close: WaitLogClose) {
+        let custody = self.custody();
+        let closes = Arc::clone(&self.closes);
+        self.spawn(async move {
+            let record = wait_record(close.private_ref.to_string(), &close.link);
+            let kept_for_retry = match session_log.record_wait_closed(record).await {
+                Ok(()) => return,
+                // A retry after an uncertain save that did land is refused as no longer open,
+                // so a close is never saved twice; the wait is closed.
+                Err(SessionLogCommitFailure::Refused(SessionLogEventRefusal::WaitNotOpen)) => {
+                    return;
+                }
+                // Not saved (busy, full, still recovering): custody keeps the close and asks
+                // again with its next step.
+                Err(SessionLogCommitFailure::NotSaved(reason)) => {
+                    match custody.and_then(|custody| custody.upgrade()) {
+                        Some(custody) => {
+                            custody.on_wait_close_not_saved(close);
+                            true
+                        }
+                        None => {
+                            tracing::warn!(
+                                ?reason,
+                                "an approval wait's close was not saved and custody has ended"
+                            );
+                            false
+                        }
+                    }
+                }
+                Err(failure) => {
+                    tracing::warn!(%failure, "the session log did not take an approval wait's close");
+                    false
+                }
+            };
+            closes.not_saved(kept_for_retry);
+        });
+    }
+
+    /// Names the custody whose kept closes a clean stop retries; set once, at composition.
+    pub(crate) fn attach_custody(&self, custody: Weak<dyn ApprovalWaitForceCallbacks>) {
+        let _attached = self.custody.set(custody);
+    }
+
+    fn custody(&self) -> Option<Weak<dyn ApprovalWaitForceCallbacks>> {
+        self.custody.get().cloned()
+    }
+
+    /// A strong hold on custody for the Host's clean stop. The provider sessions and the
+    /// message system that otherwise own custody stop first; this keeps it alive until
+    /// [`Self::finish`] has asked it to retry.
+    pub(crate) fn keep_custody(&self) -> Option<Arc<dyn ApprovalWaitForceCallbacks>> {
+        self.custody().and_then(|custody| custody.upgrade())
+    }
+
+    /// The clean stop, in order:
+    /// 1. every force and close already started settles; one whose save fails now is kept by
+    ///    custody (it otherwise waits for a custody step that may never come);
+    /// 2. custody hands the log every close it keeps, once;
+    /// 3. that retry settles.
+    ///
+    /// Fails when any close was left unsaved with no retry to come, its wait still open.
+    pub(crate) async fn finish(&self) -> Result<(), ApprovalClosesNotSaved> {
+        self.tasks.close();
+        self.tasks.wait().await;
+        self.tasks.reopen();
+        self.closes
+            .final_retry_started
+            .store(true, Ordering::Release);
+        if let Some(custody) = self.keep_custody() {
+            custody.retry_unsaved_log_work();
+        }
+        self.tasks.close();
+        self.tasks.wait().await;
+        match self.closes.left_open.load(Ordering::Acquire) {
+            0 => Ok(()),
+            left_open => Err(ApprovalClosesNotSaved { left_open }),
+        }
+    }
+}
+
 /// Constructs Mac approval custody, splitting builder tokens exclusively to their owners.
+/// Custody forces each wait's record into the Router's one session log before the link is
+/// offered the wait (R49). Each force and close runs as a task of `log_effects`, which the
+/// Host finishes before it stops the writer.
 pub fn compose_approval_core(
     clock: Arc<dyn RuntimeClock>,
     session_record: ApprovalSessionRecord,
+    session_log: Arc<SessionLogWriter>,
+    log_effects: ApprovalLogEffects,
 ) -> ComposedApprovalCore {
     let (harness_values, custody_values, owner_values) = approval_value_builders();
     let harness_values = Arc::new(harness_values);
     let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
     let link_bridge = ApprovalLinkBridge::new(Arc::clone(&clock));
     let id_mint = ClockApprovalIdMint::new(Arc::clone(&clock));
+    let wait_log = Arc::new(SessionLogApprovalWaits {
+        session_log,
+        log_effects,
+    });
 
     let custody = Arc::new(ApprovalCustodyService::new_awaiting_authority(
         custody_values,
@@ -41,10 +186,15 @@ pub fn compose_approval_core(
         link_bridge.clone(),
         session_record,
         id_mint,
+        Arc::clone(&wait_log) as Arc<dyn ApprovalWaitLogPort<SessionRef>>,
     ));
     let link_callbacks: Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>> =
         custody.clone();
     link_bridge.attach_callbacks(Arc::downgrade(&link_callbacks));
+    let force_callbacks: Arc<dyn ApprovalWaitForceCallbacks> = custody.clone();
+    wait_log
+        .log_effects
+        .attach_custody(Arc::downgrade(&force_callbacks));
 
     let custody_port: Arc<dyn ApprovalCustodyPort + Send + Sync> = custody.clone();
     let acp_attachment =
@@ -55,5 +205,55 @@ pub fn compose_approval_core(
         acp_attachment,
         session_binding_port: custody,
         owner_values: Arc::new(owner_values),
+    }
+}
+
+/// Wires custody's wait-log port to the session log's writer.
+struct SessionLogApprovalWaits {
+    session_log: Arc<SessionLogWriter>,
+    /// Owns every force and close in flight, and custody's callbacks.
+    log_effects: ApprovalLogEffects,
+}
+
+impl ApprovalWaitLogPort<SessionRef> for SessionLogApprovalWaits {
+    fn force_wait_open(&self, open: WaitLogOpen<SessionRef>) {
+        let session_log = Arc::clone(&self.session_log);
+        let custody = self.log_effects.custody();
+        let board = collaboration_protocol::ProviderIdentity::session_to_board(&open.session);
+        self.log_effects.spawn(async move {
+            let outcome = match board {
+                Ok(board) => session_log
+                    .force_wait_open(
+                        switchboard_session_events::session_log_input(&board),
+                        wait_record(open.private_ref.to_string(), &open.link),
+                        open.router_run.to_string(),
+                    )
+                    .await
+                    .map_or(WaitForceOutcome::NotSaved, |event_id| {
+                        WaitForceOutcome::Forced {
+                            durable_ref: event_id.as_str().to_owned(),
+                        }
+                    }),
+                Err(_) => WaitForceOutcome::NotSaved,
+            };
+            if let Some(custody) = custody.and_then(|custody| custody.upgrade()) {
+                custody.on_wait_forced(&open.waiting_request, outcome);
+            }
+        });
+    }
+
+    fn record_wait_closed(&self, close: WaitLogClose) {
+        self.log_effects
+            .save_wait_close(Arc::clone(&self.session_log), close);
+    }
+}
+
+/// The log's record of a wait from custody's link. A turn or item the log cannot name is
+/// left out rather than guessed.
+fn wait_record(private_ref: String, link: &WaitLogLink) -> ApprovalWaitRecord {
+    ApprovalWaitRecord {
+        private_ref,
+        turn_id: link.turn_id.parse().ok(),
+        item_id: link.item_id.as_deref().and_then(|id| id.parse().ok()),
     }
 }

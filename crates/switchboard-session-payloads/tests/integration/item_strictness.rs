@@ -192,8 +192,8 @@ fn nested_objects_reject_extra_keys_and_positional_arrays() {
     );
     assert_strict_object::<LineRange>(r#"{"firstLine":4,"lineCount":2}"#, "[4,2]");
     assert_strict_object::<FileChange>(
-        r#"{"path":"notes","change":{"kind":"changed"}}"#,
-        r#"["notes",{"kind":"changed"},null]"#,
+        r#"{"path":{"text":"notes","cut":false},"change":{"kind":"changed"}}"#,
+        r#"[{"text":"notes","cut":false},{"kind":"changed"},null]"#,
     );
     assert_strict_object::<PlanEntry>(
         r#"{"text":"check","state":"pending"}"#,

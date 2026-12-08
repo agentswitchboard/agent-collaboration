@@ -71,9 +71,11 @@ members = [
     "crates/collaboration-contracts",
     "crates/collaboration-runtime",
     "crates/switchboard-session-events",
+    "crates/switchboard-session-log",
     "crates/switchboard-session-payloads",
     "crates/switchboard-session-read-version",
     "crates/switchboard-session-calls",
+    "crates/switchboard-session-ports",
     "crates/switchboard-session-store",
     "crates/switchboard-session-registration",
     "crates/switchboard-credentials-store",
@@ -175,7 +177,10 @@ switchboard-credentials-store = { path = "crates/switchboard-credentials-store",
 switchboard-machine-core-store = { path = "crates/switchboard-machine-core-store", version = "0.1.158" }
 switchboard-message-custody = { path = "crates/switchboard-message-custody", version = "0.1.158" }
 switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.158" }
+switchboard-session-log = { path = "crates/switchboard-session-log", version = "0.1.181" }
 switchboard-session-payloads = { path = "crates/switchboard-session-payloads", version = "0.1.181" }
+switchboard-session-calls = { path = "crates/switchboard-session-calls", version = "0.1.192" }
+switchboard-session-ports = { path = "crates/switchboard-session-ports", version = "0.1.192" }
 switchboard-session-read-version = { path = "crates/switchboard-session-read-version", version = "0.1.181" }
 switchboard-session-store = { path = "crates/switchboard-session-store", version = "0.1.158" }
 switchboard-session-registration = { path = "crates/switchboard-session-registration", version = "0.1.179" }

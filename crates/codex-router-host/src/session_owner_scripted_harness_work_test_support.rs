@@ -131,10 +131,11 @@ impl HarnessBinding for ScriptedBinding {
 
     fn begin_cancel(
         &mut self,
-        _authorization: DispatchAuthorization,
+        authorization: DispatchAuthorization,
         _reserve: &mut dyn FnMut() -> ReplyAdmission<WorkReply>,
         _retired: RunRetirement,
     ) -> CancelDrainStart {
+        record(&self.journal, ScriptObservation::CancelBegun(authorization));
         CancelDrainStart::AlreadyDrained
     }
 
@@ -143,6 +144,10 @@ impl HarnessBinding for ScriptedBinding {
         authorization: DispatchAuthorization,
         _wait: CancelDrainWait,
     ) -> DispatchResult {
+        record(
+            &self.journal,
+            ScriptObservation::CancelSent(authorization.clone()),
+        );
         DispatchResult::CancelTaken {
             authorization,
             drain: CancelDrainReport::Drained,

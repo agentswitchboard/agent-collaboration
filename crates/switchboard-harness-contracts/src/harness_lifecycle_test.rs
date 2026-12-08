@@ -7,6 +7,7 @@ struct TestPayloads;
 
 impl HarnessLifecyclePayloads for TestPayloads {
     type Event = ();
+    type ItemFact = ();
     type SkillView = ();
     type TurnOutcome = ();
     type Capabilities = ();

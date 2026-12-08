@@ -94,6 +94,8 @@ item_identifier!(/// The name of a turn to which an item belongs.
     TurnId);
 item_identifier!(/// The name of an assistant group within a session.
     GroupId);
+item_identifier!(/// The name of one open text part of an item whose text is still arriving.
+    PartId);
 
 /// An item's or group's fixed place, written as exact decimal text.
 #[derive(

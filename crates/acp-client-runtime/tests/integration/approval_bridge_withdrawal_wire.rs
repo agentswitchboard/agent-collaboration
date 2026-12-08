@@ -61,6 +61,14 @@ impl SessionEventSink for NoopSink {
     fn begin_history_replay(&self, _: &str) -> HistoryReplayFuture<'_> {
         Box::pin(async { Ok(()) })
     }
+    fn publish_typed_item(
+        &self,
+        _: &str,
+        _: session_event_model::TypedItemFact,
+    ) -> Result<(), EventSinkClosed> {
+        Ok(())
+    }
+
     fn publish(&self, _: &str, _: SessionEvent) -> Result<(), EventSinkClosed> {
         Ok(())
     }

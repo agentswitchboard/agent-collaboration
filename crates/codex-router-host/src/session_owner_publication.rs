@@ -1,4 +1,8 @@
 //! Translate a committed ACP owner batch at the collaboration hub boundary.
+//!
+//! Every batch goes through the session's durable publisher: its lasting facts are forced
+//! into the session log before the hub applies it, and the owner hears `Applied` only when
+//! the hub covers both its stamp and its durable events.
 
 use acp_client_runtime::session_owner_task::{OwnerCompletionPort, OwnerTaskError};
 use provider_session_machines::{
@@ -11,25 +15,36 @@ use provider_session_machines::{
 use router_clock::RuntimeClock;
 use session_event_model::{SessionEvent, SessionState, TurnLostReason, TurnOutcome};
 use std::sync::Arc;
-use switchboard_session_events::owner_inbox::{
-    HubHistoryAvailability, HubPublication, HubPublicationBaseline, HubPublicationFact,
-    HubPublicationStamp, HubSessionInbox,
+use switchboard_session_events::{
+    DurablePublicationOutcome, DurablePublisher, NewTurnAdmission,
+    owner_inbox::{
+        HubHistoryAvailability, HubPublicationBaseline, HubPublicationFact, HubPublicationStamp,
+    },
 };
 use tokio_util::task::TaskTracker;
 
 pub struct SessionOwnerPublisher {
-    inbox: HubSessionInbox,
+    publisher: DurablePublisher,
     clock: Arc<dyn RuntimeClock>,
     tasks: TaskTracker,
 }
 
 impl SessionOwnerPublisher {
-    pub fn new(inbox: HubSessionInbox, clock: Arc<dyn RuntimeClock>, tasks: TaskTracker) -> Self {
+    pub fn new(
+        publisher: DurablePublisher,
+        clock: Arc<dyn RuntimeClock>,
+        tasks: TaskTracker,
+    ) -> Self {
         Self {
-            inbox,
+            publisher,
             clock,
             tasks,
         }
+    }
+
+    /// The session log's decision on whether a new turn may start now (R48, D41).
+    pub fn new_turn_admission(&self) -> NewTurnAdmission {
+        self.publisher.admit_new_turn()
     }
 
     pub fn publish(
@@ -38,25 +53,53 @@ impl SessionOwnerPublisher {
         batch: PublicationBatch,
         completions: &OwnerCompletionPort,
     ) -> Result<Option<OwnerEvent>, OwnerTaskError> {
-        let (id, batch) = adapt_batch(batch, self.clock.utc_now().timestamp());
-        let refused = || Some(OwnerEvent::Publication(PublicationResult::Refused(id)));
         let completion = match completions.reserve(owner) {
             Ok(completion) => completion,
-            Err(OwnerTaskError::CompletionCapacity) => return Ok(refused()),
+            Err(OwnerTaskError::CompletionCapacity) => {
+                return Ok(Some(OwnerEvent::Publication(PublicationResult::Refused(
+                    batch_id(&batch),
+                ))));
+            }
             Err(error) => return Err(error),
         };
-        let receipt = match self.inbox.try_offer(batch) {
-            Ok(receipt) => receipt,
-            Err(_) => return Ok(refused()),
+        let (id, published) = match adapt_batch(batch, self.clock.utc_now().timestamp()) {
+            AdaptedBatch::Commit {
+                id,
+                facts,
+                observed_at_seconds,
+            } => (
+                id,
+                futures_util::future::Either::Left(self.publisher.publish_commit(
+                    stamp(id),
+                    facts,
+                    observed_at_seconds,
+                )),
+            ),
+            AdaptedBatch::Rebase { id, baseline } => (
+                id,
+                futures_util::future::Either::Right(
+                    self.publisher.publish_rebase(stamp(id), baseline),
+                ),
+            ),
         };
         self.tasks.spawn(async move {
-            let result = match receipt.await {
-                Ok(Ok(applied)) if applied == stamp(id) => PublicationResult::Applied(id),
-                _ => PublicationResult::Refused(id),
+            let result = match published.await {
+                DurablePublicationOutcome::Applied => PublicationResult::Applied(id),
+                // Either way the batch reached no reader; the owner's rebase restores its
+                // projection from what the log holds.
+                DurablePublicationOutcome::Refused | DurablePublicationOutcome::LogRefused(_) => {
+                    PublicationResult::Refused(id)
+                }
             };
             completion.send(OwnerEvent::Publication(result));
         });
         Ok(None)
+    }
+}
+
+fn batch_id(batch: &PublicationBatch) -> BatchId {
+    match batch {
+        PublicationBatch::Commit { id, .. } | PublicationBatch::Rebase { id, .. } => *id,
     }
 }
 
@@ -67,21 +110,30 @@ fn stamp(id: BatchId) -> HubPublicationStamp {
     }
 }
 
-fn adapt_batch(batch: PublicationBatch, observed_at_seconds: i64) -> (BatchId, HubPublication) {
+enum AdaptedBatch {
+    Commit {
+        id: BatchId,
+        facts: Vec<HubPublicationFact>,
+        observed_at_seconds: i64,
+    },
+    Rebase {
+        id: BatchId,
+        baseline: HubPublicationBaseline,
+    },
+}
+
+fn adapt_batch(batch: PublicationBatch, observed_at_seconds: i64) -> AdaptedBatch {
     match batch {
         PublicationBatch::Commit { id, facts } => {
             let mut hub = Vec::with_capacity(facts.len());
             for fact in facts {
                 adapt_fact(fact, &mut hub);
             }
-            (
+            AdaptedBatch::Commit {
                 id,
-                HubPublication::Commit {
-                    stamp: stamp(id),
-                    facts: hub,
-                    observed_at_seconds,
-                },
-            )
+                facts: hub,
+                observed_at_seconds,
+            }
         }
         PublicationBatch::Rebase {
             id,
@@ -93,20 +145,17 @@ fn adapt_batch(batch: PublicationBatch, observed_at_seconds: i64) -> (BatchId, H
                 HistoryAvailability::Unavailable => HubHistoryAvailability::Unavailable,
             };
             let current = baseline.projection;
-            (
+            AdaptedBatch::Rebase {
                 id,
-                HubPublication::Rebase {
-                    stamp: stamp(id),
-                    baseline: Box::new(HubPublicationBaseline {
-                        state: current.state,
-                        turn_running: !matches!(baseline.turn, SessionTurn::Idle),
-                        capabilities: current.capabilities,
-                        settings: current.settings,
-                        skills: current.skills,
-                        history,
-                    }),
+                baseline: HubPublicationBaseline {
+                    state: current.state,
+                    turn_running: !matches!(baseline.turn, SessionTurn::Idle),
+                    capabilities: current.capabilities,
+                    settings: current.settings,
+                    skills: current.skills,
+                    history,
                 },
-            )
+            }
         }
     }
 }
@@ -125,7 +174,14 @@ fn adapt_fact(fact: PublicationFact, hub: &mut Vec<HubPublicationFact>) {
             hub.push(HubPublicationFact::Skills(view));
             return;
         }
-        PublicationFact::Replay { event, .. } => event,
+        PublicationFact::ReplayItem { fact, .. } | PublicationFact::StreamItem { fact, .. } => {
+            hub.push(HubPublicationFact::Item(fact));
+            return;
+        }
+        PublicationFact::Replay { event, .. } => {
+            hub.push(HubPublicationFact::ReplayedEvent(event));
+            return;
+        }
         PublicationFact::Capabilities { report, .. } => SessionEvent::CapabilitiesChanged {
             capabilities: report,
         },

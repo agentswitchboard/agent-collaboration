@@ -1,10 +1,38 @@
-//! In-memory publication, inventory metadata, and replay for provider sessions.
+//! In-memory publication, inventory metadata, and replay for provider sessions, and the one
+//! writer of the Router's session log.
 
+mod draft_journal_writer;
+mod durable_publication;
 mod provider_session_event_hub;
+mod recording_health;
+mod registration_lookup;
+mod session_log_facts;
+mod session_log_writer;
 
+pub use draft_journal_writer::{
+    DRAFT_SAVE_TICK, DraftJournalWriter, DraftLayoutRollout, DraftPartKey, DraftTickReport,
+};
+pub use durable_publication::{
+    DurablePublicationOutcome, DurablePublisher, session_log_input, session_log_key,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_session_event_hub::HeldSessionHistory;
 pub use provider_session_event_hub::owner_inbox;
 pub use provider_session_event_hub::{
-    HubReceiveError, ProviderSessionEventHub, SessionTitleObserver, receive_hub_event,
+    HubReceiveError, ITEM_LIMIT_BYTES, ProviderSessionEventHub, SessionTitleObserver,
+    TypedItemChange, TypedItemsAttachment, TypedItemsSnapshot, receive_hub_event,
 };
+pub use recording_health::{
+    BUSY_RECOVERY_PROBE_INTERVAL, NewTurnAdmission, RecordingBehindReason, RecordingBudget,
+    RecordingHealth,
+};
+pub use registration_lookup::RegistrationLookup;
+pub use session_log_facts::lasting_log_facts;
+pub use session_log_writer::{
+    ApprovalWaitRecord, DraftSaveFailure, RecoveryReadinessGate, SessionLogCommitFailure,
+    SessionLogCommitted, SessionLogDurableCut, SessionLogReadError, SessionLogWriter,
+    SessionLogWriterTask,
+};
+/// The refusal [`SessionLogCommitFailure::Refused`] carries.
+pub use switchboard_session_log::SessionLogEventRefusal;
+pub use switchboard_session_log::{SESSION_LOG_FILE_NAME, SessionLogKey};

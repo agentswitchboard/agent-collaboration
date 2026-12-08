@@ -30,6 +30,8 @@ pub enum ProviderSessionActivity {
 /// Session model types chosen by the controller. The harness supplies their values.
 pub trait HarnessLifecyclePayloads: Send + Sync + 'static {
     type Event: Send + 'static;
+    /// A typed item change, carried beside the event stream to the session hub.
+    type ItemFact: Send + 'static;
     type SkillView: Send + 'static;
     type TurnOutcome: Send + 'static;
     type Capabilities: Send + 'static;
@@ -77,6 +79,15 @@ pub trait HarnessCallbackIngress<Payloads: HarnessLifecyclePayloads>:
         run: SessionGeneration,
         turn: TurnId,
         event: Payloads::Event,
+    ) -> CallbackAdmission;
+
+    /// Report a typed item change observed for one generation, admitted exactly like
+    /// [`Self::report_for_generation`]: an ended generation is refused with `Ended`.
+    fn report_item_for_generation(
+        &self,
+        session: &HarnessSessionId,
+        run: SessionGeneration,
+        fact: Payloads::ItemFact,
     ) -> CallbackAdmission;
 
     /// Report an out-of-reader skill view using the controller's current generation.
@@ -130,7 +141,12 @@ pub trait OwnerHarnessBinding<Payloads: HarnessLifecyclePayloads>:
         &mut self,
         request: OpenRequest,
         reply: LifecycleReply<OpeningFact>,
-        events: LifecycleEventPort<Payloads::Event, Payloads::SkillView, Payloads::TurnOutcome>,
+        events: LifecycleEventPort<
+            Payloads::Event,
+            Payloads::SkillView,
+            Payloads::TurnOutcome,
+            Payloads::ItemFact,
+        >,
         retired: RunRetirement,
     ) -> Result<(), LifecycleRefusal>;
 
@@ -182,7 +198,12 @@ pub trait OwnerHarnessBinding<Payloads: HarnessLifecyclePayloads>:
         &self,
         setup: ActivationSetup,
         accepted: AcceptedRunSettings,
-        events: LifecycleEventPort<Payloads::Event, Payloads::SkillView, Payloads::TurnOutcome>,
+        events: LifecycleEventPort<
+            Payloads::Event,
+            Payloads::SkillView,
+            Payloads::TurnOutcome,
+            Payloads::ItemFact,
+        >,
         retired: RunRetirement,
     ) -> Result<(), ActivationRefusal>;
 

@@ -133,6 +133,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
         start_host_with_providers(&root, Some(startup), clock.clone(), vec![startup_provider])
             .await;
     let central_id = binding.await.unwrap();
+    assert_cursor_binding_started(&runtime, &session, &root, clock.clone()).await;
     load_cursor_provider(&runtime, &session).await;
 
     let client = CollaborationClient::connect_fixture(&root, CURSOR_SESSION, clock.clone())
@@ -341,7 +342,25 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
         .checked_add(Duration::from_secs(4 * 60))
         .unwrap();
     clock.not_due_check_now(warm_deadline).await;
-    clock.advance(Duration::from_secs(4 * 60)).unwrap();
+    // Simulated time moves in steps shorter than A19's stall allowance, each only after the
+    // session log has finished the force it had in flight (its store is free). One jump of
+    // four minutes across a real disk write would make that write read as stalled on the
+    // injected clock, and the warm prompt would rightly be refused while recording is behind.
+    let session_log = runtime
+        .provider_test_hub
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade)
+        .and_then(|hub| hub.session_log().cloned())
+        .expect("the Host's session log");
+    let idle_probe = switchboard_session_events::SessionLogKey::new("keep-warm-idle-probe");
+    let step = Duration::from_millis(200);
+    for _ in 0..(4 * 60 * 1000 / 200) {
+        session_log
+            .head(&idle_probe)
+            .await
+            .expect("the session log answers");
+        clock.advance(step).unwrap();
+    }
 
     // Wait for the real Cursor ACP fixture to record the warm prompt frame!
     loop {
@@ -594,6 +613,36 @@ fn scripted_cursor_provider(warm_wire: &Path) -> ExternalProviderStartup {
     )
     .unwrap();
     ExternalProviderStartup::Launch(binding)
+}
+
+/// The Cursor fixture agent must have started and still be bound before the test loads it.
+/// When it is not, the Host published why (its launch or initialize failure, or the binding's
+/// retirement); that reason is the failure, not a later `NotFound` at the load.
+async fn assert_cursor_binding_started(
+    runtime: &CollaborationRuntime,
+    session: &ProviderSessionRecord,
+    root: &Path,
+    clock: Arc<ManualClock>,
+) {
+    let supervisor = runtime.external_provider_supervisor.as_ref().unwrap();
+    if supervisor.has_binding(&session.target.endpoint) {
+        return;
+    }
+    let reader = CollaborationClient::connect_fixture(root, CURSOR_SESSION, clock)
+        .await
+        .unwrap();
+    let published = reader
+        .list_endpoints()
+        .await
+        .unwrap()
+        .endpoints
+        .into_iter()
+        .find(|description| description.endpoint == session.target.endpoint)
+        .map(|description| description.availability);
+    assert!(
+        supervisor.has_binding(&session.target.endpoint),
+        "the Cursor fixture agent is not bound; the Host published: {published:?}"
+    );
 }
 
 async fn load_cursor_provider(runtime: &CollaborationRuntime, session: &ProviderSessionRecord) {

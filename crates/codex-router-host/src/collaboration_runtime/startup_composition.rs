@@ -231,8 +231,29 @@ impl CollaborationRuntime {
         // Every harness gets all three endpoints until a client's configuration narrows it.
         let harness_mcp_servers =
             crate::provider_mcp_servers::HarnessMcpEndpoints::default().servers(&mcp_selectors);
+        let shutdown = CancellationToken::new();
+        let mut tasks = JoinSet::new();
+        // The one session-log writer: its startup repair closes the earlier run's open work
+        // before any session owner attaches, the approval link starts or a reader opens.
+        let (session_log, session_log_task) = switchboard_session_events::SessionLogWriter::open(
+            &inputs
+                .directory
+                .join(switchboard_session_events::SESSION_LOG_FILE_NAME),
+            std::sync::Arc::clone(&worker_clock),
+            switchboard_session_events::RecordingBudget::default(),
+        )
+        .await
+        .map_err(io::Error::other)?;
+        session_log
+            .run_startup_recovery()
+            .await
+            .map_err(io::Error::other)?;
+        // The writer outlives every listener and provider session: it stops last (lifecycle).
+        let session_log_lifecycle =
+            super::session_log_lifecycle::SessionLogLifecycle::start(session_log_task);
         let startup = crate::provider_startup_composition::compose_provider_startup(
             provider_launches,
+            std::sync::Arc::clone(&session_log),
             provider_store.clone(),
             &service_id,
             &service_epoch,
@@ -421,6 +442,8 @@ impl CollaborationRuntime {
                 host_text_routes,
                 antigravity_conversations_directory,
                 mcp_tokens: std::sync::Arc::clone(&mcp_tokens),
+                session_log,
+                approval_log_effects: session_log_lifecycle.approval_log_effects(),
             },
         )
         .await?;
@@ -433,7 +456,6 @@ impl CollaborationRuntime {
             .with_schedules(message_services.schedules)
             .with_keep_warm(message_services.keep_warm)
             .with_approvals(message_services.approvals);
-        let shutdown = CancellationToken::new();
         #[cfg(any(test, feature = "test-support"))]
         if !enforce_mcp_session_auth && let Some(supervisor) = &external_provider_supervisor {
             supervisor.enable_unregistered_create_for_test();
@@ -452,7 +474,6 @@ impl CollaborationRuntime {
                 concurrent_requests: collaboration_mcp::DEFAULT_CONCURRENT_REQUESTS,
                 shutdown: shutdown.clone(),
             });
-        let mut tasks = JoinSet::new();
         let mut provider_retirement_tasks = JoinSet::new();
         tasks.spawn(native.run(shutdown.clone()));
         tasks.spawn(acp.run(shutdown.clone()));
@@ -504,6 +525,7 @@ impl CollaborationRuntime {
             shutdown,
             tasks,
             provider_retirement_tasks,
+            session_log: session_log_lifecycle,
             manifest: Some(manifest),
             collaboration_api,
             tailscale_exposure: None,

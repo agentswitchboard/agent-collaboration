@@ -39,9 +39,9 @@ fn call(kind: ToolKind, action: ToolAction, state: ToolState) -> ToolCall {
 item_scenarios! {
     fn completed_shell_keeps_command_folder_output_and_success(examples) {
         examples.check("shell-completed",
-            r#"{"sourceName":"exec","kind":"execute","title":{"text":"Show directory","cut":false},"action":{"kind":"shell","command":{"text":"pwd","cut":false},"folder":"/work"},"state":{"kind":"completed","output":{"text":"/work","cut":false},"exitCode":0},"locations":[{"path":{"text":"src/lib.rs","cut":false},"line":5}]}"#,
+            r#"{"sourceName":{"text":"exec","cut":false},"kind":"execute","title":{"text":"Show directory","cut":false},"action":{"kind":"shell","command":{"text":"pwd","cut":false},"folder":{"text":"/work","cut":false}},"state":{"kind":"completed","output":{"text":"/work","cut":false},"exitCode":0},"locations":[{"path":{"text":"src/lib.rs","cut":false},"line":5}]}"#,
             ToolCall {
-                source_name: Some("exec".into()),
+                source_name: Some(whole("exec")),
                 title: Some(whole("Show directory")),
                 locations: vec![FileLocation {
                     path: whole("src/lib.rs"),
@@ -51,7 +51,7 @@ item_scenarios! {
                     ToolKind::Execute,
                     ToolAction::Shell {
                         command: whole("pwd"),
-                        folder: Some("/work".into()),
+                        folder: Some(whole("/work")),
                     },
                     ToolState::Completed {
                         output: Some(whole("/work")),
@@ -64,11 +64,11 @@ item_scenarios! {
 
     fn file_changes_keep_reported_text_or_just_the_path(examples) {
         examples.check("file-change-old-and-new-and-path-only",
-            r#"{"kind":"fileChange","changes":[{"path":"notes.txt","change":{"kind":"changed"},"diff":{"kind":"texts","old":"before","new":"after"}},{"path":"new.txt","change":{"kind":"added"}}]}"#,
+            r#"{"kind":"fileChange","changes":[{"path":{"text":"notes.txt","cut":false},"change":{"kind":"changed"},"diff":{"kind":"texts","old":"before","new":"after"}},{"path":{"text":"new.txt","cut":false},"change":{"kind":"added"}}]}"#,
             ToolAction::FileChange {
                 changes: vec![
                     FileChange {
-                        path: "notes.txt".into(),
+                        path: whole("notes.txt"),
                         change: FileChangeKind::Changed,
                         diff: Some(FileDiff::Texts {
                             old: Some("before".into()),
@@ -76,11 +76,12 @@ item_scenarios! {
                         }),
                     },
                     FileChange {
-                        path: "new.txt".into(),
+                        path: whole("new.txt"),
                         change: FileChangeKind::Added,
                         diff: None,
                     },
                 ],
+                omitted_changes: None,
             },
         );
     }
@@ -249,24 +250,52 @@ item_scenarios! {
             },
         );
         examples.check("file-diff-cut",
-            r#"{"kind":"fileChange","changes":[{"path":"small.txt","change":{"kind":"changed"},"diff":{"kind":"unifiedPatch","patch":"-a\n+b"}},{"path":"large.txt","change":{"kind":"changed"},"diff":{"kind":"cut","bytes":"262144"}}]}"#,
+            r#"{"kind":"fileChange","changes":[{"path":{"text":"small.txt","cut":false},"change":{"kind":"changed"},"diff":{"kind":"unifiedPatch","patch":"-a\n+b"}},{"path":{"text":"large.txt","cut":false},"change":{"kind":"changed"},"diff":{"kind":"cut","bytes":"262144"}}]}"#,
             ToolAction::FileChange {
                 changes: vec![
                     FileChange {
-                        path: "small.txt".into(),
+                        path: whole("small.txt"),
                         change: FileChangeKind::Changed,
                         diff: Some(FileDiff::UnifiedPatch {
                             patch: "-a\n+b".into(),
                         }),
                     },
                     FileChange {
-                        path: "large.txt".into(),
+                        path: whole("large.txt"),
                         change: FileChangeKind::Changed,
                         diff: Some(FileDiff::Cut {
                             bytes: 262_144.into(),
                         }),
                     },
                 ],
+                omitted_changes: None,
+            },
+        );
+        examples.check("file-change-path-cut-and-changes-omitted",
+            r#"{"kind":"fileChange","changes":[{"path":{"text":"deep/","cut":true,"fullBytes":"5000"},"change":{"kind":"added"},"diff":{"kind":"cut","bytes":"70000"}}],"omittedChanges":"1023"}"#,
+            ToolAction::FileChange {
+                changes: vec![FileChange {
+                    path: cut("deep/", 5000),
+                    change: FileChangeKind::Added,
+                    diff: Some(FileDiff::Cut {
+                        bytes: 70_000.into(),
+                    }),
+                }],
+                omitted_changes: Some(1023.into()),
+            },
+        );
+        examples.check("shell-source-name-and-folder-cut",
+            r#"{"sourceName":{"text":"exec","cut":true,"fullBytes":"2048"},"kind":"execute","action":{"kind":"shell","command":{"text":"ls","cut":false},"folder":{"text":"/work/","cut":true,"fullBytes":"6000"}},"state":{"kind":"pending"},"locations":[]}"#,
+            ToolCall {
+                source_name: Some(cut("exec", 2048)),
+                ..call(
+                    ToolKind::Execute,
+                    ToolAction::Shell {
+                        command: whole("ls"),
+                        folder: Some(cut("/work/", 6000)),
+                    },
+                    ToolState::Pending,
+                )
             },
         );
         examples.check("oversized-notice",

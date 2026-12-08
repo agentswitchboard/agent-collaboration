@@ -280,11 +280,15 @@ impl OwnerTransition {
             });
             let replay = std::mem::take(&mut self.next.ports.replay);
             if *via == RestoreVia::Load {
-                facts.extend(
-                    replay
-                        .into_iter()
-                        .map(|event| PublicationFact::Replay { run: *run, event }),
-                );
+                // In harness order: the turn events around an item say which turn it is in.
+                facts.extend(replay.into_iter().map(|step| match step {
+                    crate::session_owner::SessionObservation::Event(event) => {
+                        PublicationFact::Replay { run: *run, event }
+                    }
+                    crate::session_owner::SessionObservation::Item(fact) => {
+                        PublicationFact::ReplayItem { run: *run, fact }
+                    }
+                }));
             }
             self.append_setup(run.generation, &mut facts);
         } else if let SessionPublication::Created(run) = &fact {

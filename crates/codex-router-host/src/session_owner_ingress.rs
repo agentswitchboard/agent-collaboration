@@ -15,7 +15,7 @@ use provider_session_machines::{
     session_owner::{OwnerEvent, RequestFuture},
     session_turn_machine::SessionTurn,
 };
-use session_event_model::{SessionEvent, SkillView};
+use session_event_model::{SessionEvent, SkillView, TypedItemFact};
 use std::sync::{Arc, OnceLock, Weak};
 
 #[derive(Default)]
@@ -102,6 +102,40 @@ impl HarnessCallbackIngress<SessionHarnessPayloads<ExternalProviderApprovalConte
         generation: SessionGeneration,
         event: SessionEvent,
     ) -> CallbackAdmission {
+        self.report_live(session, generation, |expected_turn| OwnerEvent::Stream {
+            run: generation,
+            expected_turn,
+            event,
+        })
+    }
+
+    fn report_item_for_generation(
+        &self,
+        session: &HarnessSessionId,
+        generation: SessionGeneration,
+        fact: TypedItemFact,
+    ) -> CallbackAdmission {
+        self.report_live(session, generation, |expected_turn| {
+            OwnerEvent::StreamItem {
+                run: generation,
+                expected_turn,
+                fact,
+            }
+        })
+    }
+}
+
+impl SessionOwnerIngress {
+    /// Admit an observation only while `generation` is the owner's live run; the owner
+    /// checks the run and turn again when it receives the event.
+    fn report_live(
+        &self,
+        session: &HarnessSessionId,
+        generation: SessionGeneration,
+        event: impl FnOnce(
+            Option<provider_session_machines::session_turn_machine::TurnId>,
+        ) -> OwnerEvent,
+    ) -> CallbackAdmission {
         let Some(owner) = self.owner(&session.0) else {
             return CallbackAdmission::Ended;
         };
@@ -115,10 +149,6 @@ impl HarnessCallbackIngress<SessionHarnessPayloads<ExternalProviderApprovalConte
             SessionTurn::Idle => None,
             SessionTurn::Running { turn } | SessionTurn::Cancelling { turn } => Some(turn),
         };
-        inline_admission(owner.report_event(OwnerEvent::Stream {
-            run: generation,
-            expected_turn: turn,
-            event,
-        }))
+        inline_admission(owner.report_event(event(turn)))
     }
 }

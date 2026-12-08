@@ -1,0 +1,54 @@
+{
+  "keptFrom": "switchboard-session-log, event format version 1, plain JSON (M3, session-stream/DEL-13)",
+  "note": "The saved columns of each event exactly as the version 1 writer stores them. Never edit a body: a later Router must read these bytes as they are (R41).",
+  "events": [
+    {
+      "eventNumber": 1,
+      "formatVersion": 1,
+      "encoding": "plainJson",
+      "eventKind": "turnStarted",
+      "requestId": "",
+      "body": "{\"kind\":\"turnStarted\",\"turnId\":\"turn-1\"}"
+    },
+    {
+      "eventNumber": 2,
+      "formatVersion": 1,
+      "encoding": "plainJson",
+      "eventKind": "itemFinished",
+      "requestId": "",
+      "body": "{\"kind\":\"itemFinished\",\"item\":{\"id\":\"item-user-1\",\"turn\":\"turn-1\",\"order\":\"1\",\"firstSeenAtMs\":1000,\"body\":{\"kind\":\"user\",\"body\":{\"kind\":\"message\",\"text\":{\"text\":\"please list the files\",\"cut\":false},\"sender\":\"\"}}}}"
+    },
+    {
+      "eventNumber": 3,
+      "formatVersion": 1,
+      "encoding": "plainJson",
+      "eventKind": "itemFinished",
+      "requestId": "",
+      "body": "{\"kind\":\"itemFinished\",\"item\":{\"id\":\"item-tool-2\",\"turn\":\"turn-1\",\"order\":\"2\",\"firstSeenAtMs\":1000,\"body\":{\"kind\":\"assistant\",\"group\":{\"id\":\"group-1\",\"order\":\"2\"},\"body\":{\"kind\":\"toolCall\",\"call\":{\"kind\":\"execute\",\"action\":{\"kind\":\"shell\",\"command\":{\"text\":\"ls -la\",\"cut\":false}},\"state\":{\"kind\":\"completed\",\"exitCode\":0},\"locations\":[]}}}}}"
+    },
+    {
+      "eventNumber": 4,
+      "formatVersion": 1,
+      "encoding": "plainJson",
+      "eventKind": "approvalWaitOpened",
+      "requestId": "",
+      "body": "{\"kind\":\"approvalWaitOpened\",\"privateRef\":\"wait-ref-1\",\"turnId\":\"turn-1\",\"itemId\":\"item-tool-2\"}"
+    },
+    {
+      "eventNumber": 5,
+      "formatVersion": 1,
+      "encoding": "plainJson",
+      "eventKind": "approvalWaitClosed",
+      "requestId": "",
+      "body": "{\"kind\":\"approvalWaitClosed\",\"privateRef\":\"wait-ref-1\",\"localState\":\"closed\"}"
+    },
+    {
+      "eventNumber": 6,
+      "formatVersion": 1,
+      "encoding": "plainJson",
+      "eventKind": "turnEnded",
+      "requestId": "",
+      "body": "{\"kind\":\"turnEnded\",\"turnId\":\"turn-1\",\"outcome\":\"ended\"}"
+    }
+  ]
+}

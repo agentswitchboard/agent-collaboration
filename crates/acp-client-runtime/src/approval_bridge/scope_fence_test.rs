@@ -279,6 +279,7 @@ async fn generation_retirement_before_register_wait_fences_admission_and_drains_
                                 incarnation: context.incarnation,
                                 generation: context.generation,
                                 turn: context.turn.expect("turn"),
+tool_call: None,
                                 sdk_id,
                                 callback_claims: claims,
                                 is_batch: false,

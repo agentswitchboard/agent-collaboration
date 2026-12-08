@@ -162,6 +162,48 @@ pagination, failed turns, timeouts, overlap, three retries, skipped disabled
 marks, and the inclusive schedule end. One `ManualClock` drives every mark and
 the live bearer renewals.
 
+`joined_approval_stack::v26_approval_custody` runs V26's custody, restart and
+merger half through the shipped `compose_approval_core`, the Router's
+session-log writer and a real local Central link. A wait reaches Central only
+after its private record is forced: a test-support observer on the real
+`ApprovalLinkBridge` reads the log through a separate connection at the moment
+each Raise is handed to the link, and finds the record already saved open;
+while another connection holds the log's lock the ask is refused locally and
+nothing crosses the bridge. An ask the agent withdraws while its open is held
+in the writer is closed once, with the same turn and item, when the open lands.
+Central's machine link has a real outage and comes back inside one Router run
+(`ConnectionLost`, then a redial driven by the manual clock, bounded by steps):
+a wait raised before it is answered over the new connection, and an ask made
+during it is forced, offered once the link is back, and answered. The log file and its
+write-ahead file hold no offer or answer text. A restarted Router's repair
+closes an open wait as interrupted and raises nothing again. The approval-view
+merger is fed the real Central lists and log rows from both disagreement
+directions; the build that reads the log as the pending list fails. External
+`R56` serving is DEL-14's.
+
+The library case
+`session_owner_scripted_harness_test::recovery::recording` is V25's Host half:
+the real owner door and executor over a hub with a session-log writer. While a
+held lock keeps recording behind, the running turn's local stop reaches
+`begin_cancel` and `send_cancel`, and a new Prompt is refused before any offer
+reaches the harness. Once the lock is gone, the writer's own probe recovers
+recording and the very next Prompt is admitted, with no other session saved.
+
+`collaboration_runtime::session_log_lifecycle` (library) checks the shutdown
+order: an approval log effect still in flight when shutdown begins is saved;
+a close custody kept after a failed save, with no later custody step, is
+retried by the clean stop; and a close whose save fails during the stop's own
+drain is kept, then retried after the drain and saved, with only the stop's
+hold keeping custody alive. When the lock outlasts that one retry, the stop
+fails and names the close left unsaved, and the wait is still open. Each close
+goes through the Host's own close path (`ApprovalLogEffects::save_wait_close`),
+and each outcome is read back through a separate connection.
+
+`collaboration_runtime::message_startup_cases::shipping_keep_warm_startup` (library) starts the
+shipping Host with a Cursor fixture agent. If the agent is not bound once its
+session is created, it fails at once with the availability the Host published
+for the endpoint (the startup or retirement reason), not later with `NotFound`.
+
 `collaboration_runtime::message_startup_cases` (library) starts the shipping
 Host composition. It checks that an unenrolled message front and a Router with
 no message link refuse custody and a served `message_send` with different

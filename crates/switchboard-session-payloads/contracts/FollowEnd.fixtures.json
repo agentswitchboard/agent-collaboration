@@ -1,0 +1,6 @@
+{"examples":[
+{"name":"ended-success-without-position","value":{"ending":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"kind":"success"},"kind":"ended","lastPosition":null}},
+{"name":"ended-history-replaced","value":{"ending":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"kind":"startAgain","reason":"historyReplaced"},"kind":"ended","lastPosition":{"event":"42","historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","kind":"savedHistory"}}},
+{"name":"ended-cancelled-in-memory-position-above-2-53","value":{"ending":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"kind":"cancelledOrTimedOut"},"kind":"ended","lastPosition":{"event":"9007199254740993","kind":"inMemoryRun","routerRunId":"01890f2e-7b4c-7cc0-98c4-000000000003"}}},
+{"name":"refused","value":{"kind":"refused"}}
+],"revision":"session-read-contract-v1-r4"}

@@ -19,9 +19,34 @@ pub struct ApprovalAsk {
     scope: ApprovalScope,
     waiting_request: WaitingRequestId,
     offer: ProviderAskOffer,
+    tool_call: Option<ApprovalToolCallId>,
+}
+
+/// The agent's own id for the tool call an ask is about, proved by the harness. Items the
+/// agent names keep their ids (R25), so this is also the wait's item in the session log (R49).
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct ApprovalToolCallId(String);
+
+impl ApprovalToolCallId {
+    /// `None` for an empty id: an ask without a named tool call has no item.
+    #[must_use]
+    pub fn from_agent(id: &str) -> Option<Self> {
+        (!id.is_empty()).then(|| Self(id.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl ApprovalAsk {
+    /// The tool call the ask is about, when the agent named one.
+    #[must_use]
+    pub const fn tool_call(&self) -> Option<&ApprovalToolCallId> {
+        self.tool_call.as_ref()
+    }
+
     #[must_use]
     pub const fn scope(&self) -> &ApprovalScope {
         &self.scope
@@ -352,6 +377,22 @@ impl HarnessApprovalValues {
             scope,
             waiting_request: WaitingRequestId::from_admission(fresh_local_nonce),
             offer,
+            tool_call: None,
+        }
+    }
+
+    /// Names an admitted ask about a tool call the harness proved by the agent's own id.
+    #[must_use]
+    pub fn admitted_tool_ask(
+        &self,
+        scope: ApprovalScope,
+        fresh_local_nonce: RequestId,
+        offer: ProviderAskOffer,
+        tool_call: ApprovalToolCallId,
+    ) -> ApprovalAsk {
+        ApprovalAsk {
+            tool_call: Some(tool_call),
+            ..self.admitted_ask(scope, fresh_local_nonce, offer)
         }
     }
 

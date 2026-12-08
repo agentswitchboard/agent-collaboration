@@ -223,6 +223,29 @@ impl ApprovalLinkPort for SharedLink {
 
 pub(super) struct FixedSessionRecord(pub(super) CentralSessionId);
 
+/// The session log as this fixture's custody sees it: every wait's record is forced at once.
+#[derive(Default)]
+struct ImmediatelyForcedWaits {
+    custody: std::sync::OnceLock<
+        std::sync::Weak<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks>,
+    >,
+}
+
+impl switchboard_approval_custody::ApprovalWaitLogPort<SessionRef> for ImmediatelyForcedWaits {
+    fn force_wait_open(&self, open: switchboard_approval_custody::WaitLogOpen<SessionRef>) {
+        if let Some(custody) = self.custody.get().and_then(std::sync::Weak::upgrade) {
+            custody.on_wait_forced(
+                &open.waiting_request,
+                switchboard_approval_custody::WaitForceOutcome::Forced {
+                    durable_ref: open.private_ref.to_string(),
+                },
+            );
+        }
+    }
+
+    fn record_wait_closed(&self, _close: switchboard_approval_custody::WaitLogClose) {}
+}
+
 impl ApprovalSessionRecordPort for FixedSessionRecord {
     type ManagedAssociation = SessionRef;
 
@@ -389,6 +412,7 @@ pub(super) fn build_custody_and_bindings(
         enrollment: 1,
         router_run,
     };
+    let wait_log = Arc::new(ImmediatelyForcedWaits::default());
     let custody = Arc::new(ApprovalCustodyService::new(
         authority.clone(),
         custody_values,
@@ -396,7 +420,12 @@ pub(super) fn build_custody_and_bindings(
         SharedLink(Arc::clone(&link)),
         FixedSessionRecord(central_session),
         FixedIdMint(request_id),
+        Arc::clone(&wait_log)
+            as Arc<dyn switchboard_approval_custody::ApprovalWaitLogPort<SessionRef>>,
     ));
+    let force_callbacks: Arc<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks> =
+        custody.clone();
+    let _attached = wait_log.custody.set(Arc::downgrade(&force_callbacks));
     let link_attempt = LinkAttempt {
         connection: 1,
         dial: DialAttempt::new(1),

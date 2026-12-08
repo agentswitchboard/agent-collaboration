@@ -22,8 +22,8 @@ use provider_session_machines::{
         ObservedTurnApprovalLeaseRefusal, OpenAttempt, OpenRequest, OpeningFact, OpeningFailure,
         OwnerHarnessBinding, PermissionModeReport, ReplayCompleteness, RestoreLoadReadback,
         RestoreSettingRefusal, RestoredOpening, RunRetirement, SessionCreatedSetupFact,
-        SessionLifecycleFact, SessionLifecyclePort, SettingAttempt, SettingFact, SetupReport,
-        SlotEvidence, StreamTurn,
+        SessionLifecycleFact, SessionLifecyclePort, SessionObservation, SettingAttempt,
+        SettingFact, SetupReport, SlotEvidence, StreamTurn,
     },
     session_lifecycle_machine::{CloseAttempt, LoadAttempt, RestoreVia},
     session_owner::{
@@ -64,6 +64,10 @@ pub(super) enum ScriptObservation {
     PromptOffered(DispatchAuthorization),
     PromptHeld(DispatchAuthorization),
     PromptTaken(DispatchAuthorization),
+    /// The owner's local stop reached the harness's `begin_cancel`.
+    CancelBegun(DispatchAuthorization),
+    /// The owner's local stop reached the harness's `send_cancel`.
+    CancelSent(DispatchAuthorization),
     SteerTaken(
         DispatchAuthorization,
         provider_session_machines::session_turn_machine::TurnId,
@@ -106,6 +110,24 @@ pub(super) struct ScriptControls {
     pub(super) policy: Option<
         Arc<dyn provider_session_machines::session_owner::RequestPolicy<HostRequestPayloads>>,
     >,
+    /// When set, a load's history and the live stream are ACP `session/update` bodies run
+    /// through the real ACP projection instead of the plain scripted items.
+    pub(super) acp_turns: Option<Arc<AcpTurns>>,
+}
+
+/// ACP `session/update` bodies: what a load replays, and what each activation streams.
+#[derive(Default)]
+pub(super) struct AcpTurns {
+    pub(super) replay: Vec<serde_json::Value>,
+    pub(super) live: Vec<serde_json::Value>,
+}
+
+/// A fresh real projection for one opened session, as the ACP reader keeps one per run.
+fn acp_projection() -> acp_client_runtime::acp_projection_fixture::AcpProjectionFixture {
+    acp_client_runtime::acp_projection_fixture::AcpProjectionFixture::new(
+        SCRIPTED_SESSION,
+        Arc::new(acp_provider_adapters::StandardAcpBehavior),
+    )
 }
 
 pub(super) struct PausedReplay {
@@ -124,7 +146,11 @@ impl PausedReplay {
             .events
             .send(SessionLifecycleFact::Replay {
                 run: self.run,
-                events: self.captured,
+                history: self
+                    .captured
+                    .into_iter()
+                    .map(SessionObservation::Event)
+                    .collect(),
             })
             .await;
         self.reply.send(OpeningFact::Restored {
@@ -212,6 +238,15 @@ impl ScriptedHarness {
     pub(super) fn run_events(&self, owner: OwnerIncarnation) -> Option<SessionLifecyclePort> {
         let state = lock(&self.owners).get(&owner)?.clone();
         lock(&state).run_events.clone()
+    }
+
+    /// Every flat event this binding reported (replayed, then live), in send order.
+    pub(super) fn sent_flat(&self, owner: OwnerIncarnation) -> Vec<SessionEvent> {
+        let state = lock(&self.owners)
+            .get(&owner)
+            .expect("fixture binding")
+            .clone();
+        lock(&state).sent_flat.clone()
     }
 
     pub(super) fn settings_used(&self, owner: OwnerIncarnation) -> Vec<SessionGeneration> {
@@ -338,6 +373,9 @@ struct BindingState {
     prompt_reply: Option<(DispatchAuthorization, ReservedWorkReply)>,
     approval: Option<(ExactTurn, ExternalProviderApprovalContext)>,
     pending_request: Option<loss::PendingRequest>,
+    /// The opened session's projection, carried from its load into its live stream.
+    projection: Option<acp_client_runtime::acp_projection_fixture::AcpProjectionFixture>,
+    sent_flat: Vec<SessionEvent>,
 }
 
 impl BindingState {
@@ -382,6 +420,7 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                 let journal = self.journal.clone();
                 let capture = self.replay;
                 let pause_replay = self.controls.pause_replay.clone();
+                let acp_turns = self.controls.acp_turns.clone();
                 self.tasks.spawn(async move {
                     let open = async {
                         let readback = RestoreLoadReadback {
@@ -405,19 +444,42 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                                     std::future::pending::<()>().await;
                                     return;
                                 }
-                                let replay = match capture.capture() {
-                                    Ok(replay) => replay,
-                                    Err(failure) => {
-                                        record(&journal, ScriptObservation::ReplayLost(run));
-                                        reply.send(OpeningFact::RestoreFailed { run, failure });
-                                        return;
+                                let history = if let Some(turns) = &acp_turns {
+                                    // The production load replay: it recovers each turn and
+                                    // keeps events and items in one order.
+                                    let (projection, replayed) =
+                                        acp_client_runtime::acp_projection_fixture::AcpProjectionFixture::load(
+                                            SCRIPTED_SESSION,
+                                            Arc::new(acp_provider_adapters::StandardAcpBehavior),
+                                            &turns.replay,
+                                        )
+                                        .expect("the load replays its ACP history");
+                                    let mut guard = lock(&state);
+                                    guard.projection = Some(projection);
+                                    guard.sent_flat.extend(replayed.history.iter().filter_map(
+                                        |step| match step {
+                                            SessionObservation::Event(event) => {
+                                                Some(event.clone())
+                                            }
+                                            SessionObservation::Item(_) => None,
+                                        },
+                                    ));
+                                    replayed.history
+                                } else {
+                                    match capture.capture() {
+                                        Ok(replay) => replay
+                                            .into_iter()
+                                            .map(SessionObservation::Event)
+                                            .collect(),
+                                        Err(failure) => {
+                                            record(&journal, ScriptObservation::ReplayLost(run));
+                                            reply.send(OpeningFact::RestoreFailed { run, failure });
+                                            return;
+                                        }
                                     }
                                 };
                                 if events
-                                    .send(SessionLifecycleFact::Replay {
-                                        run,
-                                        events: replay,
-                                    })
+                                    .send(SessionLifecycleFact::Replay { run, history })
                                     .await
                                     .is_err()
                                 {
@@ -548,6 +610,33 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
             state.run_events = Some(events.clone());
         }
         record(&self.journal, ScriptObservation::Activated(setup));
+        // The live updates continue the projection the load opened, as the ACP reader does.
+        let live =
+            self.controls.acp_turns.as_ref().map(|turns| {
+                let mut guard = lock(&self.state);
+                let mut projection = guard.projection.take().unwrap_or_else(acp_projection);
+                for update in &turns.live {
+                    projection
+                        .observe(update)
+                        .expect("live ACP update projects");
+                }
+                projection.finish_turn().expect("live items finish");
+                let facts = projection.take_live(run, None);
+                for fact in &facts {
+                    if let SessionLifecycleFact::StreamFlush { observations, .. } = fact {
+                        guard
+                            .sent_flat
+                            .extend(observations.iter().filter_map(
+                                |observation| match observation {
+                                    SessionObservation::Event(event) => Some(event.clone()),
+                                    SessionObservation::Item(_) => None,
+                                },
+                            ));
+                    }
+                }
+                guard.projection = Some(projection);
+                facts
+            });
         let journal = self.journal.clone();
         self.tasks.spawn(async move {
             let stream = async {
@@ -563,17 +652,26 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                     return;
                 }
                 record(&journal, ScriptObservation::SkillsReported);
-                if events
-                    .send(SessionLifecycleFact::Stream {
-                        run,
-                        turn: StreamTurn::Observed(None),
-                        event: item_event(LIVE_TEXT),
-                    })
-                    .await
-                    .is_ok()
-                {
-                    record(&journal, ScriptObservation::LiveReported);
+                let Some(live) = live else {
+                    if events
+                        .send(SessionLifecycleFact::StreamFlush {
+                            run,
+                            turn: StreamTurn::Observed(None),
+                            observations: vec![SessionObservation::Event(item_event(LIVE_TEXT))],
+                        })
+                        .await
+                        .is_ok()
+                    {
+                        record(&journal, ScriptObservation::LiveReported);
+                    }
+                    return;
+                };
+                for fact in live {
+                    if events.send(fact).await.is_err() {
+                        return;
+                    }
                 }
+                record(&journal, ScriptObservation::LiveReported);
             };
             tokio::select! {
                 biased;

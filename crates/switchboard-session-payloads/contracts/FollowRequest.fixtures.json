@@ -1,0 +1,6 @@
+{"examples":[
+{"name":"after-page","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"maxBytes":1048576,"readVersion":1,"start":{"asOf":"41","historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","kind":"afterPage"}}},
+{"name":"after-saved-position","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"maxBytes":1048576,"readVersion":1,"start":{"kind":"afterPosition","position":{"event":"42","historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","kind":"savedHistory"}}}},
+{"name":"baseline-as-of","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"maxBytes":1048576,"readVersion":1,"start":{"asOf":"41","kind":"baselineAsOf"}}},
+{"name":"baseline-at-saved-head","value":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"maxBytes":1048576,"readVersion":1,"start":{"kind":"baselineAsOf"}}}
+],"revision":"session-read-contract-v1-r4"}

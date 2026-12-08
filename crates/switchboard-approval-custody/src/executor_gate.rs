@@ -12,7 +12,7 @@ use switchboard_run_gate::{
 
 use crate::{
     ports::{ApprovalLinkPort, CustodyObserver, LinkDispatch, RecordedEndingConflict},
-    state::{ActiveRun, CustodyState, PendingWireCommand, WaitEntry, build_raise},
+    state::{ActiveRun, CustodyState, DueWaitForce, PendingWireCommand, WaitEntry, build_raise},
 };
 
 pub(crate) struct StepContext<'a, H> {
@@ -57,9 +57,17 @@ where
         match WaitState::bound(raise, ask.waiting_request.clone()) {
             Ok(wait) => {
                 state.insert_wait(
-                    ask.waiting_request,
-                    WaitEntry::new(wait, Some(ask.request_id), None),
+                    ask.waiting_request.clone(),
+                    WaitEntry::new(wait, Some(ask.request_id.clone()), None)
+                        .awaiting_force(ask.link.clone()),
                 );
+                state.forces_due.push(DueWaitForce {
+                    waiting_request: ask.waiting_request,
+                    private_ref: ask.request_id,
+                    session: ask.session,
+                    link: ask.link,
+                    router_run: router_run.clone(),
+                });
             }
             Err(_) => {
                 ctx.harness.revoke_wait_binding(
@@ -163,7 +171,13 @@ pub(crate) fn publish_single_due_locked<Enrollment, Connection, Association>(
         .run
         .as_ref()
         .is_some_and(|active| !active.gate.is_terminal() && active.gate.ready_link().is_some());
-    if is_ready && state.waits.contains_key(waiting_request) {
+    // A wait reaches the link only once the log's record of it is forced (R49).
+    if is_ready
+        && state
+            .waits
+            .get(waiting_request)
+            .is_some_and(WaitEntry::may_reach_link)
+    {
         commands.push(PendingWireCommand::PublishWait {
             waiting_request: waiting_request.clone(),
         });
@@ -198,8 +212,11 @@ where
     }) else {
         return PublishDispatchOutcome::Dispatched;
     };
-    let Some((prev_wait, prev_last_raise, prev_raise_blocked, raise_retry_blocked)) =
-        state.waits.get(waiting_request).map(|entry| {
+    let Some((prev_wait, prev_last_raise, prev_raise_blocked, raise_retry_blocked)) = state
+        .waits
+        .get(waiting_request)
+        .filter(|entry| entry.may_reach_link())
+        .map(|entry| {
             (
                 entry.wait.clone(),
                 entry.last_raise_call.clone(),

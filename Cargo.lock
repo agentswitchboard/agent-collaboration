@@ -31,6 +31,7 @@ dependencies = [
  "switchboard-approval-ports",
  "switchboard-harness-contracts",
  "switchboard-harness-shared-mechanics",
+ "switchboard-session-payloads",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1356,6 +1357,8 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "switchboard-session-events",
+ "switchboard-session-payloads",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
@@ -1434,6 +1437,8 @@ dependencies = [
  "switchboard-message-custody",
  "switchboard-message-system",
  "switchboard-session-events",
+ "switchboard-session-log",
+ "switchboard-session-payloads",
  "switchboard-session-registration",
  "switchboard-session-store",
  "tempfile",
@@ -5664,6 +5669,7 @@ dependencies = [
  "serde",
  "serde_json",
  "switchboard-harness-contracts",
+ "switchboard-session-payloads",
 ]
 
 [[package]]
@@ -6486,6 +6492,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "switchboard-session-payloads",
  "thiserror 2.0.18",
  "workspace-ids",
 ]
@@ -6499,11 +6506,15 @@ dependencies = [
  "collaboration-contracts",
  "collaboration-protocol",
  "futures-util",
+ "hegeltest",
  "message-board",
  "router-clock",
  "serde",
  "serde_json",
  "session-event-model",
+ "sqlx",
+ "switchboard-session-log",
+ "switchboard-session-payloads",
  "switchboard-session-store",
  "tempfile",
  "thiserror 2.0.18",
@@ -6511,6 +6522,24 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-session-log"
+version = "0.1.194"
+dependencies = [
+ "hegeltest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "switchboard-session-log",
+ "switchboard-session-payloads",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "uuid",
+ "workspace-ids",
 ]
 
 [[package]]
@@ -6522,6 +6551,16 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-session-ports"
+version = "0.1.194"
+dependencies = [
+ "switchboard-session-calls",
+ "switchboard-session-payloads",
+ "thiserror 2.0.18",
  "workspace-ids",
 ]
 

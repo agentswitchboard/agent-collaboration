@@ -8,16 +8,15 @@ use switchboard_session_payloads::{
 };
 
 use super::{
-    OPERATION_ID,
+    OPERATION_ID, address,
     contract_item_fixtures::{
         ItemExamples, assistant_item, money_item, tool_item, user_item, whole,
     },
-    contract_manifest::{REVISION, ROOTS, manifest},
+    contract_manifest::{CALL_ROOTS, CALL_ROOTS_WITH_REFUSALS, REVISION, ROOTS, manifest},
     contract_refusals::{RefusedExample, refused_event_records, refused_items},
     contract_schema::{contract_validator, schema_for},
     item_actions, item_examples,
     reserved_seams::{MADE_UP_REQUEST_ID, event_record},
-    target,
 };
 
 #[derive(Serialize)]
@@ -61,11 +60,11 @@ fn session_read_contract_artifacts_match_generation() {
         check_accepted(name, event, &event_validator);
     }
     let load_request = LoadRequest {
-        target: target(),
+        address: address(),
         operation_id: OPERATION_ID.parse().unwrap(),
     };
     let load_query = LoadQuery {
-        target: target(),
+        address: address(),
         operation_id: OPERATION_ID.parse().unwrap(),
     };
     check_accepted(
@@ -115,7 +114,8 @@ fn session_read_contract_artifacts_match_generation() {
     check_one_revision_on_disk();
 }
 
-const CONTRACT_FILES: [&str; 12] = [
+/// The files this crate's exporter writes.
+const PAYLOAD_CONTRACT_FILES: [&str; 12] = [
     "Item.schema.json",
     "SessionEventRecord.schema.json",
     "LoadRequest.schema.json",
@@ -130,27 +130,59 @@ const CONTRACT_FILES: [&str; 12] = [
     "session-read-contract.json",
 ];
 
+/// The TypeScript generated from every published schema.
+pub(super) const TYPESCRIPT_FILE: &str = "session-read-contract.ts";
+
+/// Every file in the contract directory: this crate's, the read-call exporter's, and the
+/// generated TypeScript.
+fn contract_files() -> std::collections::BTreeSet<String> {
+    PAYLOAD_CONTRACT_FILES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .chain(CALL_ROOTS.iter().flat_map(|root| {
+            [
+                format!("{root}.schema.json"),
+                format!("{root}.fixtures.json"),
+            ]
+        }))
+        .chain(
+            CALL_ROOTS_WITH_REFUSALS
+                .iter()
+                .map(|root| format!("{root}.negatives.json")),
+        )
+        .chain([TYPESCRIPT_FILE.to_owned()])
+        .collect()
+}
+
 fn contract_directory() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts")
+}
+
+pub(super) fn read_contract_file(name: &str) -> Value {
+    let bytes = fs::read(contract_directory().join(name));
+    assert!(bytes.is_ok(), "{name}: missing contract file");
+    let value = serde_json::from_slice(&bytes.unwrap());
+    assert!(value.is_ok(), "{name}: invalid contract JSON");
+    value.unwrap()
 }
 
 fn check_contract_file_inventory() {
     let actual = fs::read_dir(contract_directory())
         .unwrap()
-        .map(|entry| entry.unwrap().file_name())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect::<std::collections::BTreeSet<_>>();
-    let expected = CONTRACT_FILES
-        .map(std::ffi::OsString::from)
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(actual, expected, "session-read contract file inventory");
-    for root in ROOTS {
+    assert_eq!(
+        actual,
+        contract_files(),
+        "session-read contract file inventory"
+    );
+    for root in ROOTS.into_iter().chain(CALL_ROOTS) {
         assert!(
-            CONTRACT_FILES.contains(&format!("{root}.schema.json").as_str()),
+            actual.contains(&format!("{root}.schema.json")),
             "{root}: every exported root has a schema"
         );
         assert!(
-            CONTRACT_FILES.contains(&format!("{root}.fixtures.json").as_str()),
+            actual.contains(&format!("{root}.fixtures.json")),
             "{root}: every exported root has examples"
         );
     }
@@ -165,10 +197,11 @@ fn check_one_revision_on_disk() {
             .unwrap();
     let revision = manifest.get("revision").and_then(Value::as_str).unwrap();
     assert_eq!(revision, REVISION);
-    for name in CONTRACT_FILES
-        .iter()
-        .filter(|name| !name.ends_with(".schema.json") && **name != "session-read-contract.json")
-    {
+    for name in contract_files().iter().filter(|name| {
+        name.ends_with(".json")
+            && !name.ends_with(".schema.json")
+            && *name != "session-read-contract.json"
+    }) {
         let file: Value = serde_json::from_slice(&fs::read(directory.join(name)).unwrap()).unwrap();
         assert_eq!(
             file.get("revision").and_then(Value::as_str),
@@ -273,6 +306,8 @@ fn check_item_fixture_inventory(examples: &ItemExamples) {
         "thinking-cut",
         "shell-command-title-and-locations-cut",
         "file-diff-cut",
+        "file-change-path-cut-and-changes-omitted",
+        "shell-source-name-and-folder-cut",
         "oversized-notice",
         "two-assistant-groups-1",
         "two-assistant-groups-2",
