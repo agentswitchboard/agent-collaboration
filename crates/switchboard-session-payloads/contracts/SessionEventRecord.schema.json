@@ -297,6 +297,7 @@
       "properties": {
         "line": {
           "format": "uint32",
+          "maximum": 4294967295,
           "minimum": 0,
           "type": [
             "integer",

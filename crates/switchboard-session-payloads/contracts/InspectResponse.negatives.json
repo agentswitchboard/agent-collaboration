@@ -1,0 +1,4 @@
+{"examples":[
+{"input":{"ending":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"kind":"refused"},"kind":"ending"},"name":"refused-with-address","path":".","reason":"unknown field `address`, there are no fields","root":"InspectResponse","schemaExpressible":true},
+{"input":{"address":{"attachmentGeneration":2,"machineId":"01890f2e-7b4c-7cc0-98c4-000000000001","sessionId":"native/thread"},"body":{"readiness":{"historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","kind":"savedNotLoaded","savedHead":"1"}},"kind":"ok","waitingPrompts":[{}]},"name":"waiting-prompt-published","path":".","reason":"no waiting prompt is published in this read-contract revision","root":"InspectResponse","schemaExpressible":true}
+],"revision":"session-read-contract-v1-r3"}

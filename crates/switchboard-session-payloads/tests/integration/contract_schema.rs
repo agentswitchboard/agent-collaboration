@@ -1,5 +1,9 @@
 use jsonschema::{Keyword, ValidationError, Validator};
-use schemars::{JsonSchema, generate::SchemaSettings, transform::ReplaceBoolSchemas};
+use schemars::{
+    JsonSchema, Schema,
+    generate::SchemaSettings,
+    transform::{RecursiveTransform, ReplaceBoolSchemas},
+};
 use serde_json::Value;
 
 struct Utf8ByteLimit(u64);
@@ -36,6 +40,9 @@ pub(super) fn contract_validator(schema: &Value) -> Validator {
 
 // The contract covers both canonical writes and optional inputs that normalize
 // on read, such as explicit null for an omitted output.
+//
+// `switchboard-session-calls` generates its roots with these same settings; a type both
+// crates publish must have one schema, which the TypeScript generator checks.
 pub(super) fn schema_for<T: JsonSchema>() -> Value {
     // An empty schema object represents unconstrained raw JSON for consumers
     // that translate schema objects into validators.
@@ -45,8 +52,19 @@ pub(super) fn schema_for<T: JsonSchema>() -> Value {
         SchemaSettings::draft2020_12()
             .for_deserialize()
             .with_transform(object_schemas)
+            .with_transform(RecursiveTransform(state_the_u32_ceiling))
             .into_generator()
             .into_root_schema_for::<T>(),
     )
     .unwrap()
+}
+
+// Schemars names a `u32` by its format, which a plain validator ignores. The Rust reader
+// refuses anything above `u32::MAX`, so the published schema states that ceiling too.
+fn state_the_u32_ceiling(schema: &mut Schema) {
+    if schema.get("format").and_then(Value::as_str) == Some("uint32")
+        && schema.get("maximum").is_none()
+    {
+        schema.insert("maximum".into(), u32::MAX.into());
+    }
 }
