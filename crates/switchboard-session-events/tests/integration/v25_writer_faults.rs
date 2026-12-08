@@ -225,6 +225,83 @@ async fn an_idle_writer_behind_a_busy_file_recovers_by_itself_once_the_lock_is_g
     stop.cancel();
 }
 
+/// The Reviewer's aged case: the last save waited past the recording budget, then failed
+/// because the file was busy. Once the writer's own probe finds the file writable, nothing of
+/// the session's is left unsaved in the writer, so it is not overdue and the next turn is
+/// admitted without any other save first.
+#[tokio::test]
+async fn an_aged_save_that_failed_busy_leaves_no_overdue_session_once_an_idle_writer_recovers() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (writer, task) = SessionLogWriter::with_store(
+        SessionLogStore::open(&path).await.expect("open"),
+        Arc::clone(&clock) as Arc<dyn RuntimeClock>,
+        RecordingBudget::default(),
+    );
+    writer.run_startup_recovery().await.expect("repair");
+    let session = session_input();
+    let mut holder = other_connection(&path).await;
+    // The save is queued while the writer's task has not started, and waits there past the
+    // one-second recording budget.
+    let aged_save = writer
+        .submit_events(
+            session.session_key.clone(),
+            Some(session.clone()),
+            vec![writer.new_event(SessionLogEventPayload::TurnStarted {
+                turn_id: "turn-1".parse().expect("turn id"),
+            })],
+        )
+        .expect("queued");
+    clock.advance(Duration::from_secs(2)).expect("advance");
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut holder)
+        .await
+        .expect("other connection takes the write lock");
+    let stop = CancellationToken::new();
+    tokio::spawn(task.run(stop.clone()));
+    let failed = aged_save.await.expect("answered").map(|_| ());
+    sqlx::query("ROLLBACK")
+        .execute(&mut holder)
+        .await
+        .expect("lock released");
+
+    // Nothing else is saved: only the injected clock moves, until the probe clears Busy.
+    let mut health = writer.recording_health(&session.session_key);
+    let mut intervals = 0;
+    while health == RecordingHealth::Behind(RecordingBehindReason::Busy) && intervals < 2_000 {
+        clock
+            .advance(switchboard_session_events::BUSY_RECOVERY_PROBE_INTERVAL)
+            .expect("advance");
+        intervals += 1;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        health = writer.recording_health(&session.session_key);
+    }
+    let admission = writer.admit_new_turn(&session.session_key);
+    let saved_while_recovering: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_events")
+        .fetch_one(&mut holder)
+        .await
+        .expect("events counted directly");
+    let next = start_turn(&writer, "turn-1").await;
+
+    assert_eq!(
+        failed,
+        Err(SessionLogCommitFailure::NotSaved(
+            RecordingBehindReason::Busy
+        ))
+    );
+    assert_eq!(
+        admission,
+        switchboard_session_events::NewTurnAdmission::Admitted,
+        "after {intervals} probe intervals the recovered writer admits the next turn"
+    );
+    assert_eq!(saved_while_recovering, 0, "the probe saved nothing");
+    assert_eq!(next, Ok(vec![1]));
+    stop.cancel();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_forced_save_stalled_past_the_a19_allowance_shows_as_behind_while_it_is_stalled() {
     let folder = tempfile::tempdir().expect("temp folder");

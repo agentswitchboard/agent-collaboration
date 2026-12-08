@@ -6,7 +6,9 @@
 //! While the rollout is `ReplaceOnly` every row is a `Replace` of the whole text; once `Append`
 //! is enabled, a row that only adds to the saved text is an `Append` of what was added. A row
 //! whose save was not confirmed may still have landed, so the part's journal is read back
-//! before its next row: no row is saved twice or on a revision the journal does not have.
+//! before its next row: no row is saved twice or on a revision the journal does not have. A
+//! journal read back cut to the item limit holds only the text's kept start and end, so its next
+//! row replaces the whole text.
 
 use std::{
     collections::BTreeMap,
@@ -62,6 +64,10 @@ pub struct DraftTickReport {
 enum JournalState {
     /// The journal's newest row for this attempt makes `revision`, whose text is `text`.
     Known { revision: u64, text: String },
+    /// Read back from a journal whose text was cut to the item limit: only its kept start and
+    /// end are known, not the whole text it stands for, so the next row replaces it whole and
+    /// never appends to it.
+    KnownCut { revision: u64 },
     /// A save was not confirmed; the journal is read back before the next row.
     Unknown,
 }
@@ -256,9 +262,14 @@ impl DraftJournalWriter {
                         revision: 0,
                         text: String::new(),
                     },
-                    |draft| JournalState::Known {
-                        revision: draft.revision,
-                        text: draft.text,
+                    |draft| match draft.full_bytes {
+                        Some(_cut) => JournalState::KnownCut {
+                            revision: draft.revision,
+                        },
+                        None => JournalState::Known {
+                            revision: draft.revision,
+                            text: draft.text,
+                        },
                     },
                 );
             if let Some(part) = self.lock().get_mut(&key)
@@ -276,19 +287,25 @@ impl DraftJournalWriter {
         let mut rows = Vec::new();
         for (key, part) in parts.iter_mut() {
             let history = &part.history;
-            let (Some(oldest_unsaved_at), JournalState::Known { revision, text }) =
-                (part.oldest_unsaved_at, &part.journal)
-            else {
+            let Some(oldest_unsaved_at) = part.oldest_unsaved_at else {
                 continue;
+            };
+            let (revision, saved_text) = match &part.journal {
+                JournalState::Known { revision, text } => (revision, Some(text.as_str())),
+                JournalState::KnownCut { revision } => (revision, None),
+                JournalState::Unknown => continue,
             };
             if part.in_flight {
                 continue;
             }
-            if &part.live_text == text {
+            if saved_text == Some(part.live_text.as_str()) {
                 part.oldest_unsaved_at = None;
                 continue;
             }
-            let (layout, row_text) = self.row_for(*revision, text, &part.live_text);
+            let (layout, row_text) = match saved_text {
+                Some(saved_text) => self.row_for(*revision, saved_text, &part.live_text),
+                None => (DraftLayout::Replace, part.live_text.clone()),
+            };
             let input = DraftRowInput {
                 session_key: key.session_key.clone(),
                 history_id: history.clone(),

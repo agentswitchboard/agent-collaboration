@@ -1,6 +1,9 @@
 //! Pure Host startup composition for Mac approval custody (R004: construction and injection only).
 
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{
+    Arc, OnceLock, Weak,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
 
 use acp_client_runtime::approval_bridge::{AcpApprovalCustodyAttachment, AcpApprovalHarness};
 use collaboration_protocol::SessionRef;
@@ -15,7 +18,9 @@ use switchboard_approval_ports::{
     approval_value_builders,
 };
 use switchboard_message_system::{ApprovalLinkBridge, WorkLinkEnrollment};
-use switchboard_session_events::{ApprovalWaitRecord, SessionLogCommitFailure, SessionLogWriter};
+use switchboard_session_events::{
+    ApprovalWaitRecord, SessionLogCommitFailure, SessionLogEventRefusal, SessionLogWriter,
+};
 use switchboard_session_registration::ApprovalSessionRecord;
 use tokio_util::task::TaskTracker;
 
@@ -34,12 +39,83 @@ pub struct ComposedApprovalCore {
 pub struct ApprovalLogEffects {
     tasks: TaskTracker,
     custody: Arc<OnceLock<Weak<dyn ApprovalWaitForceCallbacks>>>,
+    closes: Arc<UnsavedCloses>,
+}
+
+/// The closes no retry will save, for the clean stop's outcome.
+#[derive(Default)]
+struct UnsavedCloses {
+    /// Set once the clean stop makes its one retry: from then on a close custody keeps is not
+    /// saved again before the writer stops.
+    final_retry_started: AtomicBool,
+    left_open: AtomicUsize,
+}
+
+impl UnsavedCloses {
+    fn not_saved(&self, kept_for_retry: bool) {
+        if !kept_for_retry || self.final_retry_started.load(Ordering::Acquire) {
+            self.left_open.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// The clean stop ended with waits whose ordinary close the log never saved. Each stays open
+/// in the log until the next start's repair closes it as interrupted.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "{left_open} approval wait close(s) were not saved before the session log stopped; the next \
+     start closes those waits as interrupted"
+)]
+pub(crate) struct ApprovalClosesNotSaved {
+    pub(crate) left_open: usize,
 }
 
 impl ApprovalLogEffects {
     /// Runs one force or close as a task the Host waits for; never a detached task.
     pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
         self.tasks.spawn(task);
+    }
+
+    /// Saves one wait's close as a task the Host waits for. A close the log could not save is
+    /// handed to custody to keep and retry with its next step. A close no retry will save is
+    /// counted for the clean stop: custody has ended, the log refused it for any reason but the
+    /// wait already being closed, the writer has stopped, or the stop's final retry failed.
+    pub(crate) fn save_wait_close(&self, session_log: Arc<SessionLogWriter>, close: WaitLogClose) {
+        let custody = self.custody();
+        let closes = Arc::clone(&self.closes);
+        self.spawn(async move {
+            let record = wait_record(close.private_ref.to_string(), &close.link);
+            let kept_for_retry = match session_log.record_wait_closed(record).await {
+                Ok(()) => return,
+                // A retry after an uncertain save that did land is refused as no longer open,
+                // so a close is never saved twice; the wait is closed.
+                Err(SessionLogCommitFailure::Refused(SessionLogEventRefusal::WaitNotOpen)) => {
+                    return;
+                }
+                // Not saved (busy, full, still recovering): custody keeps the close and asks
+                // again with its next step.
+                Err(SessionLogCommitFailure::NotSaved(reason)) => {
+                    match custody.and_then(|custody| custody.upgrade()) {
+                        Some(custody) => {
+                            custody.on_wait_close_not_saved(close);
+                            true
+                        }
+                        None => {
+                            tracing::warn!(
+                                ?reason,
+                                "an approval wait's close was not saved and custody has ended"
+                            );
+                            false
+                        }
+                    }
+                }
+                Err(failure) => {
+                    tracing::warn!(%failure, "the session log did not take an approval wait's close");
+                    false
+                }
+            };
+            closes.not_saved(kept_for_retry);
+        });
     }
 
     /// Names the custody whose kept closes a clean stop retries; set once, at composition.
@@ -63,15 +139,24 @@ impl ApprovalLogEffects {
     ///    custody (it otherwise waits for a custody step that may never come);
     /// 2. custody hands the log every close it keeps, once;
     /// 3. that retry settles.
-    pub async fn finish(&self) {
+    ///
+    /// Fails when any close was left unsaved with no retry to come, its wait still open.
+    pub(crate) async fn finish(&self) -> Result<(), ApprovalClosesNotSaved> {
         self.tasks.close();
         self.tasks.wait().await;
         self.tasks.reopen();
+        self.closes
+            .final_retry_started
+            .store(true, Ordering::Release);
         if let Some(custody) = self.keep_custody() {
             custody.retry_unsaved_log_work();
         }
         self.tasks.close();
         self.tasks.wait().await;
+        match self.closes.left_open.load(Ordering::Acquire) {
+            0 => Ok(()),
+            left_open => Err(ApprovalClosesNotSaved { left_open }),
+        }
     }
 }
 
@@ -158,29 +243,8 @@ impl ApprovalWaitLogPort<SessionRef> for SessionLogApprovalWaits {
     }
 
     fn record_wait_closed(&self, close: WaitLogClose) {
-        let session_log = Arc::clone(&self.session_log);
-        let custody = self.log_effects.custody();
-        self.log_effects.spawn(async move {
-            let record = wait_record(close.private_ref.to_string(), &close.link);
-            match session_log.record_wait_closed(record).await {
-                Ok(()) => {}
-                // Not saved (busy, full, still recovering): custody keeps the close and asks
-                // again with its next step. A retry after an uncertain save that did land is
-                // refused by the log as no longer open, so a close is never saved twice.
-                Err(SessionLogCommitFailure::NotSaved(reason)) => {
-                    match custody.and_then(|custody| custody.upgrade()) {
-                        Some(custody) => custody.on_wait_close_not_saved(close),
-                        None => tracing::warn!(
-                            ?reason,
-                            "an approval wait's close was not saved and custody has ended"
-                        ),
-                    }
-                }
-                Err(failure) => {
-                    tracing::warn!(%failure, "the session log refused an approval wait's close");
-                }
-            }
-        });
+        self.log_effects
+            .save_wait_close(Arc::clone(&self.session_log), close);
     }
 }
 

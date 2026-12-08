@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use router_clock::{ManualClock, RuntimeClock};
+use sqlx::Connection as _;
 use switchboard_session_log::{SessionLogEventPayload, SessionLogSessionInput};
 use switchboard_session_payloads::{
     AssistantBody, BoundedText, FirstSeenAtMs, GroupPlace, Item, ItemBody, ItemOrder,
@@ -248,6 +249,76 @@ async fn a_journal_that_moved_without_the_writer_is_read_back_before_the_next_ro
     assert_eq!(
         rig.saved_text("reply").await,
         Some((1, 2, "landed and more".to_owned()))
+    );
+}
+
+/// The Reviewer's probe: a cut draft landed without the scheduler learning of it, and the live
+/// text has since grown by one byte of the same character. Its kept start and end are a prefix
+/// of the live text, but not the text it stands for, so appending the difference would count
+/// bytes twice.
+#[tokio::test]
+async fn a_cut_journal_read_back_after_an_unconfirmed_save_is_replaced_whole_never_appended_to() {
+    let rig = Rig::open().await;
+    rig.open_reply("reply").await;
+    let drafts = DraftJournalWriter::new(
+        Arc::clone(&rig.writer),
+        DraftLayoutRollout::ReplaceThenAppend,
+    );
+    rig.writer
+        .save_draft(
+            DraftRowInput {
+                session_key: rig.session.clone(),
+                history_id: rig.history.clone(),
+                item_id: "reply".parse().expect("item id"),
+                part: DraftPart::Text,
+                attempt: 1,
+                revision: 1,
+                extends_revision: 0,
+                layout: DraftLayout::Replace,
+                text: "a".repeat(400_000),
+                captured_at_ms: 0,
+            },
+            rig.clock.monotonic_now(),
+        )
+        .await
+        .expect("the landed cut row");
+    note(&drafts, &rig, "reply", 1, &"a".repeat(400_001));
+
+    let refused = drafts.save_due().await;
+    let read_back = drafts.save_due().await;
+    let mut reader = sqlx::SqliteConnection::connect(&format!(
+        "sqlite://{}",
+        rig.folder
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME)
+            .display()
+    ))
+    .await
+    .expect("an independent reader");
+    let rows: Vec<(i64, String, i64, Option<i64>, i64, String)> = sqlx::query_as(
+        "SELECT ordinal, layout, cut, full_byte_len, byte_len, text FROM session_drafts \
+         WHERE item_id = 'reply' ORDER BY ordinal",
+    )
+    .fetch_all(&mut reader)
+    .await
+    .expect("the reply's rows");
+    let kept = "a".repeat(327_680);
+    let stored: Vec<_> = rows
+        .into_iter()
+        .map(|(ordinal, layout, cut, full, bytes, text)| {
+            (ordinal, layout, cut, full, bytes, text == kept)
+        })
+        .collect();
+
+    assert_eq!(
+        refused.refused,
+        [(rig.key("reply"), DraftRefusal::Duplicate)]
+    );
+    assert_eq!(read_back.saved, [rig.key("reply")], "{read_back:?}");
+    assert_eq!(
+        stored,
+        [(2, "replace".to_owned(), 1, Some(400_001), 327_680, true)],
+        "one whole replace of the live text, kept as its exact first 256 KiB and last 64 KiB"
     );
 }
 

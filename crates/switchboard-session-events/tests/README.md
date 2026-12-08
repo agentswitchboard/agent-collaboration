@@ -6,7 +6,9 @@ publication through the session log (facts the log refuses reach no reader and
 are never reported applied), the session-log writer's grouping,
 readiness and health, its settling of an uncertain commit by exact event ids,
 and the draft-journal writer's interval saves, including a late answer for a
-replaced history that must not touch the new history's text. They run with the
+replaced history that must not touch the new history's text, and a journal
+read back cut to the item limit after an unconfirmed save, which is replaced
+whole (its original size and kept text checked in SQLite), never appended to. They run with the
 crate's default features.
 
 ## `integration` (`tests/integration/main.rs`)
@@ -19,7 +21,9 @@ The session-log writer's public API against real SQLite files:
   events stay readable, and nothing is deleted or replaced. A log the writer
   cannot read answers readers "unavailable", never an empty history, and the
   empty-success reader build fails. An idle writer behind a busy file recovers
-  on its own once the lock is gone (its probe writes nothing), and a forced
+  on its own once the lock is gone (its probe writes nothing), including after
+  its last save had waited past the recording budget before failing busy: the
+  next turn is then admitted, not refused as overdue. A forced
   save stalled past A19's allowance shows as behind while it is still stalled.
   A save that only waited in the queue is not stalled once its own force
   begins: a stall is measured from when the force began.

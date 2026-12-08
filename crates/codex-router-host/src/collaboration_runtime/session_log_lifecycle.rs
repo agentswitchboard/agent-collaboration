@@ -55,11 +55,12 @@ impl SessionLogLifecycle {
     }
 
     /// Waits for every approval log effect, retries every close custody kept and waits for
-    /// that retry, then stops the writer and waits for it.
+    /// that retry, then stops the writer and waits for it. The writer stops either way; the
+    /// stop fails when a wait's close was left unsaved.
     pub(super) async fn drain_then_stop(&mut self) -> io::Result<()> {
-        self.approval_log_effects.finish().await;
+        let closes = self.approval_log_effects.finish().await;
         self.writer_stop.cancel();
-        let mut failure = None;
+        let mut failure = closes.err().map(io::Error::other);
         while let Some(result) = self.writer.join_next().await {
             if result.is_err() {
                 failure.get_or_insert(io::Error::other("the session log writer task failed"));

@@ -29,4 +29,6 @@ pub use session_log_writer::{
     SessionLogCommitted, SessionLogDurableCut, SessionLogReadError, SessionLogWriter,
     SessionLogWriterTask,
 };
+/// The refusal [`SessionLogCommitFailure::Refused`] carries.
+pub use switchboard_session_log::SessionLogEventRefusal;
 pub use switchboard_session_log::{SESSION_LOG_FILE_NAME, SessionLogKey};

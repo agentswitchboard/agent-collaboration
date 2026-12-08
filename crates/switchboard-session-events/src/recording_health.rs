@@ -150,10 +150,14 @@ impl HealthState {
         self.store_trouble == Some(RecordingBehindReason::Busy)
     }
 
-    /// A probe could take the file's lock again: a busy file is no longer trouble.
+    /// A probe could take the file's lock again: a busy file is no longer trouble. The writer
+    /// probes only while idle, with no group in flight and none waiting, so no session has
+    /// unsaved work in it left to be overdue; a session's work that failed while the file was
+    /// busy was answered not saved, and its owner's next save is measured afresh.
     pub(crate) fn busy_cleared(&mut self) {
         if self.is_busy() {
             self.store_trouble = None;
+            self.overdue_sessions.clear();
         }
     }
 }

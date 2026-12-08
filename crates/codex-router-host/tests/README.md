@@ -164,8 +164,10 @@ order: an approval log effect still in flight when shutdown begins is saved;
 a close custody kept after a failed save, with no later custody step, is
 retried by the clean stop; and a close whose save fails during the stop's own
 drain is kept, then retried after the drain and saved, with only the stop's
-hold keeping custody alive. Each is read back through a separate connection
-before the writer stops.
+hold keeping custody alive. When the lock outlasts that one retry, the stop
+fails and names the close left unsaved, and the wait is still open. Each close
+goes through the Host's own close path (`ApprovalLogEffects::save_wait_close`),
+and each outcome is read back through a separate connection.
 
 `collaboration_runtime::message_startup_cases::shipping_keep_warm_startup` (library) starts the
 shipping Host with a Cursor fixture agent. If the agent is not bound once its

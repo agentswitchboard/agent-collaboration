@@ -1,9 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use sqlx::Connection as _;
+use switchboard_approval_custody::{ApprovalWaitForceCallbacks, WaitLogClose, WaitLogLink};
 use switchboard_session_events::{
     ApprovalWaitRecord, RecordingBudget, SessionLogWriter, session_log_input,
 };
+use tokio::sync::oneshot;
 
 use super::SessionLogLifecycle;
 
@@ -27,23 +29,113 @@ async fn stored_wait_state(path: &std::path::Path, private_ref: &str) -> Option<
         .expect("read the wait")
 }
 
-/// Custody as the clean stop sees it, holding one close the log could not save. Its retry hands
-/// that close to the real writer through the Host's log effects, as custody's own retry does
-/// (custody's half is `wait_log_gate_test::a_kept_close_is_saved_by_one_retry_when_no_later_custody_step_comes`).
-struct CustodyKeepingOneClose {
-    effects: super::ApprovalLogEffects,
+/// A running session log holding one open approval wait, and the Host's lifecycle around it.
+struct LogWithOneOpenWait {
+    _root: tempfile::TempDir,
+    path: std::path::PathBuf,
     writer: Arc<SessionLogWriter>,
-    kept: std::sync::Mutex<Option<ApprovalWaitRecord>>,
+    lifecycle: SessionLogLifecycle,
+    private_ref: String,
 }
 
-impl CustodyKeepingOneClose {
-    /// Keeps a close the log could not save, as custody does on `NotSaved`.
-    fn keep(&self, record: ApprovalWaitRecord) {
-        *self.kept.lock().expect("kept close") = Some(record);
+impl LogWithOneOpenWait {
+    async fn open() -> Self {
+        let root = tempfile::tempdir().expect("temporary root");
+        let path = root
+            .path()
+            .join(switchboard_session_events::SESSION_LOG_FILE_NAME);
+        let clock: Arc<dyn router_clock::RuntimeClock> =
+            Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let (writer, writer_task) =
+            SessionLogWriter::open(&path, clock, RecordingBudget::default())
+                .await
+                .expect("session log");
+        writer.run_startup_recovery().await.expect("startup repair");
+        let lifecycle = SessionLogLifecycle::start(writer_task);
+        let session: message_board::SessionRef = serde_json::from_value(serde_json::json!({
+            "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},
+            "sessionId": fixed_v7(2),
+        }))
+        .expect("session");
+        let private_ref = fixed_v7(3).to_string();
+        writer
+            .force_wait_open(
+                session_log_input(&session),
+                ApprovalWaitRecord {
+                    private_ref: private_ref.clone(),
+                    turn_id: None,
+                    item_id: None,
+                },
+                fixed_v7(4).to_string(),
+            )
+            .await
+            .expect("the wait's open is saved");
+        Self {
+            _root: root,
+            path,
+            writer,
+            lifecycle,
+            private_ref,
+        }
+    }
+
+    /// The wait's close as custody hands it to the log: the same turn and item as its open
+    /// (none).
+    fn close(&self) -> WaitLogClose {
+        WaitLogClose {
+            private_ref: workspace_ids::ApprovalRequestId::try_from(self.private_ref.clone())
+                .expect("a UUIDv7 request id"),
+            link: WaitLogLink {
+                turn_id: String::new(),
+                item_id: None,
+            },
+        }
+    }
+
+    async fn state(&self) -> Option<String> {
+        stored_wait_state(&self.path, &self.private_ref).await
+    }
+
+    async fn lock_holder(&self) -> sqlx::SqliteConnection {
+        let mut holder =
+            sqlx::SqliteConnection::connect(&format!("sqlite://{}", self.path.display()))
+                .await
+                .expect("another connection");
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut holder)
+            .await
+            .expect("the other connection takes the write lock");
+        holder
     }
 }
 
-impl switchboard_approval_custody::ApprovalWaitForceCallbacks for CustodyKeepingOneClose {
+/// Custody as the clean stop sees it: a close the log could not save is kept, and its retry
+/// hands every kept close back through the Host's real close path, as custody's own retry does
+/// (custody's half is `wait_log_gate_test::a_kept_close_is_saved_by_one_retry_when_no_later_custody_step_comes`).
+struct CustodyKeepingCloses {
+    effects: super::ApprovalLogEffects,
+    writer: Arc<SessionLogWriter>,
+    kept: Mutex<Vec<WaitLogClose>>,
+    /// Told once, when the log first answers a close not saved.
+    first_kept: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+impl CustodyKeepingCloses {
+    fn attach(log: &LogWithOneOpenWait, kept: Vec<WaitLogClose>) -> Arc<Self> {
+        let effects = log.lifecycle.approval_log_effects();
+        let custody = Arc::new(Self {
+            effects: effects.clone(),
+            writer: Arc::clone(&log.writer),
+            kept: Mutex::new(kept),
+            first_kept: Mutex::default(),
+        });
+        let callbacks: Arc<dyn ApprovalWaitForceCallbacks> = custody.clone();
+        effects.attach_custody(Arc::downgrade(&callbacks));
+        custody
+    }
+}
+
+impl ApprovalWaitForceCallbacks for CustodyKeepingCloses {
     fn on_wait_forced(
         &self,
         _waiting_request: &switchboard_approval_ports::WaitingRequestId,
@@ -51,72 +143,35 @@ impl switchboard_approval_custody::ApprovalWaitForceCallbacks for CustodyKeeping
     ) {
     }
 
-    fn on_wait_close_not_saved(&self, _close: switchboard_approval_custody::WaitLogClose) {}
+    fn on_wait_close_not_saved(&self, close: WaitLogClose) {
+        self.kept.lock().expect("kept closes").push(close);
+        if let Some(first_kept) = self.first_kept.lock().expect("notice").take() {
+            let _sent = first_kept.send(());
+        }
+    }
 
     fn retry_unsaved_log_work(&self) {
-        let kept = self.kept.lock().expect("kept close").take();
-        if let Some(record) = kept {
-            let writer = Arc::clone(&self.writer);
-            self.effects.spawn(async move {
-                writer
-                    .record_wait_closed(record)
-                    .await
-                    .expect("the retried close saves");
-            });
+        let kept = std::mem::take(&mut *self.kept.lock().expect("kept closes"));
+        for close in kept {
+            self.effects
+                .save_wait_close(Arc::clone(&self.writer), close);
         }
     }
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_close_kept_after_a_failed_save_is_saved_by_a_clean_stop_with_no_later_custody_step() {
-    let root = tempfile::tempdir().expect("temporary root");
-    let path = root
-        .path()
-        .join(switchboard_session_events::SESSION_LOG_FILE_NAME);
-    let clock: Arc<dyn router_clock::RuntimeClock> =
-        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (writer, writer_task) = SessionLogWriter::open(&path, clock, RecordingBudget::default())
-        .await
-        .expect("session log");
-    writer.run_startup_recovery().await.expect("startup repair");
-    let mut lifecycle = SessionLogLifecycle::start(writer_task);
-    let session: message_board::SessionRef = serde_json::from_value(serde_json::json!({
-        "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},
-        "sessionId": fixed_v7(2),
-    }))
-    .expect("session");
-    let private_ref = fixed_v7(3).to_string();
-    let record = ApprovalWaitRecord {
-        private_ref: private_ref.clone(),
-        turn_id: None,
-        item_id: None,
-    };
-    writer
-        .force_wait_open(
-            session_log_input(&session),
-            record.clone(),
-            fixed_v7(4).to_string(),
-        )
-        .await
-        .expect("the wait's open is saved");
+    let mut log = LogWithOneOpenWait::open().await;
     // Its close failed to save earlier, so custody keeps it; nothing else happens before the
     // Host stops.
-    let effects = lifecycle.approval_log_effects();
-    let custody = Arc::new(CustodyKeepingOneClose {
-        effects: effects.clone(),
-        writer: Arc::clone(&writer),
-        kept: std::sync::Mutex::new(Some(record)),
-    });
-    let callbacks: Arc<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks> =
-        custody.clone();
-    effects.attach_custody(Arc::downgrade(&callbacks));
-    let before_stop = stored_wait_state(&path, &private_ref).await;
+    let _custody = CustodyKeepingCloses::attach(&log, vec![log.close()]);
+    let before_stop = log.state().await;
 
-    let stopped = lifecycle.drain_then_stop().await;
-    let after_stop = stored_wait_state(&path, &private_ref).await;
+    let stopped = log.lifecycle.drain_then_stop().await;
+    let after_stop = log.state().await;
 
     assert_eq!(before_stop.as_deref(), Some("open"));
-    assert!(stopped.is_ok(), "the writer stopped cleanly");
+    assert!(stopped.is_ok(), "the writer stopped cleanly: {stopped:?}");
     assert_eq!(
         after_stop.as_deref(),
         Some("closed"),
@@ -131,75 +186,35 @@ async fn a_close_kept_after_a_failed_save_is_saved_by_a_clean_stop_with_no_later
 /// alive by then, as in the Host, where the owners of custody stop first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_close_whose_save_fails_during_the_stop_drain_is_retried_before_the_writer_stops() {
-    let root = tempfile::tempdir().expect("temporary root");
-    let path = root
-        .path()
-        .join(switchboard_session_events::SESSION_LOG_FILE_NAME);
-    let clock: Arc<dyn router_clock::RuntimeClock> =
-        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    let (writer, writer_task) = SessionLogWriter::open(&path, clock, RecordingBudget::default())
-        .await
-        .expect("session log");
-    writer.run_startup_recovery().await.expect("startup repair");
-    let mut lifecycle = SessionLogLifecycle::start(writer_task);
-    let session: message_board::SessionRef = serde_json::from_value(serde_json::json!({
-        "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},
-        "sessionId": fixed_v7(2),
-    }))
-    .expect("session");
-    let private_ref = fixed_v7(3).to_string();
-    let record = ApprovalWaitRecord {
-        private_ref: private_ref.clone(),
-        turn_id: None,
-        item_id: None,
-    };
-    writer
-        .force_wait_open(
-            session_log_input(&session),
-            record.clone(),
-            fixed_v7(4).to_string(),
-        )
-        .await
-        .expect("the wait's open is saved");
-    let effects = lifecycle.approval_log_effects();
-    let custody = Arc::new(CustodyKeepingOneClose {
-        effects: effects.clone(),
-        writer: Arc::clone(&writer),
-        kept: std::sync::Mutex::new(None),
-    });
-    let callbacks: Arc<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks> =
-        custody.clone();
-    effects.attach_custody(Arc::downgrade(&callbacks));
-    let stop_hold = lifecycle.keep_approval_custody();
-    let custody_for_close = Arc::downgrade(&custody);
-    drop(callbacks);
+    let log = LogWithOneOpenWait::open().await;
+    let custody = CustodyKeepingCloses::attach(&log, Vec::new());
+    let (first_kept, kept_once) = oneshot::channel();
+    *custody.first_kept.lock().expect("notice") = Some(first_kept);
+    let stop_hold = log.lifecycle.keep_approval_custody();
     drop(custody);
-
-    let mut holder = sqlx::SqliteConnection::connect(&format!("sqlite://{}", path.display()))
-        .await
-        .expect("another connection");
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut holder)
-        .await
-        .expect("the other connection takes the write lock");
-    let (start, started) = tokio::sync::oneshot::channel::<()>();
-    let (report, first_save) = tokio::sync::oneshot::channel();
-    let (unlock, unlocked) = tokio::sync::oneshot::channel::<()>();
-    let close_writer = Arc::clone(&writer);
-    let close_record = record.clone();
+    let mut holder = log.lock_holder().await;
+    let (start, started) = oneshot::channel::<()>();
+    let (report, first_save) = oneshot::channel();
+    let (unlock, unlocked) = oneshot::channel::<()>();
+    let effects = log.lifecycle.approval_log_effects();
+    let close_effects = effects.clone();
+    let close_writer = Arc::clone(&log.writer);
+    let close = log.close();
+    // In flight across the drain: it starts the close once the stop has begun, and ends only
+    // after the lock is gone.
     effects.spawn(async move {
         started.await.expect("started");
-        let first = close_writer.record_wait_closed(close_record.clone()).await;
-        let not_saved = matches!(
-            first,
-            Err(switchboard_session_events::SessionLogCommitFailure::NotSaved(_))
-        );
-        if not_saved && let Some(custody) = custody_for_close.upgrade() {
-            custody.keep(close_record);
-        }
-        let _sent = report.send(not_saved);
+        close_effects.save_wait_close(close_writer, close);
+        let _sent = report.send(kept_once.await.is_ok());
         unlocked.await.expect("unlocked");
     });
+    let LogWithOneOpenWait {
+        _root,
+        path,
+        writer: _writer,
+        mut lifecycle,
+        private_ref,
+    } = log;
     let stopping = tokio::spawn(async move {
         let stopped = lifecycle.drain_then_stop().await;
         drop(stop_hold);
@@ -214,19 +229,55 @@ async fn a_close_whose_save_fails_during_the_stop_drain_is_retried_before_the_wr
         .execute(&mut holder)
         .await
         .expect("the lock is gone");
-    unlock.send(()).expect("the in-flight close ends");
+    unlock.send(()).expect("the in-flight task ends");
     let stopped = stopping.await.expect("stop task");
     let after_stop = stored_wait_state(&path, &private_ref).await;
 
     assert!(
         first_save_failed,
-        "the close's first save failed during the drain"
+        "the close's first save failed during the drain and custody kept it"
     );
-    assert!(stopped.is_ok(), "the writer stopped cleanly");
+    assert!(stopped.is_ok(), "the writer stopped cleanly: {stopped:?}");
     assert_eq!(
         after_stop.as_deref(),
         Some("closed"),
         "the kept close was retried after the drain and saved before the writer stopped"
+    );
+}
+
+/// The lock outlasts the stop's one retry: the close is kept again, and the stop says so
+/// rather than reporting a clean stop over a wait still open in the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_whose_final_close_retry_fails_reports_the_wait_left_open() {
+    let mut log = LogWithOneOpenWait::open().await;
+    let custody = CustodyKeepingCloses::attach(&log, vec![log.close()]);
+    let mut holder = log.lock_holder().await;
+
+    let stopped = log.lifecycle.drain_then_stop().await;
+    sqlx::query("ROLLBACK")
+        .execute(&mut holder)
+        .await
+        .expect("the lock is gone");
+    let after_stop = log.state().await;
+    let kept_again = custody.kept.lock().expect("kept closes").len();
+
+    assert_eq!(
+        stopped.map_err(|failure| failure.to_string()),
+        Err(
+            "1 approval wait close(s) were not saved before the session log stopped; the next \
+             start closes those waits as interrupted"
+                .to_owned()
+        ),
+        "the stop fails, naming the close left unsaved"
+    );
+    assert_eq!(
+        after_stop.as_deref(),
+        Some("open"),
+        "the wait is still open"
+    );
+    assert_eq!(
+        kept_again, 1,
+        "custody kept the close the retry could not save"
     );
 }
 
@@ -249,8 +300,8 @@ async fn an_approval_log_effect_in_flight_at_shutdown_is_saved_before_the_writer
     }))
     .expect("session");
     let private_ref = fixed_v7(3).to_string();
-    let (release, released) = tokio::sync::oneshot::channel::<()>();
-    let (answer, answered) = tokio::sync::oneshot::channel();
+    let (release, released) = oneshot::channel::<()>();
+    let (answer, answered) = oneshot::channel();
     let effect_writer = Arc::clone(&writer);
     let effect_ref = private_ref.clone();
     lifecycle.approval_log_effects().spawn(async move {

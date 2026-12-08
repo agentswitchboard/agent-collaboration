@@ -702,7 +702,8 @@ async fn busy_recovery_probe_due(writer: &SessionLogWriter) {
 }
 
 /// Clears a busy store's trouble once a save could take the lock again; nothing is written,
-/// so no event, number or draft changes.
+/// so no event, number or draft changes. It runs only between groups with no request waiting
+/// (the run loop takes a waiting request first), so the writer holds no unsaved work then.
 async fn probe_busy_store(writer: &SessionLogWriter) {
     let writable = writer.store.lock().await.probe_writable().await;
     if writable.is_ok() {
