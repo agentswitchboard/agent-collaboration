@@ -127,11 +127,18 @@ fn read_back(root: &str, value: &Value) -> Value {
     }
 }
 
+// The published reason drops serde's " at line N column M" suffix, as the payloads exporter
+// does: the column depends on the input's key order, which changes when another crate turns
+// on serde_json's insertion-order feature, so it would make the artifact differ by build.
 fn refusal_of<T: DeserializeOwned + std::fmt::Debug>(input: &Value) -> (String, String) {
     let wire = serde_json::to_string(input).unwrap();
     let mut reader = serde_json::Deserializer::from_str(&wire);
     let error = serde_path_to_error::deserialize::<_, T>(&mut reader).unwrap_err();
-    (error.path().to_string(), error.inner().to_string())
+    let error_text = error.inner().to_string();
+    let reason = error_text
+        .rsplit_once(" at line ")
+        .map_or(error_text.as_str(), |(message, _)| message);
+    (error.path().to_string(), reason.to_owned())
 }
 
 fn rust_refusal(root: &str, input: &Value) -> (String, String) {

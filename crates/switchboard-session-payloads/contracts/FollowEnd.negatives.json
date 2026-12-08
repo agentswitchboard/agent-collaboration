@@ -1,4 +1,4 @@
 {"examples":[
-{"input":{"kind":"refused","lastPosition":{"event":"42","historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","kind":"savedHistory"}},"name":"refused-with-last-position","path":".","reason":"unknown field `lastPosition`, there are no fields at line 1 column 121","root":"FollowEnd","schemaExpressible":true},
-{"input":{"ending":{"kind":"refused"},"kind":"ended","lastPosition":null},"name":"ended-with-refused-ending","path":".","reason":"unknown variant `refused`, expected one of `success`, `startAgain`, `unavailable`, `cancelledOrTimedOut` at line 1 column 64","root":"FollowEnd","schemaExpressible":true}
+{"input":{"kind":"refused","lastPosition":{"event":"42","historyId":"01890f2e-7b4c-7cc0-98c4-000000000004","kind":"savedHistory"}},"name":"refused-with-last-position","path":".","reason":"unknown field `lastPosition`, there are no fields","root":"FollowEnd","schemaExpressible":true},
+{"input":{"ending":{"kind":"refused"},"kind":"ended","lastPosition":null},"name":"ended-with-refused-ending","path":".","reason":"unknown variant `refused`, expected one of `success`, `startAgain`, `unavailable`, `cancelledOrTimedOut`","root":"FollowEnd","schemaExpressible":true}
 ],"revision":"session-read-contract-v1-r3"}

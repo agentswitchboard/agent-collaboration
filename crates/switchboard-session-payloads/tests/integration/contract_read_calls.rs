@@ -68,6 +68,13 @@ fn every_published_read_call_refusal_is_refused_by_its_schema_or_names_its_limit
         for refusal in rows(&negatives) {
             let name = refusal.get("name").and_then(Value::as_str).unwrap();
             assert_eq!(refusal.get("root").and_then(Value::as_str), Some(root));
+            // A reader position depends on key order, which Cargo feature unification can
+            // change, so a published reason must not carry one.
+            let reason = refusal.get("reason").and_then(Value::as_str).unwrap();
+            assert!(
+                !reason.contains(" at line "),
+                "{root} {name}: reason carries a reader position: {reason}"
+            );
             let input = refusal.get("input").unwrap();
             let exception = refusal.get("schemaException").and_then(Value::as_str);
             assert_eq!(

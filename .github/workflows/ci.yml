@@ -667,10 +667,13 @@ jobs:
         run: |
           pnpm --dir scripts/verification/tui install --frozen-lockfile
           node -e 'const fs=require("node:fs");const crypto=require("node:crypto");const runtime=fs.realpathSync(process.execPath);fs.appendFileSync(process.env.GITHUB_ENV,"QUOTA_STORYBOARD_NODE="+runtime+"\nQUOTA_STORYBOARD_NODE_SHA256="+crypto.createHash("sha256").update(fs.readFileSync(runtime)).digest("hex")+"\n");'
+      # The architecture suite builds an outside client of the session read crates for
+      # wasm32-unknown-unknown (mac-cutover V12), so the shards need that target's std.
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
+          targets: wasm32-unknown-unknown
       # Restore Cargo registry/target helpers cleanly; test-builder owns saves.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
