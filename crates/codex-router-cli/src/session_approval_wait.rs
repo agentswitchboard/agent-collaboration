@@ -67,7 +67,8 @@ pub(crate) async fn session_approval_over_socket(
 /// [`APPROVAL_WAIT_LIMIT`] after entry on `clock`: each read is given at
 /// most the time left (and at most [`CHECK_REQUEST_DEADLINE`]), each pause at
 /// most the time left (and at most [`APPROVAL_POLL_INTERVAL`]), and a wait
-/// with no time left is refused as still pending.
+/// with no time left is refused as still pending, including when a slow read
+/// returns a settled reply at or after the deadline.
 pub(crate) async fn wait_for_owner(
     clock: &dyn RuntimeClock,
     approval_id: &str,
@@ -82,12 +83,14 @@ pub(crate) async fn wait_for_owner(
             return Err(still_pending());
         }
         let approval = read(left.min(CHECK_REQUEST_DEADLINE)).await?;
-        if approval.standing.is_settled() {
-            return Ok(approval);
-        }
+        // A reply that arrives at or after the cutoff is never acted on, even
+        // a settled one: the wait has already ended.
         let left = remaining();
         if left.is_zero() {
             return Err(still_pending());
+        }
+        if approval.standing.is_settled() {
+            return Ok(approval);
         }
         clock.sleep_for(left.min(APPROVAL_POLL_INTERVAL)).await;
     }

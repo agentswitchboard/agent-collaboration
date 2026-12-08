@@ -26,6 +26,41 @@ fn the_approval_link_opens_the_owners_switchboard_page_for_that_id() {
     );
 }
 
+/// A read that returns `approved` only once the 16-minute cutoff has passed
+/// (or exactly at it) is not acted on: the wait already ended still pending.
+/// The same reply a second before the cutoff is accepted.
+#[tokio::test]
+async fn a_settled_reply_arriving_at_or_after_the_cutoff_is_not_accepted() {
+    let one_second = Duration::from_secs(1);
+    for (read_takes, accepted) in [
+        (APPROVAL_WAIT_LIMIT + one_second, false),
+        (APPROVAL_WAIT_LIMIT, false),
+        (APPROVAL_WAIT_LIMIT - one_second, true),
+    ] {
+        let clock = manual_clock();
+        let waited = wait_for_owner(&clock, APPROVAL, async |_budget| {
+            clock.advance(read_takes).unwrap();
+            Ok(approval(
+                SessionApprovalAction::SessionAdmission,
+                SessionApprovalStanding::Approved,
+            ))
+        })
+        .await;
+        if accepted {
+            assert_eq!(
+                waited.unwrap().standing,
+                SessionApprovalStanding::Approved,
+                "{read_takes:?}"
+            );
+        } else {
+            assert!(
+                matches!(waited, Err(SessionCommandError::StillPending(ref id)) if id == APPROVAL),
+                "{read_takes:?}: {waited:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_pending_wait_reads_until_its_absolute_deadline_and_no_longer() {
     let clock = manual_clock();
