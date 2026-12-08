@@ -302,6 +302,89 @@ async fn an_aged_save_that_failed_busy_leaves_no_overdue_session_once_an_idle_wr
     stop.cancel();
 }
 
+/// The Reviewer's late successful final save: a turn's start and end wait past the recording
+/// budget, then commit. While they wait the session is overdue; once they are saved nothing of
+/// the session's waits, so the idle session admits its next turn at once, and still does after
+/// 120 idle seconds, with no other save first.
+#[tokio::test]
+async fn a_late_final_save_that_commits_leaves_the_idle_session_admitting_its_next_turn() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (writer, task) = SessionLogWriter::with_store(
+        SessionLogStore::open(&path).await.expect("open"),
+        Arc::clone(&clock) as Arc<dyn RuntimeClock>,
+        RecordingBudget::default(),
+    );
+    writer.run_startup_recovery().await.expect("repair");
+    let session = session_input();
+    let turn: switchboard_session_payloads::TurnId = "turn-1".parse().expect("turn id");
+    // The whole turn is queued while the writer's task has not started, and waits there past
+    // the one-second recording budget.
+    let late_save = writer
+        .submit_events(
+            session.session_key.clone(),
+            Some(session.clone()),
+            vec![
+                writer.new_event(SessionLogEventPayload::TurnStarted {
+                    turn_id: turn.clone(),
+                }),
+                writer.new_event(SessionLogEventPayload::TurnEnded {
+                    turn_id: turn,
+                    outcome: switchboard_session_log::TurnEndOutcome::Ended,
+                }),
+            ],
+        )
+        .expect("queued");
+    clock.advance(Duration::from_secs(2)).expect("advance");
+    let while_waiting = writer.admit_new_turn(&session.session_key);
+    let stop = CancellationToken::new();
+    tokio::spawn(task.run(stop.clone()));
+    let saved = late_save
+        .await
+        .expect("answered")
+        .map(|committed| committed.durable_end());
+
+    let right_after = writer.admit_new_turn(&session.session_key);
+    clock.advance(Duration::from_secs(120)).expect("advance");
+    let after_idle = writer.admit_new_turn(&session.session_key);
+    let mut reader = other_connection(&path).await;
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session_events")
+        .fetch_one(&mut reader)
+        .await
+        .expect("events counted directly");
+    let turn_state: String =
+        sqlx::query_scalar("SELECT turn_state FROM session_turns WHERE turn_id = 'turn-1'")
+            .fetch_one(&mut reader)
+            .await
+            .expect("the turn read directly");
+
+    assert_eq!(
+        while_waiting,
+        switchboard_session_events::NewTurnAdmission::RefusedWhileBehind(
+            RecordingBehindReason::Overdue
+        ),
+        "work still waiting past the budget holds the next turn"
+    );
+    assert_eq!(saved, Ok(Some(2)));
+    assert_eq!(
+        (events, turn_state.as_str()),
+        (2, "ended"),
+        "the late turn is saved whole and ended"
+    );
+    assert_eq!(
+        right_after,
+        switchboard_session_events::NewTurnAdmission::Admitted,
+        "nothing of the session's waits once its last save is in"
+    );
+    assert_eq!(
+        after_idle,
+        switchboard_session_events::NewTurnAdmission::Admitted,
+        "and the idle session stays admitting with no other save"
+    );
+    stop.cancel();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_forced_save_stalled_past_the_a19_allowance_shows_as_behind_while_it_is_stalled() {
     let folder = tempfile::tempdir().expect("temp folder");

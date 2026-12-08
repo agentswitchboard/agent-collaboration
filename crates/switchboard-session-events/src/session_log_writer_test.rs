@@ -107,8 +107,11 @@ async fn readers_are_refused_and_saves_wait_until_startup_repair_closes_the_earl
     running.await.expect("writer stopped");
 }
 
+/// Overdue is the session's own work still waiting in the writer past the budget: it shows
+/// while that work waits, on that session only, and ends when the work is saved, with no
+/// other save after it.
 #[tokio::test]
-async fn work_older_than_the_budget_marks_its_session_behind_until_a_timely_save() {
+async fn work_waiting_past_the_budget_marks_its_session_behind_until_that_work_is_saved() {
     let folder = tempfile::tempdir().expect("temp folder");
     let clock = manual_clock();
     let (writer, task) = open(folder.path(), Arc::clone(&clock)).await;
@@ -122,30 +125,33 @@ async fn work_older_than_the_budget_marks_its_session_behind_until_a_timely_save
             vec![turn_started(&writer, "turn-1")],
         )
         .expect("queued");
+    let within_budget = writer.recording_health(&late.session_key);
     // The writer is not running yet: the queued save ages past the 500 ms budget.
     clock.advance(Duration::from_millis(800)).expect("advance");
+    let while_waiting = writer.recording_health(&late.session_key);
+    let untouched = writer.recording_health(&other.session_key);
     let stop = CancellationToken::new();
     let running = tokio::spawn(task.run(stop.clone()));
-    late_receipt.await.expect("answered").expect("saved");
-
-    let behind = writer.recording_health(&late.session_key);
-    let untouched = writer.recording_health(&other.session_key);
-    writer
-        .commit_events(
-            late.session_key.clone(),
-            None,
-            vec![turn_started(&writer, "turn-2")],
-        )
+    let saved = late_receipt
         .await
-        .expect("timely save");
-    let caught_up = writer.recording_health(&late.session_key);
+        .expect("answered")
+        .map(|committed| committed.durable_end());
 
+    let once_saved = writer.recording_health(&late.session_key);
+
+    assert_eq!(within_budget, RecordingHealth::Current);
     assert_eq!(
-        behind,
-        RecordingHealth::Behind(RecordingBehindReason::Overdue)
+        while_waiting,
+        RecordingHealth::Behind(RecordingBehindReason::Overdue),
+        "the session's own work waits past the budget"
     );
     assert_eq!(untouched, RecordingHealth::Current);
-    assert_eq!(caught_up, RecordingHealth::Current);
+    assert_eq!(saved, Ok(Some(1)));
+    assert_eq!(
+        once_saved,
+        RecordingHealth::Current,
+        "the late work is saved and nothing of the session's waits"
+    );
     stop.cancel();
     running.await.expect("writer stopped");
 }

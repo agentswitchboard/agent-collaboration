@@ -8,7 +8,7 @@
 //! startup repair (R40) through the readiness gate.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -244,7 +244,26 @@ impl SessionLogWriter {
         self.health
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .of_session(session, self.clock.monotonic_now())
+            .of_session(session, self.clock.monotonic_now(), self.budget)
+    }
+
+    /// Counts `request`'s work as the session's unanswered work, then queues it. Counted
+    /// first, so the writer can never answer work it has not yet counted; uncounted again if
+    /// it never reached the queue.
+    fn queue(&self, request: WriterRequest) -> Result<(), mpsc::error::TrySendError<()>> {
+        let (session, queued_at) = (request.session().clone(), request.queued_at());
+        self.health_state().work_queued(&session, queued_at);
+        self.requests.try_send(request).map_err(|error| {
+            self.health_state().work_answered(&session, queued_at);
+            match error {
+                mpsc::error::TrySendError::Full(_) => mpsc::error::TrySendError::Full(()),
+                mpsc::error::TrySendError::Closed(_) => mpsc::error::TrySendError::Closed(()),
+            }
+        })
+    }
+
+    fn health_state(&self) -> std::sync::MutexGuard<'_, HealthState> {
+        self.health.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether `session` may start a new turn now. The session's owner asks this in its
@@ -322,20 +341,19 @@ impl SessionLogWriter {
         SessionLogCommitFailure,
     > {
         let (reply, receiver) = oneshot::channel();
-        self.requests
-            .try_send(WriterRequest::Events {
-                session,
-                ensure,
-                events,
-                queued_at: self.clock.monotonic_now(),
-                reply,
-            })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => {
-                    SessionLogCommitFailure::NotSaved(RecordingBehindReason::Overdue)
-                }
-                mpsc::error::TrySendError::Closed(_) => SessionLogCommitFailure::WriterStopped,
-            })?;
+        self.queue(WriterRequest::Events {
+            session,
+            ensure,
+            events,
+            queued_at: self.clock.monotonic_now(),
+            reply,
+        })
+        .map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => {
+                SessionLogCommitFailure::NotSaved(RecordingBehindReason::Overdue)
+            }
+            mpsc::error::TrySendError::Closed(_) => SessionLogCommitFailure::WriterStopped,
+        })?;
         Ok(receiver)
     }
 
@@ -359,18 +377,17 @@ impl SessionLogWriter {
         oldest_change_at: ClockInstant,
     ) -> Result<oneshot::Receiver<Result<DraftSaved, DraftSaveFailure>>, DraftSaveFailure> {
         let (reply, receiver) = oneshot::channel();
-        self.requests
-            .try_send(WriterRequest::Draft {
-                input,
-                queued_at: oldest_change_at,
-                reply,
-            })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => {
-                    DraftSaveFailure::NotSaved(RecordingBehindReason::Overdue)
-                }
-                mpsc::error::TrySendError::Closed(_) => DraftSaveFailure::WriterStopped,
-            })?;
+        self.queue(WriterRequest::Draft {
+            input,
+            queued_at: oldest_change_at,
+            reply,
+        })
+        .map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => {
+                DraftSaveFailure::NotSaved(RecordingBehindReason::Overdue)
+            }
+            mpsc::error::TrySendError::Closed(_) => DraftSaveFailure::WriterStopped,
+        })?;
         Ok(receiver)
     }
 
@@ -595,13 +612,6 @@ impl SessionLogWriterTask {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .force_started(started);
-        let overdue: BTreeSet<SessionLogKey> = group
-            .iter()
-            .filter(|request| {
-                started.saturating_duration_since(request.queued_at()) > writer.budget.behind_after
-            })
-            .map(|request| request.session().clone())
-            .collect();
         let mut members: Vec<SessionLogGroupMember> = Vec::with_capacity(group.len());
         let mut answer_at = Vec::with_capacity(group.len());
         for request in &group {
@@ -657,7 +667,7 @@ impl SessionLogWriterTask {
         };
         match result {
             Ok(outcomes) => {
-                writer.record_health(None, &overdue, &group);
+                writer.record_health(None, &group);
                 for (request, outcome) in group.into_iter().zip(outcomes) {
                     match outcome {
                         Some(outcome) => answer(request, outcome),
@@ -667,14 +677,14 @@ impl SessionLogWriterTask {
             }
             Err(GroupFailure::NotSaved(error)) => {
                 let reason = RecordingBehindReason::from(error.store_error().trouble());
-                writer.record_health(Some(reason), &overdue, &group);
+                writer.record_health(Some(reason), &group);
                 for request in group {
                     fail(request, reason);
                 }
             }
             Err(GroupFailure::Reconciled { trouble, landed }) => {
                 let reason = RecordingBehindReason::from(trouble);
-                writer.record_health(Some(reason), &overdue, &group);
+                writer.record_health(Some(reason), &group);
                 for (request, outcome) in group.into_iter().zip(landed) {
                     match outcome {
                         Some(outcome) => answer(request, outcome),
@@ -702,8 +712,7 @@ async fn busy_recovery_probe_due(writer: &SessionLogWriter) {
 }
 
 /// Clears a busy store's trouble once a save could take the lock again; nothing is written,
-/// so no event, number or draft changes. It runs only between groups with no request waiting
-/// (the run loop takes a waiting request first), so the writer holds no unsaved work then.
+/// so no event, number or draft changes.
 async fn probe_busy_store(writer: &SessionLogWriter) {
     let writable = writer.store.lock().await.probe_writable().await;
     if writable.is_ok() {
@@ -766,16 +775,14 @@ async fn reconcile_uncertain(
 }
 
 impl SessionLogWriter {
-    fn record_health(
-        &self,
-        trouble: Option<RecordingBehindReason>,
-        overdue: &BTreeSet<SessionLogKey>,
-        group: &[WriterRequest],
-    ) {
-        self.health
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .force_ended(trouble, overdue, group.iter().map(WriterRequest::session));
+    /// Records how a group's force ended and that each of its requests is answered, before
+    /// any answer is sent: a caller woken by its answer never reads its own work as waiting.
+    fn record_health(&self, trouble: Option<RecordingBehindReason>, group: &[WriterRequest]) {
+        let mut health = self.health_state();
+        health.force_ended(trouble);
+        for request in group {
+            health.work_answered(request.session(), request.queued_at());
+        }
     }
 }
 

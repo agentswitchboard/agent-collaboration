@@ -499,25 +499,38 @@ async fn a_late_refusal_of_the_old_historys_row_leaves_the_new_historys_text_to_
     stop.cancel();
 }
 
+/// A row carries the age of the oldest text in it: text told 2 s ago marks the session behind
+/// while its row waits in the writer, and once that row is saved nothing waits, with no later
+/// save needed.
 #[tokio::test]
-async fn text_older_than_the_budget_marks_the_session_behind_until_saved_in_time() {
+async fn text_whose_row_waits_past_the_budget_marks_the_session_behind_until_it_is_saved() {
     let rig = Rig::open().await;
     rig.open_reply("reply").await;
     let drafts = DraftJournalWriter::new(Arc::clone(&rig.writer), DraftLayoutRollout::ReplaceOnly);
     note(&drafts, &rig, "reply", 1, "waited");
     rig.clock.advance(Duration::from_secs(2)).expect("advance");
 
-    drafts.save_due().await;
-    let late = rig.writer.recording_health(&rig.session);
-    note(&drafts, &rig, "reply", 1, "waited, then saved in time");
-    drafts.save_due().await;
-    let current = rig.writer.recording_health(&rig.session);
+    // Queued, not yet taken: this test's one-thread runtime runs the writer only once the
+    // test awaits.
+    let rows = drafts.submit_changed_parts();
+    let while_queued = rig.writer.recording_health(&rig.session);
+    let mut saved = Vec::new();
+    for row in rows {
+        saved.push(
+            row.answer
+                .await
+                .expect("answered")
+                .map(|saved| saved.revision),
+        );
+    }
+    let once_saved = rig.writer.recording_health(&rig.session);
 
     assert_eq!(
-        late,
+        while_queued,
         RecordingHealth::Behind(RecordingBehindReason::Overdue)
     );
-    assert_eq!(current, RecordingHealth::Current);
+    assert_eq!(saved, [Ok(1)]);
+    assert_eq!(once_saved, RecordingHealth::Current);
 }
 
 #[tokio::test]

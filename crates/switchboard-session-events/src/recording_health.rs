@@ -2,7 +2,7 @@
 //! into a new turn's admission. The writer owns one [`HealthState`] and reports each force's
 //! start and outcome to it; session owners ask through the writer.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use router_clock::ClockInstant;
 use switchboard_session_log::{SessionLogKey, SessionLogTrouble};
@@ -48,7 +48,8 @@ impl RecordingHealth {
 pub enum RecordingBehindReason {
     /// Startup repair has not finished.
     Recovering,
-    /// The session's oldest unforced work is older than the budget.
+    /// Work the session handed the writer, not yet answered, is older than the budget. Once
+    /// that work is answered the session is no longer overdue.
     Overdue,
     /// The store stayed busy past the bounded retry (A19).
     Busy,
@@ -91,11 +92,15 @@ impl From<RecordingHealth> for NewTurnAdmission {
     }
 }
 
-/// The writer's record of how its forces are going.
+/// The writer's record of how its forces are going, and of the work each session has handed
+/// it that is not yet answered.
 #[derive(Default)]
 pub(crate) struct HealthState {
     store_trouble: Option<RecordingBehindReason>,
-    overdue_sessions: BTreeSet<SessionLogKey>,
+    /// Each session's work in the writer, queued or in a force, not yet answered: how many
+    /// requests carry work whose oldest change was taken at each instant. Answered work, saved
+    /// or not, leaves it; a session with none here has nothing unsaved for `Overdue` to wait on.
+    unanswered_work: BTreeMap<SessionLogKey, BTreeMap<ClockInstant, usize>>,
     /// When the force in flight now began; `None` between forces. Time spent waiting in the
     /// queue before it is `Overdue`'s, measured against the recording budget.
     force_in_flight_since: Option<ClockInstant>,
@@ -103,8 +108,14 @@ pub(crate) struct HealthState {
 
 impl HealthState {
     /// A ready log's health for `session` at `now`: the file's trouble first, then a force
-    /// stalled past A19's allowance, then the session's own overdue work.
-    pub(crate) fn of_session(&self, session: &SessionLogKey, now: ClockInstant) -> RecordingHealth {
+    /// stalled past A19's allowance, then the session's own unanswered work older than
+    /// `budget`.
+    pub(crate) fn of_session(
+        &self,
+        session: &SessionLogKey,
+        now: ClockInstant,
+        budget: RecordingBudget,
+    ) -> RecordingHealth {
         if let Some(trouble) = self.store_trouble {
             return RecordingHealth::Behind(trouble);
         }
@@ -114,10 +125,46 @@ impl HealthState {
         {
             return RecordingHealth::Behind(RecordingBehindReason::Stalled);
         }
-        if self.overdue_sessions.contains(session) {
+        let oldest_unanswered = self
+            .unanswered_work
+            .get(session)
+            .and_then(|work| work.keys().next());
+        if oldest_unanswered
+            .is_some_and(|oldest| now.saturating_duration_since(*oldest) > budget.behind_after)
+        {
             return RecordingHealth::Behind(RecordingBehindReason::Overdue);
         }
         RecordingHealth::Current
+    }
+
+    /// `session` handed the writer work whose oldest change was taken at `oldest_change_at`.
+    pub(crate) fn work_queued(&mut self, session: &SessionLogKey, oldest_change_at: ClockInstant) {
+        *self
+            .unanswered_work
+            .entry(session.clone())
+            .or_default()
+            .entry(oldest_change_at)
+            .or_default() += 1;
+    }
+
+    /// That work was answered, saved or not, or never reached the queue.
+    pub(crate) fn work_answered(
+        &mut self,
+        session: &SessionLogKey,
+        oldest_change_at: ClockInstant,
+    ) {
+        let Some(work) = self.unanswered_work.get_mut(session) else {
+            return;
+        };
+        if let Some(count) = work.get_mut(&oldest_change_at) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                work.remove(&oldest_change_at);
+            }
+        }
+        if work.is_empty() {
+            self.unanswered_work.remove(session);
+        }
     }
 
     /// A group's force begins at `began`.
@@ -125,24 +172,10 @@ impl HealthState {
         self.force_in_flight_since = Some(began);
     }
 
-    /// A group's force ended with `trouble`; `overdue` sessions waited past the budget, and
-    /// every other session of the group caught up when the force succeeded.
-    pub(crate) fn force_ended<'a>(
-        &mut self,
-        trouble: Option<RecordingBehindReason>,
-        overdue: &BTreeSet<SessionLogKey>,
-        group_sessions: impl Iterator<Item = &'a SessionLogKey>,
-    ) {
+    /// A group's force ended with `trouble`.
+    pub(crate) fn force_ended(&mut self, trouble: Option<RecordingBehindReason>) {
         self.store_trouble = trouble;
         self.force_in_flight_since = None;
-        if trouble.is_none() {
-            for session in group_sessions {
-                if !overdue.contains(session) {
-                    self.overdue_sessions.remove(session);
-                }
-            }
-        }
-        self.overdue_sessions.extend(overdue.iter().cloned());
     }
 
     /// Whether the file was busy at the last force; only then does the writer probe it.
@@ -150,14 +183,10 @@ impl HealthState {
         self.store_trouble == Some(RecordingBehindReason::Busy)
     }
 
-    /// A probe could take the file's lock again: a busy file is no longer trouble. The writer
-    /// probes only while idle, with no group in flight and none waiting, so no session has
-    /// unsaved work in it left to be overdue; a session's work that failed while the file was
-    /// busy was answered not saved, and its owner's next save is measured afresh.
+    /// A probe could take the file's lock again: a busy file is no longer trouble.
     pub(crate) fn busy_cleared(&mut self) {
         if self.is_busy() {
             self.store_trouble = None;
-            self.overdue_sessions.clear();
         }
     }
 }

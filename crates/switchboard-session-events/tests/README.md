@@ -23,7 +23,12 @@ The session-log writer's public API against real SQLite files:
   empty-success reader build fails. An idle writer behind a busy file recovers
   on its own once the lock is gone (its probe writes nothing), including after
   its last save had waited past the recording budget before failing busy: the
-  next turn is then admitted, not refused as overdue. A forced
+  next turn is then admitted, not refused as overdue. Overdue is only work a
+  session still has waiting in the writer past the budget: a turn whose start
+  and end waited past it holds the next turn while it waits, and once it is
+  saved (both events and the `ended` turn read back directly) the idle session
+  admits its next turn at once and 120 idle seconds later, with no other save.
+  A forced
   save stalled past A19's allowance shows as behind while it is still stalled.
   A save that only waited in the queue is not stalled once its own force
   begins: a stall is measured from when the force began.
