@@ -1,0 +1,40 @@
+[package]
+name = "switchboard-session-read-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[features]
+# Lets a test hold replies at the revocation release point; never a production dependency.
+test-support = []
+
+[lints]
+workspace = true
+
+[dependencies]
+router-clock.workspace = true
+serde_json.workspace = true
+switchboard-session-calls.workspace = true
+switchboard-session-events.workspace = true
+switchboard-session-log.workspace = true
+switchboard-session-payloads.workspace = true
+switchboard-session-ports.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+workspace-ids.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+router-clock = { workspace = true, features = ["test-support"] }
+switchboard-session-events = { workspace = true, features = ["test-support"] }
+switchboard-session-ports = { workspace = true, features = ["test-support"] }
+switchboard-session-read-service = { path = ".", features = ["test-support"] }
+tempfile = "3.27.0"
+
+[[test]]
+name = "integration"
+path = "tests/integration/main.rs"

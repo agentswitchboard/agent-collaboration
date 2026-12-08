@@ -40,6 +40,70 @@ fn manual_clock() -> Arc<ManualClock> {
 }
 
 #[tokio::test]
+async fn closing_the_last_writer_releases_the_file_before_it_returns() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let session = session_input("closing");
+    let (writer, task) = open(folder.path(), manual_clock()).await;
+    writer.run_startup_recovery().await.expect("repair");
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(task.run(stop.clone()));
+    let save = |writer: &Arc<SessionLogWriter>, turn: usize| {
+        let (writer, session) = (Arc::clone(writer), session.clone());
+        async move {
+            writer
+                .commit_events(
+                    session.session_key.clone(),
+                    Some(session),
+                    vec![turn_started(&writer, &format!("turn-{turn}"))],
+                )
+                .await
+        }
+    };
+    for turn in 0..20 {
+        save(&writer, turn).await.expect("saved");
+    }
+
+    // A writer still held elsewhere is left open, and keeps saving.
+    let elsewhere = Arc::clone(&writer);
+    Arc::clone(&writer)
+        .close_when_last()
+        .await
+        .expect("left open");
+    save(&elsewhere, 20)
+        .await
+        .expect("a writer held elsewhere is not closed");
+    drop(elsewhere);
+    stop.cancel();
+    running.await.expect("writer stopped");
+
+    // The last handle: the close is waited for, its closing checkpoint included.
+    writer.close_when_last().await.expect("closed");
+
+    let wal = folder.path().join(format!(
+        "{}-wal",
+        switchboard_session_log::SESSION_LOG_FILE_NAME
+    ));
+    assert!(
+        !wal.exists(),
+        "the closing checkpoint finished before the close returned"
+    );
+    let mut next_run = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(
+        &sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .busy_timeout(Duration::ZERO),
+    )
+    .await
+    .expect("connect");
+    sqlx::query("BEGIN EXCLUSIVE")
+        .execute(&mut next_run)
+        .await
+        .expect("the next run takes the whole file at once, waiting on nothing");
+}
+
+#[tokio::test]
 async fn readers_are_refused_and_saves_wait_until_startup_repair_closes_the_earlier_run() {
     let folder = tempfile::tempdir().expect("temp folder");
     let session = session_input("restart");

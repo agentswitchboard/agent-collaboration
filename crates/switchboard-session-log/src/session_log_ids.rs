@@ -83,6 +83,15 @@ impl SessionLogHistoryId {
         stored_uuid_v7(value, "history_id").map(Self)
     }
 
+    /// A history id a reader named, if it is text this log could have minted. Whether the
+    /// log holds that history is a separate question.
+    #[must_use]
+    pub fn from_wire(value: &str) -> Option<Self> {
+        stored_uuid_v7(value.to_owned(), "history_id")
+            .ok()
+            .map(Self)
+    }
+
     /// A history id minted by this log for a new history.
     pub(crate) fn minted(value: String) -> Self {
         Self(value)

@@ -8,6 +8,7 @@ mod approval_view;
 mod draft_cut;
 mod draft_journal;
 mod event_codec;
+mod pinned_reads;
 mod restart_recovery;
 mod schema;
 mod search_index;
@@ -31,6 +32,7 @@ pub use event_codec::{
     SessionLogCodec, SessionLogDecodeError, SessionLogEventPayload, SessionLogEventRecord,
     TurnEndOutcome, WaitCloseState,
 };
+pub use pinned_reads::{HistoryStanding, ItemAsOf, PlaceWindow};
 pub use restart_recovery::{SessionLogRepairReport, with_saved_text};
 pub use schema::{
     BUSY_ATTEMPTS_WITHIN_A19, DraftEncoding, DraftLayout, DraftPart, ItemState, SearchSpeaker,

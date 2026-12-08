@@ -12,7 +12,9 @@ use workspace_package_tree_policy::{
     SERVICE_SUPPORT_PACKAGES, check_package_targets, check_package_tree, check_package_tree_output,
 };
 
-use super::session_owner_layers::{SESSION_EVENTS, SESSION_REGISTRATION, SESSION_STORE};
+use super::session_owner_layers::{
+    SESSION_EVENTS, SESSION_READ_SERVICE, SESSION_REGISTRATION, SESSION_STORE,
+};
 
 #[path = "link_reachability.rs"]
 mod link_reachability;
