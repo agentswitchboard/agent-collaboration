@@ -220,7 +220,20 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
     );
 
     // Exact shipped Host composition order: compose_approval_core -> attach_approval_custody -> start link.
-    let core = compose_approval_core(clock.clone(), supervisor.approval_session_record());
+    let session_log = switchboard_session_events::SessionLogWriter::open_running_for_test(
+        &host_root
+            .path()
+            .join(switchboard_session_events::SESSION_LOG_FILE_NAME),
+        clock.clone(),
+    )
+    .await
+    .expect("session log");
+    let core = compose_approval_core(
+        clock.clone(),
+        supervisor.approval_session_record(),
+        session_log,
+        crate::ApprovalLogEffects::default(),
+    );
     supervisor.attach_approval_custody(
         core.acp_attachment.clone(),
         core.session_binding_port.clone(),

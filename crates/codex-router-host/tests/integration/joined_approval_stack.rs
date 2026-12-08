@@ -10,6 +10,8 @@ mod fixture;
 mod isolation_cases;
 #[path = "joined_approval_stack/lane_resume_cases.rs"]
 mod lane_resume_cases;
+#[path = "joined_approval_stack/v26_approval_custody.rs"]
+mod v26_approval_custody;
 
 use std::sync::Arc;
 
@@ -560,7 +562,19 @@ async fn reconnect_preserves_waits_and_replaced_holder_gets_fresh_run_and_unboun
     stack.client.shutdown().await;
     assert_eq!(stack.mac.system.close().await, CloseReport::Closed);
 
-    let core_2 = compose_approval_core(clock.clone(), ApprovalSessionRecord::default());
+    // The restarted Router reopens the same session log and repairs what the first run left open.
+    let session_log_2 = switchboard_session_events::SessionLogWriter::open_running_for_test(
+        &central.root_path().join("mac-session-log.sqlite"),
+        clock.clone(),
+    )
+    .await
+    .unwrap();
+    let core_2 = compose_approval_core(
+        clock.clone(),
+        ApprovalSessionRecord::default(),
+        session_log_2,
+        codex_router_host::ApprovalLogEffects::default(),
+    );
     let bridge_2 = core_2.link_bridge.clone();
     let mac_2 = enrolled
         .start_with_events(

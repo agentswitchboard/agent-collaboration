@@ -243,6 +243,7 @@ fn queued_raise_cannot_cross_terminal_authority_fence() {
         service: OnceLock::new(),
         fired: AtomicBool::new(false),
     });
+    let wait_log = crate::harness::ForcingWaitLog::default();
     let service = Arc::new(ApprovalCustodyService::with_observer(
         authority.clone(),
         custody_values,
@@ -251,7 +252,12 @@ fn queued_raise_cannot_cross_terminal_authority_fence() {
         sessions.clone(),
         crate::harness::SequentialIdMint::starting_at(40_000),
         Arc::clone(&observer) as Arc<dyn CustodyObserver>,
+        Arc::new(wait_log.clone()),
     ));
+    wait_log.attach(
+        &(Arc::clone(&service)
+            as Arc<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks>),
+    );
     assert!(observer.service.set(Arc::clone(&service)).is_ok());
 
     let binding = owner_values.allocate_session_binding(crate::harness::request_nonce(401));

@@ -28,6 +28,8 @@ mod activation;
 mod callback;
 #[path = "session_owner_scripted_competing_loss_test.rs"]
 mod loss;
+#[path = "session_owner_scripted_recording_test.rs"]
+mod recording;
 #[path = "session_owner_scripted_replay_test.rs"]
 mod replay;
 

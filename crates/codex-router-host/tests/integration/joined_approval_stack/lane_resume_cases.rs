@@ -113,6 +113,29 @@ impl ApprovalHarnessPort for NoopHarness {
 
 struct FixedSessionRecord(CentralSessionId);
 
+/// The session log as this case's custody sees it: every wait's record is forced at once.
+#[derive(Default)]
+struct ImmediatelyForcedWaits {
+    custody: std::sync::OnceLock<
+        std::sync::Weak<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks>,
+    >,
+}
+
+impl switchboard_approval_custody::ApprovalWaitLogPort<String> for ImmediatelyForcedWaits {
+    fn force_wait_open(&self, open: switchboard_approval_custody::WaitLogOpen<String>) {
+        if let Some(custody) = self.custody.get().and_then(std::sync::Weak::upgrade) {
+            custody.on_wait_forced(
+                &open.waiting_request,
+                switchboard_approval_custody::WaitForceOutcome::Forced {
+                    durable_ref: open.private_ref.to_string(),
+                },
+            );
+        }
+    }
+
+    fn record_wait_closed(&self, _close: switchboard_approval_custody::WaitLogClose) {}
+}
+
 impl ApprovalSessionRecordPort for FixedSessionRecord {
     type ManagedAssociation = String;
 
@@ -254,13 +277,18 @@ async fn joined_bridge_auto_resumes_ninth_raise_and_owed_stop_without_manual_pum
     let bridge = ApprovalLinkBridge::new(clock.clone());
     let (harness_values, custody_values, owner_values) = approval_value_builders();
     let harness_values = Arc::new(harness_values);
+    let wait_log = Arc::new(ImmediatelyForcedWaits::default());
     let custody = Arc::new(ApprovalCustodyService::new_awaiting_authority(
         custody_values,
         NoopHarness(Arc::clone(&harness_values)),
         bridge.clone(),
         FixedSessionRecord(central_session),
         ClockApprovalIdMint::new(clock.clone()),
+        Arc::clone(&wait_log) as Arc<dyn switchboard_approval_custody::ApprovalWaitLogPort<String>>,
     ));
+    let force_callbacks: Arc<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks> =
+        custody.clone();
+    let _attached = wait_log.custody.set(Arc::downgrade(&force_callbacks));
     let settled_count = Arc::new(AtomicUsize::new(0));
     let callbacks: Arc<dyn ApprovalCustodyLinkCallbacks<WorkLinkEnrollment, u64>> =
         Arc::new(ObservingCallbacks {

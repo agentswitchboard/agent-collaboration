@@ -268,7 +268,10 @@ impl CacheWarmHost {
     }
 
     /// A session's warm timer was armed at the current instant: a sleep 55
-    /// minutes ahead was checked and was not due.
+    /// minutes ahead was checked and was not due. The session log has also
+    /// saved what the ended turn handed it, as it would long before 55 real
+    /// minutes passed; a save still waiting when the clock jumps would read as
+    /// overdue and rightly hold the warm prompt (R48).
     pub(super) async fn until_warm_timer_armed(&self) {
         // Says what a timed-out case was waiting for.
         eprintln!("waiting for a warm timer armed at the current instant");
@@ -278,6 +281,8 @@ impl CacheWarmHost {
             .checked_add(FIFTY_FIVE_MINUTES)
             .expect("cache warm deadline");
         self.clock.not_due_check_now(deadline).await;
+        eprintln!("waiting for the session log to save what it holds");
+        self.runtime.until_session_log_idle_for_test().await;
     }
 
     pub(super) async fn until_warm_prompts_to(&self, session: &SessionRef, expected: usize) {

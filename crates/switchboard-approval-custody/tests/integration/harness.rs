@@ -16,8 +16,9 @@ use approval_request_protocol::{
 };
 use switchboard_approval_custody::{
     ApprovalCustodyService, ApprovalIdMint, ApprovalLinkPort, ApprovalSessionRecordPort,
-    CallAttempt, CallKey, CustodyObserver, DialAttempt, LinkAttempt, LinkDispatch,
-    RecordedEndingConflict, RunAuthority, RunGateEvent, WriterOutcome,
+    ApprovalWaitForceCallbacks, ApprovalWaitLogPort, CallAttempt, CallKey, CustodyObserver,
+    DialAttempt, LinkAttempt, LinkDispatch, RecordedEndingConflict, RunAuthority, RunGateEvent,
+    WaitForceOutcome, WaitLogClose, WaitLogLink, WaitLogOpen, WriterOutcome,
 };
 use switchboard_approval_ports::{
     ApprovalAsk, ApprovalHarnessPort, ApprovalScope, ApprovalTurnId, HarnessApprovalValues,
@@ -349,8 +350,76 @@ impl CustodyObserver for RecordingObserver {
 pub type TestService =
     ApprovalCustodyService<ScriptedHarness, ScriptedLink, ScriptedSessionRecord, SequentialIdMint>;
 
+/// The session log as custody sees it: records each open-force and, unless held, answers it
+/// `Forced` at once through the attached custody callbacks.
+#[derive(Clone, Default)]
+pub struct ForcingWaitLog {
+    callbacks: Arc<std::sync::OnceLock<std::sync::Weak<dyn ApprovalWaitForceCallbacks>>>,
+    pub opened: Arc<Mutex<Vec<(WaitingRequestId, String)>>>,
+    pub opened_links: Arc<Mutex<Vec<WaitLogLink>>>,
+    pub closed: Arc<Mutex<Vec<WaitLogClose>>>,
+    held: Arc<std::sync::atomic::AtomicBool>,
+    /// While set, the log fails to save every close, as a busy file would.
+    closes_unsaved: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ForcingWaitLog {
+    pub fn attach(&self, callbacks: &Arc<dyn ApprovalWaitForceCallbacks>) {
+        let _attached = self.callbacks.set(Arc::downgrade(callbacks));
+    }
+
+    /// Holds every later open-force unanswered until the test answers it.
+    pub fn hold(&self) {
+        self.held.store(true, Ordering::Release);
+    }
+
+    /// While `unsaved`, every close fails to save and is reported back to custody.
+    pub fn set_closes_unsaved(&self, unsaved: bool) {
+        self.closes_unsaved.store(unsaved, Ordering::Release);
+    }
+
+    pub fn answer(&self, waiting_request: &WaitingRequestId, outcome: WaitForceOutcome) {
+        if let Some(callbacks) = self.callbacks.get().and_then(std::sync::Weak::upgrade) {
+            callbacks.on_wait_forced(waiting_request, outcome);
+        }
+    }
+}
+
+impl<Association: Send + 'static> ApprovalWaitLogPort<Association> for ForcingWaitLog {
+    fn force_wait_open(&self, open: WaitLogOpen<Association>) {
+        let private_ref = open.private_ref.to_string();
+        self.opened
+            .lock()
+            .expect("lock")
+            .push((open.waiting_request.clone(), private_ref.clone()));
+        self.opened_links
+            .lock()
+            .expect("lock")
+            .push(open.link.clone());
+        if !self.held.load(Ordering::Acquire) {
+            self.answer(
+                &open.waiting_request,
+                WaitForceOutcome::Forced {
+                    durable_ref: format!("event-for-{private_ref}"),
+                },
+            );
+        }
+    }
+
+    fn record_wait_closed(&self, close: WaitLogClose) {
+        if self.closes_unsaved.load(Ordering::Acquire) {
+            if let Some(callbacks) = self.callbacks.get().and_then(std::sync::Weak::upgrade) {
+                callbacks.on_wait_close_not_saved(close);
+            }
+            return;
+        }
+        self.closed.lock().expect("lock").push(close);
+    }
+}
+
 pub struct TestRig {
-    pub service: TestService,
+    pub service: Arc<TestService>,
+    pub wait_log: ForcingWaitLog,
     pub harness: ScriptedHarness,
     pub link: ScriptedLink,
     pub sessions: ScriptedSessionRecord,
@@ -375,7 +444,8 @@ impl TestRig {
             enrollment: "enr-1".to_owned(),
             router_run: router_run(run_seed),
         };
-        let service = ApprovalCustodyService::with_observer(
+        let wait_log = ForcingWaitLog::default();
+        let service = Arc::new(ApprovalCustodyService::with_observer(
             authority.clone(),
             custody_values,
             harness.clone(),
@@ -383,12 +453,15 @@ impl TestRig {
             sessions.clone(),
             SequentialIdMint::starting_at(run_seed * 10_000 + 1),
             Arc::clone(&observer) as Arc<dyn CustodyObserver>,
-        );
+            Arc::new(wait_log.clone()),
+        ));
+        wait_log.attach(&(Arc::clone(&service) as Arc<dyn ApprovalWaitForceCallbacks>));
         let binding = owner_values.allocate_session_binding(request_nonce(1));
         sessions.set("session-alpha", Some(central_session(500)));
         service.register_session_binding(binding.clone(), "session-alpha".to_owned());
         Self {
             service,
+            wait_log,
             harness,
             link,
             sessions,
@@ -449,6 +522,30 @@ impl TestRig {
             scope,
             request_nonce(nonce + 50_000),
             sample_offer(title),
+        );
+        let wait_id = ask.waiting_request().clone();
+        (wait_id, ask)
+    }
+
+    /// An ask about the agent's tool call `tool_call`, as the harness admits a permission.
+    pub fn make_tool_ask(
+        &self,
+        binding: LocalSessionBindingId,
+        title: &str,
+        tool_call: &str,
+    ) -> (WaitingRequestId, ApprovalAsk) {
+        let nonce = self.next_nonce.fetch_add(1, Ordering::Relaxed);
+        let scope = ApprovalScope::from_admitted_turn(
+            binding,
+            NonZeroU64::new(1).expect("run 1"),
+            turn_id(nonce),
+        );
+        let ask = self.harness_values.admitted_tool_ask(
+            scope,
+            request_nonce(nonce + 50_000),
+            sample_offer(title),
+            switchboard_approval_ports::ApprovalToolCallId::from_agent(tool_call)
+                .expect("a named tool call"),
         );
         let wait_id = ask.waiting_request().clone();
         (wait_id, ask)

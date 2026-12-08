@@ -5,8 +5,8 @@ mod approval_scope;
 mod provider_ask_payload;
 
 pub use approval_messages::{
-    ApprovalAsk, ApprovalCustodyPort, ApprovalHarnessPort, ApprovalReply, CustodyApprovalValues,
-    HarnessApprovalValues, LocalApprovalRefusal, MacWaitCause, MacWaitEnded,
+    ApprovalAsk, ApprovalCustodyPort, ApprovalHarnessPort, ApprovalReply, ApprovalToolCallId,
+    CustodyApprovalValues, HarnessApprovalValues, LocalApprovalRefusal, MacWaitCause, MacWaitEnded,
     ReplyHandleUnavailable, ReplyHandoverKind, ReplyKind, ReplySubmissionKind,
     ReplySubmissionOutcome, ReplyableStopCause, StartedReplySubmission, TerminalRaiseRefusal,
     UncarriableAsk, UncarriableShape, UnstartedWaitRelease, WaitBindingRevocation, WaitReleaseKind,

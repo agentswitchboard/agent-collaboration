@@ -203,6 +203,8 @@ pub struct CollaborationRuntime {
     shutdown: CancellationToken,
     tasks: JoinSet<io::Result<()>>,
     provider_retirement_tasks: JoinSet<io::Result<()>>,
+    /// The session-log writer and approval custody's log effects; stopped last.
+    session_log: session_log_lifecycle::SessionLogLifecycle,
     manifest: Option<collaboration_runtime::ManifestPublication>,
     collaboration_api: ServedCollaborationApi,
     tailscale_exposure: Option<crate::tailscale_exposure::TailscaleExposure>,
@@ -237,6 +239,25 @@ impl CollaborationRuntime {
             .and_then(std::sync::Weak::upgrade)
             .ok_or(SessionEventHubError::Unavailable)?;
         hub.attach(session).await
+    }
+
+    /// Test support: waits until this Host's session log has answered every save handed to it
+    /// and has no force in flight. Tests that step the injected clock wait for this before a
+    /// step, as real time would have let those saves finish; a save still waiting when the
+    /// clock jumps would read as overdue and rightly hold the next turn (R48).
+    #[cfg(all(feature = "runtime-test-support", feature = "test-support"))]
+    pub async fn until_session_log_idle_for_test(&self) {
+        let Some(session_log) = self
+            .provider_test_hub
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .and_then(|hub| hub.session_log().cloned())
+        else {
+            return;
+        };
+        while !session_log.is_idle() {
+            tokio::task::yield_now().await;
+        }
     }
 
     /// The hub's typed items for `session` and every later change, as the hub applied them.
@@ -306,6 +327,8 @@ mod native_backend;
 mod provider_session_faces;
 #[path = "collaboration_runtime/schema_bundle_retention.rs"]
 mod schema_bundle_retention;
+#[path = "collaboration_runtime/session_log_lifecycle.rs"]
+mod session_log_lifecycle;
 #[path = "collaboration_runtime/startup_composition.rs"]
 mod startup_composition;
 
@@ -313,6 +336,7 @@ impl Drop for CollaborationRuntime {
     fn drop(&mut self) {
         self.manifest.take();
         self.shutdown.cancel();
+        self.session_log.stop_writer();
         let _retire = self.publication.admission_gate().retire();
     }
 }

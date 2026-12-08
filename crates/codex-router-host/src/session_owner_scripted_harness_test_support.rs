@@ -64,6 +64,10 @@ pub(super) enum ScriptObservation {
     PromptOffered(DispatchAuthorization),
     PromptHeld(DispatchAuthorization),
     PromptTaken(DispatchAuthorization),
+    /// The owner's local stop reached the harness's `begin_cancel`.
+    CancelBegun(DispatchAuthorization),
+    /// The owner's local stop reached the harness's `send_cancel`.
+    CancelSent(DispatchAuthorization),
     SteerTaken(
         DispatchAuthorization,
         provider_session_machines::session_turn_machine::TurnId,

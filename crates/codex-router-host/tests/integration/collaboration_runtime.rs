@@ -421,6 +421,11 @@ async fn host_composes_discovery_and_retires_only_owned_communication_sockets() 
     assert!(!root.join("interaction.sqlite").exists());
     std::fs::remove_file(root.join("provider-operations.sqlite"))
         .unwrap_or_else(|error| panic!("provider operation database cleanup: {error}"));
+    // The Router's one session log, opened and repaired at every start; a clean stop leaves no
+    // write-ahead file beside it.
+    assert!(!root.join("session-log.sqlite-wal").exists());
+    std::fs::remove_file(root.join(switchboard_session_events::SESSION_LOG_FILE_NAME))
+        .unwrap_or_else(|error| panic!("session log cleanup: {error}"));
     std::fs::remove_dir(root).unwrap_or_else(|e| panic!("directory cleanup: {e}"));
 }
 

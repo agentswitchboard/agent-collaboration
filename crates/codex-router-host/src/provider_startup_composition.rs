@@ -64,6 +64,7 @@ pub(crate) struct ProviderStartupComposition {
 )]
 pub(crate) async fn compose_provider_startup(
     configured: Vec<ExternalProviderStartup>,
+    session_log: Arc<switchboard_session_events::SessionLogWriter>,
     store: Option<Arc<Mutex<ProviderOperationStore>>>,
     service_id: &UuidIdentity,
     service_epoch: &UuidIdentity,
@@ -74,10 +75,10 @@ pub(crate) async fn compose_provider_startup(
     clock: Arc<dyn router_clock::RuntimeClock>,
 ) -> io::Result<ProviderStartupComposition> {
     let hub = store.as_ref().map(|store| {
-        Arc::new(ProviderSessionEventHub::new(
-            Arc::clone(store),
-            clock.clone(),
-        ))
+        Arc::new(
+            ProviderSessionEventHub::new(Arc::clone(store), clock.clone())
+                .with_session_log(Arc::clone(&session_log)),
+        )
     });
     let mut bindings = Vec::new();
     let mut endpoints = Vec::with_capacity(configured.len());

@@ -44,6 +44,10 @@ pub(super) struct HostMessageInventory {
     pub(super) host_text_routes: crate::host_push_delivery::HostTextRoutes,
     pub(super) antigravity_conversations_directory: Option<PathBuf>,
     pub(super) mcp_tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
+    /// The Router's one session-log writer, shared with provider startup.
+    pub(super) session_log: Arc<switchboard_session_events::SessionLogWriter>,
+    /// The owner of approval custody's log effects, drained before the writer stops.
+    pub(super) approval_log_effects: super::approval_startup::ApprovalLogEffects,
 }
 
 /// The services `start_message_services` composes for the collaboration application.
@@ -143,6 +147,8 @@ pub(super) async fn start_message_services(
         super::approval_startup::compose_approval_core(
             clock.clone(),
             supervisor.approval_session_record(),
+            Arc::clone(&inventories.session_log),
+            inventories.approval_log_effects.clone(),
         )
     });
     let mut events =
