@@ -2995,6 +2995,7 @@ dependencies = [
  "specta",
  "uuid",
  "workspace-ids",
+ "zeroize",
 ]
 
 [[package]]
