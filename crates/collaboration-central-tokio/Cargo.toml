@@ -64,6 +64,7 @@ central-engine-model.workspace = true
 central-link-client = { path = "../central-link-client", version = "0.1.152" }
 router-clock = { workspace = true, features = ["test-support"] }
 collaboration-central-core = { version = "0.1.96", path = "../collaboration-central-core", features = ["test-support"] }
+workspace-capability-ticket.workspace = true
 uuid.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 chrono.workspace = true

@@ -494,12 +494,68 @@ pub(crate) fn decode_text_col(
     }
 }
 
+pub(crate) fn decode_opt_text_col(
+    value: Option<&SqlValue>,
+    column: &str,
+) -> Result<Option<String>, StoreFailure> {
+    match value {
+        Some(SqlValue::Null) => Ok(None),
+        Some(SqlValue::Text(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(StoreFailure::Corrupt {
+            reason: CorruptReason::UnknownKind {
+                column: column.to_owned(),
+            },
+        }),
+        None => Err(StoreFailure::Corrupt {
+            reason: CorruptReason::MissingColumn {
+                column: column.to_owned(),
+            },
+        }),
+    }
+}
+
 pub(crate) fn decode_blob_col(
     value: Option<&SqlValue>,
     column: &str,
 ) -> Result<Vec<u8>, StoreFailure> {
     match value {
         Some(SqlValue::Blob(bytes)) => Ok(bytes.clone()),
+        Some(_) => Err(StoreFailure::Corrupt {
+            reason: CorruptReason::UnknownKind {
+                column: column.to_owned(),
+            },
+        }),
+        None => Err(StoreFailure::Corrupt {
+            reason: CorruptReason::MissingColumn {
+                column: column.to_owned(),
+            },
+        }),
+    }
+}
+
+pub(crate) fn decode_i64_col(value: Option<&SqlValue>, column: &str) -> Result<i64, StoreFailure> {
+    match value {
+        Some(SqlValue::Integer(int)) => Ok(int.get()),
+        Some(_) => Err(StoreFailure::Corrupt {
+            reason: CorruptReason::UnknownKind {
+                column: column.to_owned(),
+            },
+        }),
+        None => Err(StoreFailure::Corrupt {
+            reason: CorruptReason::MissingColumn {
+                column: column.to_owned(),
+            },
+        }),
+    }
+}
+
+pub(crate) fn decode_opt_i64_col(
+    value: Option<&SqlValue>,
+    column: &str,
+) -> Result<Option<i64>, StoreFailure> {
+    match value {
+        Some(SqlValue::Null) => Ok(None),
+        Some(SqlValue::Integer(int)) => Ok(Some(int.get())),
         Some(_) => Err(StoreFailure::Corrupt {
             reason: CorruptReason::UnknownKind {
                 column: column.to_owned(),

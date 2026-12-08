@@ -1852,6 +1852,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "workspace-capability-ticket",
  "workspace-ids",
  "workspace-model",
  "zeroize",

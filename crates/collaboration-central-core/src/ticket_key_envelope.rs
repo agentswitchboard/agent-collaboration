@@ -588,6 +588,10 @@ impl<K: MlDsa65SigningKey> ValidatedUnwrappedKey<K> {
     pub fn signing_key(&self) -> &K {
         &self.signing_key
     }
+
+    pub(crate) fn into_signing_key(self) -> K {
+        self.signing_key
+    }
 }
 
 impl<K: MlDsa65SigningKey> fmt::Debug for ValidatedUnwrappedKey<K> {

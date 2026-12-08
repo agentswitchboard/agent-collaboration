@@ -24,6 +24,9 @@ mod runtime_crypto_ports;
 mod storage_support;
 #[cfg(test)]
 #[cfg(feature = "test-support")]
+mod ticket_key_lifecycle_v7;
+#[cfg(test)]
+#[cfg(feature = "test-support")]
 mod workspace_store_calls;
 
 #[cfg(test)]

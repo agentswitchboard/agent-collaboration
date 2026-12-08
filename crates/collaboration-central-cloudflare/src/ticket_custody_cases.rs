@@ -7,7 +7,7 @@ use crate::kek_ledger_object::{
     WorkerKekLedger, load_kek_document_from_env,
 };
 use crate::object_location::ObjectAddress;
-use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
+use crate::runtime_crypto::{WorkerMlDsa65, WorkerMlDsa65SigningKey, WorkerSeedKeyWrap};
 use crate::workspace_central_object::CentralObject;
 use central_storage::{
     AlarmUpdate, GuardedStatement, RowExpectation, SafeInteger, SqlValue, Statement, StatementBatch,
@@ -18,6 +18,7 @@ use collaboration_central_core::org_kek_fence::{
     install_org_commit_floor, read_org_floor_state, rewrap_org_signing_keys_with_hook,
     sync_org_floor_from_ledger,
 };
+use collaboration_central_core::ticket_key_custody::TicketKeyOwnerCache;
 use collaboration_central_core::ticket_key_envelope::{
     EnvelopeCustodyError, KekDocument, KekId, StoredTicketKeyRow, unwrap_and_derive_signing_key,
 };
@@ -31,6 +32,9 @@ use worker::{Env, Headers, Method, Request, RequestInit, Response, Result, js_sy
 pub(crate) const TICKET_CUSTODY_PREFIX: &str = "/test-support/ticket-custody/";
 pub(crate) const CENTRAL_TICKET_CUSTODY_PREFIX: &str = "/test/ticket-custody/";
 
+#[path = "ticket_custody_v7_cases.rs"]
+mod v7_cases;
+
 #[derive(Default)]
 struct PauseGateInner {
     armed: bool,
@@ -41,15 +45,12 @@ struct PauseGateInner {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct TicketCustodyTestState {
-    kek_doc_override: RefCell<Option<String>>,
-    commit_pause: Rc<RefCell<PauseGateInner>>,
-}
+pub(crate) struct PauseGate(Rc<RefCell<PauseGateInner>>);
 
-impl TicketCustodyTestState {
-    fn arm_commit_pause(&self) {
+impl PauseGate {
+    pub(crate) fn arm(&self) {
         let (tx, rx) = oneshot::channel();
-        let mut gate = self.commit_pause.borrow_mut();
+        let mut gate = self.0.borrow_mut();
         gate.armed = true;
         gate.reached = false;
         gate.reached_waiter = None;
@@ -57,19 +58,33 @@ impl TicketCustodyTestState {
         gate.release_rx = Some(rx);
     }
 
-    fn take_commit_pause(&self) -> Option<(Rc<RefCell<PauseGateInner>>, oneshot::Receiver<()>)> {
-        let mut gate = self.commit_pause.borrow_mut();
-        if !gate.armed {
-            return None;
-        }
-        gate.armed = false;
-        let rx = gate.release_rx.take()?;
-        Some((Rc::clone(&self.commit_pause), rx))
+    pub(crate) fn take_future(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let taken = {
+            let mut gate = self.0.borrow_mut();
+            if gate.armed {
+                gate.armed = false;
+                gate.release_rx.take().map(|rx| (Rc::clone(&self.0), rx))
+            } else {
+                None
+            }
+        };
+        worker::send::SendFuture::new(async move {
+            if let Some((gate, rx)) = taken {
+                {
+                    let mut inner = gate.borrow_mut();
+                    inner.reached = true;
+                    if let Some(waiter) = inner.reached_waiter.take() {
+                        let _ = waiter.send(());
+                    }
+                }
+                let _ = rx.await;
+            }
+        })
     }
 
-    async fn wait_commit_paused(&self) {
+    pub(crate) async fn wait_paused(&self) {
         let rx = {
-            let mut gate = self.commit_pause.borrow_mut();
+            let mut gate = self.0.borrow_mut();
             if gate.reached {
                 return;
             }
@@ -80,10 +95,20 @@ impl TicketCustodyTestState {
         let _ = rx.await;
     }
 
-    fn release_commit_pause(&self) -> bool {
-        let mut gate = self.commit_pause.borrow_mut();
+    pub(crate) fn release(&self) -> bool {
+        let mut gate = self.0.borrow_mut();
         gate.release_tx.take().is_some_and(|tx| tx.send(()).is_ok())
     }
+}
+
+#[derive(Default)]
+pub(crate) struct TicketCustodyTestState {
+    kek_doc_override: RefCell<Option<String>>,
+    pub(crate) commit_pause: PauseGate,
+    pub(crate) reserve_pause: PauseGate,
+    pub(crate) sign_release_pause: PauseGate,
+    pub(crate) snapshot_pause: PauseGate,
+    pub(crate) owner_cache: TicketKeyOwnerCache<WorkerMlDsa65SigningKey>,
 }
 
 /// Top-level Worker router for `/test-support/ticket-custody/...`.
@@ -202,7 +227,7 @@ struct KeySummaryRow {
     lifecycle_generation: i64,
 }
 
-fn load_effective_kek_doc(
+pub(crate) fn load_effective_kek_doc(
     central: &CentralObject,
 ) -> std::result::Result<KekDocument, OrgKekFenceError> {
     if let Some(raw) = central
@@ -276,15 +301,15 @@ pub(crate) async fn handle_central(
             Response::from_json(&res)
         }
         "arm-commit-pause" => {
-            state.arm_commit_pause();
+            state.commit_pause.arm();
             Response::from_json(&true)
         }
         "wait-commit-paused" => {
-            state.wait_commit_paused().await;
+            state.commit_pause.wait_paused().await;
             Response::from_json(&true)
         }
         "release-commit-pause" => {
-            let released = state.release_commit_pause();
+            let released = state.commit_pause.release();
             Response::from_json(&released)
         }
         "create-fenced-key" => {
@@ -294,19 +319,7 @@ pub(crate) async fn handle_central(
                     return Response::from_json(&Err::<CreatedKeyResponse, OrgKekFenceError>(err));
                 }
             };
-            let pause = state.take_commit_pause();
-            let hook = worker::send::SendFuture::new(async move {
-                if let Some((gate, rx)) = pause {
-                    {
-                        let mut inner = gate.borrow_mut();
-                        inner.reached = true;
-                        if let Some(waiter) = inner.reached_waiter.take() {
-                            let _ = waiter.send(());
-                        }
-                    }
-                    let _ = rx.await;
-                }
-            });
+            let hook = state.commit_pause.take_future();
             let res = create_and_commit_fenced_signing_key_with_hook(
                 &store,
                 &ledger,
@@ -352,19 +365,7 @@ pub(crate) async fn handle_central(
                     >(err));
                 }
             };
-            let pause = state.take_commit_pause();
-            let hook = worker::send::SendFuture::new(async move {
-                if let Some((gate, rx)) = pause {
-                    {
-                        let mut inner = gate.borrow_mut();
-                        inner.reached = true;
-                        if let Some(waiter) = inner.reached_waiter.take() {
-                            let _ = waiter.send(());
-                        }
-                    }
-                    let _ = rx.await;
-                }
-            });
+            let hook = state.commit_pause.take_future();
             let res = rewrap_org_signing_keys_with_hook(
                 &store,
                 &ledger,
@@ -504,6 +505,13 @@ pub(crate) async fn handle_central(
                 .map_err(|err| worker::Error::RustError(err.to_string()))?;
             Response::from_json(&outcome)
         }
-        _ => Response::error("unknown central ticket custody op", 404),
+        other => {
+            if let Some(response) =
+                v7_cases::handle_v7_op(central, &organization, other, request).await?
+            {
+                return Ok(response);
+            }
+            Response::error("unknown central ticket custody op", 404)
+        }
     }
 }
