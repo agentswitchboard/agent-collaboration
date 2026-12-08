@@ -264,6 +264,57 @@ impl KeptOutput {
     }
 }
 
+/// A message's text as its chunks arrive, kept only as far as D47 shows it: whole while it
+/// fits the first 256 KiB and last 64 KiB together, then its first 256 KiB, a rolling last
+/// 64 KiB and its full size. It never refuses a chunk, however long the message grows.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MessageTextSoFar {
+    /// The whole text, or once it no longer fits, its first 256 KiB.
+    head: String,
+    /// Empty until the text no longer fits; then the last 64 KiB of what follows `head`.
+    tail: String,
+    full_bytes: u64,
+    cut: bool,
+}
+
+impl MessageTextSoFar {
+    pub(crate) fn append(&mut self, chunk: &str) {
+        self.full_bytes = self
+            .full_bytes
+            .saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
+        if self.cut {
+            let rest = [self.tail.as_str(), chunk].concat();
+            self.tail = tail_within(&rest, MESSAGE_TEXT_TAIL).to_owned();
+            return;
+        }
+        self.head.push_str(chunk);
+        if encoded_text_bytes(&self.head) <= MESSAGE_TEXT_HEAD + MESSAGE_TEXT_TAIL {
+            return;
+        }
+        let whole = std::mem::take(&mut self.head);
+        let head = head_within(&whole, MESSAGE_TEXT_HEAD);
+        self.tail = tail_within(
+            whole.get(head.len()..).unwrap_or_default(),
+            MESSAGE_TEXT_TAIL,
+        )
+        .to_owned();
+        self.head = head.to_owned();
+        self.cut = true;
+    }
+
+    /// As `bounded_head_and_tail(text, 256 KiB, 64 KiB)` of the whole text so far.
+    pub(crate) fn bounded(&self) -> BoundedText {
+        if self.cut {
+            kept_cut(
+                [self.head.as_str(), self.tail.as_str()].concat(),
+                DecimalCount::from(self.full_bytes),
+            )
+        } else {
+            BoundedText::whole(self.head.clone())
+        }
+    }
+}
+
 /// `kept` is part of a text of `full_bytes`, so its size never exceeds the full size.
 fn kept_cut(kept: String, full_bytes: DecimalCount) -> BoundedText {
     BoundedText::cut(kept, full_bytes).unwrap_or_else(|_| BoundedText::whole(String::new()))

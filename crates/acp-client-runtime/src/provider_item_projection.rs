@@ -11,6 +11,7 @@ use session_event_model::{
     ToolCallStatus, TypedItemFact,
 };
 
+use crate::item_size_bounds::MessageTextSoFar;
 use crate::provider_client_contract::MAX_PROMPT_OUTPUT_BYTES;
 use crate::provider_item_drafts::{
     AcpToolCallRecord, SessionNoteKind, ToolInputReport, plan_body, session_body, text_body,
@@ -35,13 +36,14 @@ struct ActiveTextItem {
     correlation: ItemCorrelation,
 }
 
-/// The whole text of one typed text item, as the hub gets it. The flat view starts a new
-/// item whenever another update comes between chunks; the typed view keeps a message the
-/// agent named open across such updates, since ACP gives one message one id, so later
-/// chunks of it append here and it completes once, when the turn ends.
+/// The text of one typed text item, as the hub gets it. The flat view starts a new item
+/// whenever another update comes between chunks; the typed view keeps a message the agent
+/// named open across such updates, since ACP gives one message one id, so later chunks of
+/// it append here and it completes once, when the turn ends. The text is kept cut to the
+/// D47 message cap with its full size, so a long message is cut, never refused.
 struct TypedTextDraft {
     correlation: ItemCorrelation,
-    text: String,
+    text: MessageTextSoFar,
 }
 
 /// Projects each ACP update twice, in step: into the flat `SessionEvent` items, which stay
@@ -431,7 +433,7 @@ impl ProviderItemProjection {
             None => {
                 self.typed_texts.push(TypedTextDraft {
                     correlation,
-                    text: String::new(),
+                    text: MessageTextSoFar::default(),
                 });
                 self.typed_texts.len() - 1
             }
@@ -439,13 +441,10 @@ impl ProviderItemProjection {
         let Some(draft) = self.typed_texts.get_mut(position) else {
             return Ok(());
         };
-        if draft.text.len().saturating_add(chunk.len()) > MAX_PROMPT_OUTPUT_BYTES {
-            return Err(ItemProjectionError::OutputLimit);
-        }
-        draft.text.push_str(chunk);
+        draft.text.append(chunk);
         let fact = TypedItemFact::Drafted {
             correlation: draft.correlation.clone(),
-            body: text_body(draft.correlation.family, &draft.text),
+            body: text_body(draft.correlation.family, draft.text.bounded()),
         };
         self.emit_typed(fact)
     }

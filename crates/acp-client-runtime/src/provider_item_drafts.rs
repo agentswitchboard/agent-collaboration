@@ -19,9 +19,8 @@ use switchboard_session_payloads::{
 };
 
 use crate::item_size_bounds::{
-    COMMAND_CAP, KeptOutput, MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL, METADATA_BUDGET, PATH_CAP,
-    STAMPED_ENVELOPE_HEADROOM, TITLE_CAP, bounded_file_changes, bounded_head,
-    bounded_head_and_tail, bounded_raw_input, encoded_text_bytes, locations_within,
+    COMMAND_CAP, KeptOutput, METADATA_BUDGET, PATH_CAP, STAMPED_ENVELOPE_HEADROOM, TITLE_CAP,
+    bounded_file_changes, bounded_head, bounded_raw_input, encoded_text_bytes, locations_within,
 };
 
 /// Whether the tool's requested input reaches the item. Only the debug-build drop control
@@ -366,10 +365,9 @@ const fn tool_kind(kind: AcpKind) -> ToolKind {
     }
 }
 
-/// A user's, the assistant's or a thinking part's text, cut to its first 256 KiB and
-/// last 64 KiB (D47).
-pub(crate) fn text_body(family: ItemFamily, text: &str) -> DraftItemBody {
-    let text = bounded_head_and_tail(text, MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL);
+/// A user's, the assistant's or a thinking part's item body, from its text already cut to
+/// its first 256 KiB and last 64 KiB (D47, `MessageTextSoFar`).
+pub(crate) fn text_body(family: ItemFamily, text: BoundedText) -> DraftItemBody {
     match family {
         ItemFamily::UserMessage => DraftItemBody::User(UserBody::Message {
             text,

@@ -4,9 +4,9 @@ use switchboard_session_payloads::{FileChange, FileChangeKind, FileDiff, FileLoc
 
 use super::{
     DIFF_BUDGET, FINISHED_OUTPUT_HEAD, FINISHED_OUTPUT_TAIL, KeptOutput, MESSAGE_TEXT_HEAD,
-    MESSAGE_TEXT_TAIL, PATH_CAP, RAW_INPUT_CAP, RUNNING_OUTPUT_TAIL, bounded_file_changes,
-    bounded_head, bounded_head_and_tail, bounded_raw_input, bounded_tail, encoded_text_bytes,
-    locations_within,
+    MESSAGE_TEXT_TAIL, MessageTextSoFar, PATH_CAP, RAW_INPUT_CAP, RUNNING_OUTPUT_TAIL,
+    bounded_file_changes, bounded_head, bounded_head_and_tail, bounded_raw_input, bounded_tail,
+    encoded_text_bytes, locations_within,
 };
 
 fn location(path: &str, line: Option<u32>) -> FileLocation {
@@ -239,6 +239,31 @@ fn fitting_kept_locations_again_equals_fitting_them_all(case: hegel::TestCase) {
     assert_eq!(
         (refit, refit_omitted + stored_omitted),
         locations_within(locations, smaller)
+    );
+}
+
+/// A message appended chunk by chunk, short or far past the D47 message cap, is cut
+/// exactly as its whole text would be, with its full size.
+#[hegel::test]
+fn appended_message_text_is_cut_as_the_whole_text_would_be(case: hegel::TestCase) {
+    let chunk_count = usize::from(case.draw(gs::integers::<u8>().max_value(6)));
+    let chunks = (0..chunk_count)
+        .map(|_| {
+            let unit = drawn_text(&case);
+            // Up to about 160 KiB encoded per chunk, so several chunks pass the cap.
+            let repeats = usize::from(case.draw(gs::integers::<u16>().max_value(400)));
+            unit.repeat(repeats)
+        })
+        .collect::<Vec<_>>();
+    let mut appended = MessageTextSoFar::default();
+
+    for chunk in &chunks {
+        appended.append(chunk);
+    }
+
+    assert_eq!(
+        appended.bounded(),
+        bounded_head_and_tail(&chunks.concat(), MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL)
     );
 }
 
