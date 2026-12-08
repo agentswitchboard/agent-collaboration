@@ -333,6 +333,102 @@ async fn text_buffered_before_its_history_is_replaced_is_refused_and_never_saved
 }
 
 #[tokio::test]
+async fn a_late_refusal_of_the_old_historys_row_leaves_the_new_historys_text_to_be_saved() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (writer, task) = SessionLogWriter::open(
+        &path,
+        Arc::clone(&clock) as Arc<dyn RuntimeClock>,
+        RecordingBudget::default(),
+    )
+    .await
+    .expect("open writer");
+    writer.run_startup_recovery().await.expect("repair");
+    let session = SessionLogKey::new("drafts");
+    let history_a = writer
+        .ensure_session(&SessionLogSessionInput {
+            session_key: session.clone(),
+            agent_kind: None,
+            agent_session_id: None,
+        })
+        .await
+        .expect("session")
+        .history_id;
+    let key = DraftPartKey {
+        session_key: session.clone(),
+        item_id: "reply".parse().expect("item id"),
+        part: DraftPart::Text,
+    };
+    let drafts = Arc::new(DraftJournalWriter::new(
+        Arc::clone(&writer),
+        DraftLayoutRollout::ReplaceOnly,
+    ));
+    drafts.note_text(key.clone(), &history_a, 1, "told in history A");
+
+    // 1. History A's row is queued; the writer's task is not running yet, so its answer is held.
+    let first_tick = tokio::spawn({
+        let drafts = Arc::clone(&drafts);
+        async move { drafts.save_due().await }
+    });
+    for _ in 0..1_000 {
+        if drafts.lock().get(&key).is_some_and(|part| part.in_flight) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let a_in_flight = drafts.lock().get(&key).is_some_and(|part| part.in_flight);
+    // 2. The agent replaces the history, and B's text is told for the same item, part and
+    //    attempt while A's row is still unanswered.
+    let history_b = switchboard_session_log::SessionLogStore::open(&path)
+        .await
+        .expect("second connection")
+        .replace_history(&session, false, 0)
+        .await
+        .expect("replace history");
+    drafts.note_text(key.clone(), &history_b, 1, "told in history B");
+    // 3. The writer runs: A's row is refused as a replaced history, and that answer arrives.
+    let stop = CancellationToken::new();
+    tokio::spawn(task.run(stop.clone()));
+    let first = first_tick.await.expect("first tick");
+    writer
+        .commit_events(
+            session.clone(),
+            None,
+            vec![writer.new_event(SessionLogEventPayload::ItemOpened {
+                item: reply("reply", ""),
+            })],
+        )
+        .await
+        .expect("B opens the item");
+    // 4. The next tick saves B's text.
+    let second = drafts.save_due().await;
+    let saved_in_b = writer
+        .draft_texts(&session, &key.item_id)
+        .await
+        .expect("drafts")
+        .into_iter()
+        .find(|draft| draft.part == DraftPart::Text)
+        .map(|draft| (draft.attempt, draft.revision, draft.text));
+
+    assert!(a_in_flight, "A's row was in flight when B's text was told");
+    assert_ne!(history_a, history_b);
+    assert_eq!(
+        saved_in_b,
+        Some((1, 1, "told in history B".to_owned())),
+        "B's exact text is in the new history's journal"
+    );
+    assert_eq!(second.saved, std::slice::from_ref(&key), "{second:?}");
+    assert!(
+        first.saved.is_empty() && first.refused.is_empty() && first.not_saved.is_empty(),
+        "A's answer is not reported against B's part: {first:?}"
+    );
+    stop.cancel();
+}
+
+#[tokio::test]
 async fn text_older_than_the_budget_marks_the_session_behind_until_saved_in_time() {
     let rig = Rig::open().await;
     rig.open_reply("reply").await;

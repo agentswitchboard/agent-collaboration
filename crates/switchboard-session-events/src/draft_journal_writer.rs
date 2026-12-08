@@ -97,9 +97,11 @@ impl PartJournal {
     }
 }
 
-/// A row submitted this tick, and the text it makes once saved.
+/// A row submitted this tick, and the text it makes once saved. Its answer belongs to the
+/// buffered part only while that part is still the same history and attempt.
 struct SubmittedRow {
     key: DraftPartKey,
+    history: SessionLogHistoryId,
     attempt: u32,
     revision: u64,
     text_after: String,
@@ -176,7 +178,9 @@ impl DraftJournalWriter {
             let Some(part) = parts.get_mut(&row.key) else {
                 continue;
             };
-            if part.attempt != row.attempt {
+            // A part told text in another history or attempt since the row was submitted is
+            // a new part: the old row's answer, a refusal included, is not about it.
+            if part.history != row.history || part.attempt != row.attempt {
                 continue;
             }
             part.in_flight = false;
@@ -303,6 +307,7 @@ impl DraftJournalWriter {
                     part.in_flight = true;
                     rows.push(SubmittedRow {
                         key: key.clone(),
+                        history: part.history.clone(),
                         attempt: part.attempt,
                         revision,
                         text_after: part.live_text.clone(),

@@ -5,7 +5,8 @@ use serde::Deserialize;
 use sqlx::{Connection, SqliteConnection};
 use switchboard_session_log::{
     SessionLogCodec, SessionLogDecodeError, SessionLogEventPayload, SessionLogGroupMember,
-    SessionLogHistoryId, SessionLogStore, SessionLogStoreError, TurnEndOutcome, WaitCloseState,
+    SessionLogHistoryId, SessionLogKey, SessionLogStore, SessionLogStoreError, TurnEndOutcome,
+    WaitCloseState,
 };
 use switchboard_session_payloads::ToolState;
 
@@ -14,6 +15,9 @@ use crate::session_log_fixtures::{
 };
 
 const KEPT_V1_LOG: &str = include_str!("../fixtures/v1-plain-json-session-log.json");
+/// A whole log file the version 1 writer saved: the kept row export's events through the real
+/// store, checkpointed so the file alone holds them. Never rewritten.
+const KEPT_V1_SQLITE: &[u8] = include_bytes!("../fixtures/v1-plain-json-session-log.sqlite");
 const SYNTHETIC_ENCODING: &str = "syntheticReversedJson";
 
 #[derive(Deserialize)]
@@ -208,6 +212,141 @@ async fn a_newer_encoding_reads_beside_the_kept_plain_log_only_where_the_router_
     assert_eq!(
         read.last().map(|event| event.record.encoding.as_str()),
         Some(SYNTHETIC_ENCODING)
+    );
+}
+
+/// The kept SQLite log's events as the version 1 writer saved them: the kept row export's
+/// events, with the wait's close naming its open's turn and item (R49), and the last event
+/// carrying a synthetic nonempty request id (no M4 command exists).
+fn kept_sqlite_events() -> Vec<(&'static str, SessionLogEventPayload)> {
+    let mut payloads = kept_log_payloads();
+    if let Some(SessionLogEventPayload::ApprovalWaitClosed {
+        turn_id, item_id, ..
+    }) = payloads.get_mut(4)
+    {
+        *turn_id = Some("turn-1".parse().expect("turn id"));
+        *item_id = Some("item-tool-2".parse().expect("item id"));
+    }
+    payloads
+        .into_iter()
+        .enumerate()
+        .map(|(index, payload)| (if index == 5 { "req-synthetic-0193" } else { "" }, payload))
+        .collect()
+}
+
+/// One stored event's columns: number, version, encoding, kind, request id and body.
+type StoredColumns = (i64, i64, String, String, String, String);
+
+/// Copies the kept SQLite log beside a fresh folder (the kept file itself is never opened)
+/// and opens it with this build's store.
+async fn open_kept_sqlite(folder: &std::path::Path) -> (SessionLogStore, SessionLogHistoryId) {
+    let path = folder.join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    std::fs::write(&path, KEPT_V1_SQLITE).expect("copy the kept log");
+    let mut store = open_store(folder).await;
+    let head = store
+        .head(&SessionLogKey::new("kept-session"))
+        .await
+        .expect("head")
+        .expect("the kept session");
+    (store, head.history_id)
+}
+
+async fn stored_columns(folder: &std::path::Path) -> Vec<StoredColumns> {
+    let path = folder.join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let mut raw = SqliteConnection::connect(&format!("sqlite://{}", path.display()))
+        .await
+        .expect("raw connection");
+    let rows = sqlx::query_as(
+        "SELECT event_number, format_version, encoding, event_kind, request_id, body \
+         FROM session_events ORDER BY event_number",
+    )
+    .fetch_all(&mut raw)
+    .await
+    .expect("stored columns");
+    raw.close().await.expect("close raw");
+    rows
+}
+
+/// The wrong build that drops the request id when it saves or reads an event.
+fn stripping_request_id(rows: &[StoredColumns]) -> Vec<String> {
+    rows.iter().map(|_| String::new()).collect()
+}
+
+/// The wrong build that renamed the `turnId` field: what it would save in place of each body.
+fn renaming_turn_id(body: &str) -> String {
+    body.replace("\"turnId\"", "\"turn\"")
+}
+
+#[tokio::test]
+async fn a_kept_version_one_sqlite_log_reads_back_as_it_was_written() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let (mut store, history) = open_kept_sqlite(folder.path()).await;
+
+    let events = store
+        .events_after(&history, 0, 100)
+        .await
+        .expect("a later Router reads the kept log");
+
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| (
+                event.record.request_id.as_str(),
+                event.record.payload.clone()
+            ))
+            .collect::<Vec<_>>(),
+        kept_sqlite_events()
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| event.record.format_version == 1 && event.record.encoding == "plainJson")
+    );
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event.event_number)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6]
+    );
+}
+
+#[tokio::test]
+async fn the_kept_sqlite_log_fails_a_build_that_strips_the_request_id_or_renames_a_field() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    drop(open_kept_sqlite(folder.path()).await);
+    let rows = stored_columns(folder.path()).await;
+    let codec = SessionLogCodec::production();
+    let decode = |(_, version, encoding, kind, request, _): &StoredColumns, body_text: &str| {
+        codec.decode(*version, encoding, kind, request.clone(), body_text)
+    };
+
+    let kept_requests: Vec<String> = rows.iter().map(|row| row.4.clone()).collect();
+    let stripped = stripping_request_id(&rows);
+    let kept_reads = rows
+        .iter()
+        .filter(|row| decode(row, &row.5).is_ok())
+        .count();
+    let renamed: Vec<(i64, bool)> = rows
+        .iter()
+        .filter(|row| row.5.contains("\"turnId\""))
+        .map(|row| (row.0, decode(row, &renaming_turn_id(&row.5)).is_ok()))
+        .collect();
+
+    assert_eq!(
+        kept_requests.last().map(String::as_str),
+        Some("req-synthetic-0193"),
+        "the kept log holds a nonempty request id"
+    );
+    assert_ne!(
+        stripped, kept_requests,
+        "the build that strips the request id disagrees with the kept log"
+    );
+    assert_eq!(kept_reads, rows.len(), "every kept body reads as it is");
+    assert_eq!(
+        renamed,
+        [(1, false), (4, false), (5, false), (6, false)],
+        "every body the renamed-field build saves is refused where the kept body reads"
     );
 }
 

@@ -309,13 +309,23 @@ async fn v26_approval_custody_a_wait_reaches_central_only_once_its_private_recor
         "a wait whose record could not be saved never reaches Central"
     );
 
-    // 2. With the log writable, the same ask is forced, then offered, then answered.
+    // 2. With the log writable, the same ask is forced, then offered, then answered. The log is
+    //    read once, at the moment Central first lists the wait: its record is already there.
     ask_permission(&mut stack, 4002).await;
     let waiting = JoinedApprovalStack::wait_pending_approvals(&mut person, 1).await;
+    let open_waits = SessionLogStore::open(&log)
+        .await
+        .unwrap()
+        .approval_waits()
+        .await
+        .unwrap();
     let request_id = waiting[0].request_id.clone();
     let private_ref = request_id.to_string();
-    let open_waits = log_waits_until(&log, |waits| !waits.is_empty()).await;
-    assert_eq!(open_waits.len(), 1, "only the forced wait has a record");
+    assert_eq!(
+        open_waits.len(),
+        1,
+        "the wait's record was forced before Central was offered it, and only that wait has one"
+    );
     let saved = &open_waits[0];
     assert_eq!(saved.private_ref, private_ref);
     assert_eq!(saved.local_state, WaitLocalState::Open);

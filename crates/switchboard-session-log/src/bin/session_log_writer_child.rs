@@ -23,7 +23,7 @@ use std::{
 };
 
 use switchboard_session_log::{
-    DraftLayout, DraftPart, DraftRowInput, NewSessionLogEvent, SessionLogEventContext,
+    DraftBounds, DraftLayout, DraftPart, DraftRowInput, NewSessionLogEvent, SessionLogEventContext,
     SessionLogEventId, SessionLogEventPayload, SessionLogFaultPoint, SessionLogGroupMember,
     SessionLogKey, SessionLogSessionInput, SessionLogStore, TurnEndOutcome, WaitCloseState,
 };
@@ -85,15 +85,22 @@ async fn run(
 ) -> ExitCode {
     let current_step = Arc::new(AtomicUsize::new(0));
     let probe_step = Arc::clone(&current_step);
+    let bounds = if workload == "v37-byte-bound" {
+        V37_BYTE_BOUND
+    } else {
+        DraftBounds::default()
+    };
     let mut store = match SessionLogStore::open(&path).await {
-        Ok(store) => store.with_probe(Box::new(move |point| {
-            if kill.is_some_and(|(step, kill_point)| {
-                probe_step.load(Ordering::SeqCst) == step && point == kill_point
-            }) {
-                // Stop outright: no destructor, no flush, no rollback by this process.
-                std::process::abort();
-            }
-        })),
+        Ok(store) => store
+            .with_draft_bounds(bounds)
+            .with_probe(Box::new(move |point| {
+                if kill.is_some_and(|(step, kill_point)| {
+                    probe_step.load(Ordering::SeqCst) == step && point == kill_point
+                }) {
+                    // Stop outright: no destructor, no flush, no rollback by this process.
+                    std::process::abort();
+                }
+            })),
         Err(error) => {
             eprintln!("open: {error}");
             return ExitCode::FAILURE;
@@ -107,6 +114,7 @@ async fn run(
         "v37-replace" => v37_workload(&store, JournalLayouts::WholeTextEachRow),
         "v37-append" => v37_workload(&store, JournalLayouts::AppendWhenOnlyAdded),
         "v37-replace-as-append" => v37_workload(&store, JournalLayouts::WrongReplaceAsAppend),
+        "v37-byte-bound" => v37_workload(&store, JournalLayouts::AppendPastTheByteBound),
         "repair" => vec![Step::Repair],
         "repair-duplicate" => vec![Step::DuplicateRepair],
         other => {
@@ -402,17 +410,33 @@ fn v34_workload(store: &SessionLogStore, saves: IntervalSaves) -> Vec<Step> {
     steps
 }
 
-/// Which row layouts the V37 build saves the same texts with.
+/// The `v37-byte-bound` journal's bounds: three appended rows fit in 8 bytes, the fourth does
+/// not, so its save retires every older row with one `Replace` of the whole text.
+const V37_BYTE_BOUND: DraftBounds = DraftBounds {
+    max_rows: 64,
+    max_bytes: 8,
+};
+
+/// Which row layouts the V37 build saves its texts with.
 #[derive(Clone, Copy)]
 enum JournalLayouts {
     WholeTextEachRow,
     AppendWhenOnlyAdded,
     /// Wrong build: the third row's `Replace` is saved as an `Append`.
     WrongReplaceAsAppend,
+    /// "abc", "abcde", "abcdefgh", "abcdefghij" appended under [`V37_BYTE_BOUND`].
+    AppendPastTheByteBound,
 }
 
-/// The V37 workload: "abc", "abcdef", "é", "é!" as drafts of one reply, then its finish.
+/// The V37 workload: four drafts of one reply ("abc", "abcdef", "é", "é!", or the byte-bound
+/// texts), then its finish.
 fn v37_workload(store: &SessionLogStore, layouts: JournalLayouts) -> Vec<Step> {
+    let finished = match layouts {
+        JournalLayouts::AppendPastTheByteBound => "abcdefghij final",
+        JournalLayouts::WholeTextEachRow
+        | JournalLayouts::AppendWhenOnlyAdded
+        | JournalLayouts::WrongReplaceAsAppend => "é! final",
+    };
     let rows: [(DraftLayout, &str); 4] = match layouts {
         JournalLayouts::WholeTextEachRow => [
             (DraftLayout::Replace, "abc"),
@@ -432,12 +456,18 @@ fn v37_workload(store: &SessionLogStore, layouts: JournalLayouts) -> Vec<Step> {
             (DraftLayout::Append, "é"),
             (DraftLayout::Append, "!"),
         ],
+        JournalLayouts::AppendPastTheByteBound => [
+            (DraftLayout::Replace, "abc"),
+            (DraftLayout::Append, "de"),
+            (DraftLayout::Append, "fgh"),
+            (DraftLayout::Append, "ij"),
+        ],
     };
     let mut steps: Vec<Step> = session_and_open_item(store).into();
     for (revision, (layout, text)) in (1_u64..).zip(rows) {
         steps.push(draft("item-a", revision, layout, text));
     }
-    steps.push(finish_item_and_turn(store, "é! final"));
+    steps.push(finish_item_and_turn(store, finished));
     steps
 }
 

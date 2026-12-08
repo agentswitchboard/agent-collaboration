@@ -150,6 +150,161 @@ async fn work_older_than_the_budget_marks_its_session_behind_until_a_timely_save
     running.await.expect("writer stopped");
 }
 
+fn new_turn(store: &SessionLogStore, turn: &str) -> NewSessionLogEvent {
+    NewSessionLogEvent {
+        event_id: SessionLogEventId::mint(store.ids(), 0),
+        request_id: String::new(),
+        payload: SessionLogEventPayload::TurnStarted {
+            turn_id: turn.parse().expect("turn id"),
+        },
+        context: SessionLogEventContext::default(),
+    }
+}
+
+fn events_request(session: &SessionLogKey, events: Vec<NewSessionLogEvent>) -> WriterRequest {
+    WriterRequest::Events {
+        session: session.clone(),
+        ensure: None,
+        events,
+        queued_at: manual_clock().monotonic_now(),
+        reply: oneshot::channel().0,
+    }
+}
+
+#[tokio::test]
+async fn an_uncertain_commit_is_settled_by_the_exact_event_ids_and_nothing_is_confirmed_twice() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let mut store = SessionLogStore::open(
+        &folder
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME),
+    )
+    .await
+    .expect("open");
+    let session = session_input("uncertain");
+    let history = store
+        .ensure_session(&session, 0)
+        .await
+        .expect("session")
+        .history_id;
+    let landed = vec![new_turn(&store, "turn-1"), new_turn(&store, "turn-2")];
+    let not_landed = vec![new_turn(&store, "turn-3")];
+    // The group's commit reached the file, but its answer was lost: the writer sees the commit
+    // as uncertain.
+    store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: session.session_key.clone(),
+                events: landed.clone(),
+            }],
+            0,
+        )
+        .await
+        .expect("the commit landed");
+    let group = vec![
+        events_request(&session.session_key, landed.clone()),
+        events_request(&session.session_key, not_landed.clone()),
+        WriterRequest::Draft {
+            input: DraftRowInput {
+                session_key: session.session_key.clone(),
+                history_id: history.clone(),
+                item_id: "reply".parse().expect("item id"),
+                part: switchboard_session_log::DraftPart::Text,
+                attempt: 1,
+                revision: 1,
+                extends_revision: 0,
+                layout: switchboard_session_log::DraftLayout::Replace,
+                text: "words".to_owned(),
+                captured_at_ms: 0,
+            },
+            queued_at: manual_clock().monotonic_now(),
+            reply: oneshot::channel().0,
+        },
+    ];
+    let lost_answer = SessionLogStoreError::Store {
+        trouble: SessionLogTrouble::Io,
+        source: sqlx::Error::Io(std::io::Error::other("the forced commit's answer was lost")),
+    };
+
+    let settled = match reconcile_uncertain(&mut store, &group, lost_answer).await {
+        GroupFailure::Reconciled { trouble, landed } => Some((trouble, landed)),
+        GroupFailure::NotSaved(_) => None,
+    };
+    // Retrying the settled member's exact events numbers nothing again; the unsettled one is
+    // saved once, after them.
+    let retried = store
+        .commit_group(
+            &[
+                SessionLogGroupMember::Events {
+                    session_key: session.session_key.clone(),
+                    events: landed.clone(),
+                },
+                SessionLogGroupMember::Events {
+                    session_key: session.session_key.clone(),
+                    events: not_landed.clone(),
+                },
+            ],
+            0,
+        )
+        .await
+        .expect("retry saved");
+    let numbered = store
+        .events_after(&history, 0, 10)
+        .await
+        .expect("events")
+        .into_iter()
+        .map(|event| (event.event_id, event.event_number))
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        settled,
+        Some((
+            SessionLogTrouble::Io,
+            vec![
+                Some(SessionLogMemberOutcome::EventsSaved {
+                    history_id: history.clone(),
+                    events: vec![
+                        SavedSessionLogEvent {
+                            event_id: landed[0].event_id.clone(),
+                            event_number: 1,
+                        },
+                        SavedSessionLogEvent {
+                            event_id: landed[1].event_id.clone(),
+                            event_number: 2,
+                        },
+                    ],
+                }),
+                None,
+                None,
+            ]
+        )),
+        "the landed member is answered with its exact numbers; the rest are answered not saved"
+    );
+    assert_eq!(
+        retried,
+        [
+            // The landed turn is already open, so its retry is refused before any number.
+            SessionLogMemberOutcome::EventsRefused(SessionLogEventRefusal::TurnAlreadyStarted),
+            SessionLogMemberOutcome::EventsSaved {
+                history_id: history.clone(),
+                events: vec![SavedSessionLogEvent {
+                    event_id: not_landed[0].event_id.clone(),
+                    event_number: 3,
+                }],
+            },
+        ]
+    );
+    assert_eq!(
+        numbered,
+        [
+            (landed[0].event_id.clone(), 1),
+            (landed[1].event_id.clone(), 2),
+            (not_landed[0].event_id.clone(), 3),
+        ],
+        "every event is numbered exactly once"
+    );
+}
+
 #[tokio::test]
 async fn requests_waiting_together_are_forced_as_one_group_in_arrival_order() {
     let folder = tempfile::tempdir().expect("temp folder");

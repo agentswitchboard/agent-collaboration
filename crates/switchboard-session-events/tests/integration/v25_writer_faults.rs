@@ -8,7 +8,7 @@ use router_clock::{ManualClock, RuntimeClock};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use switchboard_session_events::{
     RecordingBehindReason, RecordingBudget, RecordingHealth, SessionLogCommitFailure,
-    SessionLogWriter,
+    SessionLogReadError, SessionLogWriter,
 };
 use switchboard_session_log::{
     NewSessionLogEvent, SESSION_LOG_FILE_NAME, SessionLogEventContext, SessionLogEventId,
@@ -145,6 +145,66 @@ async fn a_lock_held_by_another_connection_delays_recording_and_numbers_nothing_
         saved_kinds(&writer).await,
         [(1, "turnStarted".to_owned()), (2, "turnStarted".to_owned())],
         "nothing was confirmed or saved twice"
+    );
+    stop.cancel();
+}
+
+/// The wrong build: a reader that answers an empty log when the log cannot be read.
+fn events_or_empty<T>(read: Result<Vec<T>, SessionLogReadError>) -> Vec<T> {
+    read.unwrap_or_default()
+}
+
+/// A WAL reader is never shut out by another connection's lock, so the reader fault here is a
+/// saved event this Router cannot read: an encoding it does not know.
+#[tokio::test]
+async fn a_log_the_writer_cannot_read_is_answered_unavailable_never_as_an_empty_history() {
+    let folder = tempfile::tempdir().expect("temp folder");
+    let path = folder.path().join(SESSION_LOG_FILE_NAME);
+    let (writer, stop) = running_writer(SessionLogStore::open(&path).await.expect("open")).await;
+    start_turn(&writer, "turn-1").await.expect("first save");
+    start_turn(&writer, "turn-2").await.expect("second save");
+    let history = writer
+        .head(&session_input().session_key)
+        .await
+        .expect("head")
+        .expect("session log")
+        .history_id;
+    let mut other = other_connection(&path).await;
+    sqlx::query("UPDATE session_events SET encoding = 'aLaterEncoding' WHERE event_number = 2")
+        .execute(&mut other)
+        .await
+        .expect("the second event now names an encoding this Router does not read");
+
+    let events = writer.events_after(&history, 0, 100).await;
+    let cut = writer.durable_cut(&session_input().session_key, 0).await;
+    let empty_success_build = events_or_empty(writer.events_after(&history, 0, 100).await);
+    let left_as_it_was: Vec<(i64, String)> =
+        sqlx::query_as("SELECT event_number, encoding FROM session_events ORDER BY event_number")
+            .fetch_all(&mut other)
+            .await
+            .expect("rows read directly");
+
+    assert_eq!(
+        events.map(|events| events.len()),
+        Err(SessionLogReadError::Unavailable(SessionLogTrouble::Damaged)),
+        "a reader is told the log is unavailable, never an empty or shortened history"
+    );
+    assert_eq!(
+        cut.map(|cut| cut.map(|cut| cut.events.len())),
+        Err(SessionLogReadError::Unavailable(SessionLogTrouble::Damaged)),
+        "the durable cut is unavailable too, never a cut without the unreadable event"
+    );
+    assert!(
+        empty_success_build.is_empty(),
+        "the empty-success reader answers an empty history where the log said unavailable"
+    );
+    assert_eq!(
+        left_as_it_was,
+        [
+            (1, "plainJson".to_owned()),
+            (2, "aLaterEncoding".to_owned())
+        ],
+        "reading changed nothing saved"
     );
     stop.cancel();
 }
