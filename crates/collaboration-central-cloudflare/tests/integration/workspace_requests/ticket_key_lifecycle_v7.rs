@@ -804,3 +804,152 @@ async fn v7_workerd_f8_atomic_fault_rollback_across_restart_and_single_read_snap
 
     host.close().await;
 }
+
+#[tokio::test]
+async fn v7_workerd_phase3_release_contention_samples_clock_inside_serialized_transaction() {
+    let clock = Arc::new(HeldClock(AtomicI64::new(BASE_MS)));
+    let host = WorkerdHost::open(clock).await.unwrap();
+    let origin = host.public_origin().to_owned();
+    let org = org_id("05");
+
+    let _: bool = post_ledger(
+        &origin,
+        "set-clock",
+        &serde_json::json!({ "unixMillis": BASE_MS }),
+    )
+    .await;
+    set_clock(&origin, &org, BASE_MS).await;
+    let _: bool = post_org(
+        &origin,
+        &org,
+        "set-kek-doc",
+        &serde_json::json!({ "kekDocJson": kek_doc_json() }),
+    )
+    .await;
+
+    let staged = post_org::<Result<StagedKeyJson, TicketKeyCustodyError>>(
+        &origin,
+        &org,
+        "stage-key",
+        &serde_json::json!({ "injectFault": false }),
+    )
+    .await
+    .expect("stage");
+    let t0 = BASE_MS + STAGE_INTERVAL_MS;
+    set_clock(&origin, &org, t0).await;
+    let _ = post_org::<Result<KeyLifecycleTransitionReceipt, TicketKeyCustodyError>>(
+        &origin,
+        &org,
+        "activate-key",
+        &serde_json::json!({ "kid": staged.kid }),
+    )
+    .await
+    .expect("activate");
+
+    let expires_at = t0 + 180_000;
+    for (advance_by_ms, expect_ok) in [(1i64, false), (0i64, true)] {
+        set_clock(&origin, &org, t0).await;
+        let _: bool = post_org(
+            &origin,
+            &org,
+            "arm-pause",
+            &serde_json::json!({ "slot": "signRelease" }),
+        )
+        .await;
+        let (origin_bg, org_bg) = (origin.clone(), org.clone());
+        let issue_task = tokio::spawn(async move {
+            post_org::<Result<IssuedTicketJson, TicketKeyCustodyError>>(
+                &origin_bg,
+                &org_bg,
+                "issue-ticket",
+                &serde_json::json!({
+                    "personId": PERSON_ID,
+                    "machineId": MACHINE_ID,
+                    "workspaceId": WORKSPACE_ID,
+                    "issuedAtMs": t0,
+                    "expiresAtMs": expires_at,
+                }),
+            )
+            .await
+        });
+        let _: bool = post_org(
+            &origin,
+            &org,
+            "wait-paused",
+            &serde_json::json!({ "slot": "signRelease" }),
+        )
+        .await;
+
+        // Set clock to exact valid boundary (60_000 ms remaining) BEFORE Phase 3 enters.
+        set_clock(&origin, &org, expires_at - MIN_ISSUANCE_REMAINING_MS).await;
+
+        // Acquire & hold CentralObject's serialized custody transaction gate.
+        let _: bool = post_org(
+            &origin,
+            &org,
+            "arm-pause",
+            &serde_json::json!({ "slot": "txHold" }),
+        )
+        .await;
+        let (origin_hold, org_hold) = (origin.clone(), org.clone());
+        let hold_task =
+            tokio::spawn(
+                async move { post_org::<bool>(&origin_hold, &org_hold, "hold-tx", &()).await },
+            );
+        let _: bool = post_org(
+            &origin,
+            &org,
+            "wait-paused",
+            &serde_json::json!({ "slot": "txHold" }),
+        )
+        .await;
+
+        // Release signRelease so Phase 3 enters run_serialized and queues behind hold-tx.
+        let _: bool = post_org(
+            &origin,
+            &org,
+            "release-pause",
+            &serde_json::json!({ "slot": "signRelease" }),
+        )
+        .await;
+        assert!(
+            !issue_task.is_finished(),
+            "Phase 3 must remain queued behind held serialized gate"
+        );
+
+        if advance_by_ms != 0 {
+            // Advance clock to 59_999 ms remaining AFTER Phase 3 has queued!
+            set_clock(
+                &origin,
+                &org,
+                expires_at - MIN_ISSUANCE_REMAINING_MS + advance_by_ms,
+            )
+            .await;
+        }
+        let _: bool = post_org(
+            &origin,
+            &org,
+            "release-pause",
+            &serde_json::json!({ "slot": "txHold" }),
+        )
+        .await;
+        assert!(hold_task.await.expect("hold joined"));
+
+        let res = issue_task.await.expect("issue joined");
+        if expect_ok {
+            assert_eq!(
+                res.expect("exact 60s remaining after workerd contention succeeds")
+                    .kid,
+                staged.kid
+            );
+        } else {
+            assert_eq!(
+                res.unwrap_err(),
+                TicketKeyCustodyError::IssuanceExpired,
+                "workerd Phase 3 must sample injected clock inside serialized DO transaction"
+            );
+        }
+    }
+
+    host.close().await;
+}

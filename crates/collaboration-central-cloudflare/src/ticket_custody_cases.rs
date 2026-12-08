@@ -3,8 +3,8 @@
 //! Compiled ONLY with `feature = "test-support"`.
 
 use crate::kek_ledger_object::{
-    DoStatementStore, KEK_LEDGER_BINDING, KEK_LEDGER_GLOBAL_NAME, KEK_LEDGER_TARGET_HEADER,
-    WorkerKekLedger, load_kek_document_from_env,
+    KEK_LEDGER_BINDING, KEK_LEDGER_GLOBAL_NAME, KEK_LEDGER_TARGET_HEADER, WorkerKekLedger,
+    load_kek_document_from_env,
 };
 use crate::object_location::ObjectAddress;
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerMlDsa65SigningKey, WorkerSeedKeyWrap};
@@ -110,6 +110,7 @@ pub(crate) struct TicketCustodyTestState {
     pub(crate) reserve_pause: PauseGate,
     pub(crate) sign_release_pause: PauseGate,
     pub(crate) snapshot_pause: PauseGate,
+    pub(crate) tx_hold_pause: PauseGate,
     pub(crate) owner_cache: TicketKeyOwnerCache<WorkerMlDsa65SigningKey>,
 }
 
@@ -258,7 +259,7 @@ pub(crate) async fn handle_central(
         return Response::error("unknown central ticket custody route", 404);
     };
     let state = central.ticket_custody_state();
-    let store = DoStatementStore(central.connection_ref());
+    let store = central.custody_store();
     let ledger = WorkerKekLedger::new(central.env_ref().clone());
     let clock = central.clock_ref();
     let ids = central.link_ids_ref();

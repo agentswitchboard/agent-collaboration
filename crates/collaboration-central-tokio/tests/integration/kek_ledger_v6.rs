@@ -9,17 +9,17 @@ use collaboration_central_core::kek_ledger::{
     KEK_QUOTA_PER_GENERATION, KekLedgerError, KekLedgerPort, KekLedgerTestSupport,
 };
 use collaboration_central_core::org_kek_fence::{
-    OrgKekFenceError, check_rotation_completion, create_and_commit_fenced_signing_key,
-    create_and_commit_fenced_signing_key_with_hook, inspect_org_rotation_witness,
-    install_org_commit_floor, read_org_floor_state, rewrap_org_signing_keys,
-    sync_org_floor_from_ledger,
+    OrgFloorState, OrgKekFenceError, check_rotation_completion,
+    create_and_commit_fenced_signing_key, create_and_commit_fenced_signing_key_with_hook,
+    inspect_org_rotation_witness, install_org_commit_floor, read_org_floor_state,
+    rewrap_org_signing_keys,
 };
 use collaboration_central_core::ticket_key_envelope::{
     KekId, StoredTicketKeyRow, unwrap_and_derive_signing_key,
 };
 use collaboration_central_tokio::{
-    NativeKekLedger, NativeMlDsa65, NativeSeedKeyWrap, enumerate_tokio_org_stores,
-    load_kek_document_from_file, open_tokio_org_store,
+    NativeKekLedger, NativeMlDsa65, NativeSeedKeyWrap, TokioWorkspaceHost,
+    enumerate_tokio_org_stores, load_kek_document_from_file, open_tokio_org_store,
 };
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime::ClockIds;
@@ -96,7 +96,11 @@ async fn v6_empty_store_migrations_and_separate_restore_domain() {
     let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
     let org = org_id("01");
 
-    let ledger = NativeKekLedger::open_under_root(root.path(), clock_arc, ids.clone());
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
     assert_eq!(ledger.write_floor().await.expect("open ledger"), 0);
     assert_eq!(ledger.path(), root.path().join("kek_ledger.sqlite"));
 
@@ -116,10 +120,21 @@ async fn v6_empty_store_migrations_and_separate_restore_domain() {
         ))
     );
 
-    let org_store = open_tokio_org_store(root.path(), &org);
-    let _floor = sync_org_floor_from_ledger(&org_store, &ledger, &clock, ids.as_ref())
-        .await
-        .expect("open org store");
+    let org_store = open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
+    // Automatic floor initialization on first open (no explicit sync call).
+    assert_eq!(
+        read_org_floor_state(&org_store).await.expect("read floor"),
+        Some(OrgFloorState {
+            kek_commit_floor_generation: 0,
+            needs_resweep: false,
+        })
+    );
     let org_migrations = org_store
         .read(Statement {
             sql: "SELECT version, description, success FROM _sqlx_migrations ORDER BY version",
@@ -185,14 +200,20 @@ async fn v6_paused_writer_across_floor_install_is_refused_and_spends_reservation
     let keks_v1 = Arc::new(load_kek_document_from_file(&kek_path).expect("load phase1"));
     let ledger = Arc::new(NativeKekLedger::open_under_root(
         root.path(),
-        clock_arc,
+        clock_arc.clone(),
         ids.clone(),
     ));
-    let org_store = Arc::new(open_tokio_org_store(root.path(), &org));
-    let initial =
-        sync_org_floor_from_ledger(org_store.as_ref(), ledger.as_ref(), &clock, ids.as_ref())
-            .await
-            .expect("sync floor");
+    let org_store = Arc::new(open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
+    let initial = read_org_floor_state(org_store.as_ref())
+        .await
+        .expect("auto-synced floor")
+        .expect("floor initialized on open");
     assert_eq!(initial.kek_commit_floor_generation, 0);
 
     let (paused_tx, paused_rx) = oneshot::channel::<()>();
@@ -290,16 +311,23 @@ async fn v6_commit_before_floor_install_is_found_and_rewrapped_to_same_derived_k
     let keks_v1 = load_kek_document_from_file(&kek1_path).expect("phase1");
     let keks_v2 = load_kek_document_from_file(&kek2_path).expect("phase2");
 
-    let ledger = NativeKekLedger::open_under_root(root.path(), clock_arc, ids.clone());
-    let org_store = open_tokio_org_store(root.path(), &org);
-    sync_org_floor_from_ledger(&org_store, &ledger, &clock, ids.as_ref())
-        .await
-        .expect("sync");
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
+    let org_store = open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
 
     // Opposite order: gen-1 write commits BEFORE floor install.
     let created = create_and_commit_fenced_signing_key(
         &org_store,
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         &keks_v1,
@@ -325,7 +353,7 @@ async fn v6_commit_before_floor_install_is_found_and_rewrapped_to_same_derived_k
         .expect("install org barrier");
     let receipt = rewrap_org_signing_keys(
         &org_store,
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         &keks_v2,
@@ -409,25 +437,35 @@ async fn v6_quota_seeded_at_q_minus_1_spent_by_org_a_refuses_org_b_before_seal()
 
     let kek_path = write_kek_file(root.path(), "phase1.json", &phase1_kek_json());
     let keks_v1 = load_kek_document_from_file(&kek_path).expect("phase1");
-    let ledger = NativeKekLedger::open_under_root(root.path(), clock_arc, ids.clone());
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
     ledger
         .seed_reservation_count(1, KEK_QUOTA_PER_GENERATION - 1)
         .await
         .expect("seed Q-1");
 
-    let store_a = open_tokio_org_store(root.path(), &org_a);
-    let store_b = open_tokio_org_store(root.path(), &org_b);
-    sync_org_floor_from_ledger(&store_a, &ledger, &clock, ids.as_ref())
-        .await
-        .expect("sync A");
-    sync_org_floor_from_ledger(&store_b, &ledger, &clock, ids.as_ref())
-        .await
-        .expect("sync B");
+    let store_a = open_tokio_org_store(
+        root.path(),
+        &org_a,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
+    let store_b = open_tokio_org_store(
+        root.path(),
+        &org_b,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
 
     // Org A spends the last slot.
     let _ = create_and_commit_fenced_signing_key(
         &store_a,
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         &keks_v1,
@@ -445,7 +483,7 @@ async fn v6_quota_seeded_at_q_minus_1_spent_by_org_a_refuses_org_b_before_seal()
     // Org B is refused before any seal.
     let err = create_and_commit_fenced_signing_key(
         &store_b,
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         &keks_v1,
@@ -507,18 +545,25 @@ async fn v6_restored_org_store_fences_on_open_and_completion_covers_cold_empty_n
     let keks_v2 = load_kek_document_from_file(&kek2_path).expect("phase2");
     let old_kek = KekId::parse(KEK_ID_1).expect("kek1");
 
-    let ledger = NativeKekLedger::open_under_root(root.path(), clock_arc, ids.clone());
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
 
     // Populate org_restored at current schema with floor 0 and a KEK-1 key, then snapshot its file.
     let backup_path = root.path().join("org_restored_backup.sqlite");
     {
-        let store_a = open_tokio_org_store(root.path(), &org_restored);
-        sync_org_floor_from_ledger(&store_a, &ledger, &clock, ids.as_ref())
-            .await
-            .expect("sync A");
+        let store_a = open_tokio_org_store(
+            root.path(),
+            &org_restored,
+            ledger.clone(),
+            clock_arc.clone(),
+            ids.clone(),
+        );
         let _ = create_and_commit_fenced_signing_key(
             &store_a,
-            &ledger,
+            ledger.as_ref(),
             &NativeMlDsa65,
             &NativeSeedKeyWrap,
             &keks_v1,
@@ -541,13 +586,37 @@ async fn v6_restored_org_store_fences_on_open_and_completion_covers_cold_empty_n
     let org_restored_db = central_dir.join(format!("{}.sqlite", org_restored.as_str()));
     fs::copy(&org_restored_db, &backup_path).expect("backup org store");
 
-    // Cold store (migrated empty, never touched) & empty store (synced at floor 0).
-    let store_cold = open_tokio_org_store(root.path(), &org_cold);
-    let _ = read_org_floor_state(&store_cold).await.expect("open cold");
-    let store_empty = open_tokio_org_store(root.path(), &org_empty);
-    sync_org_floor_from_ledger(&store_empty, &ledger, &clock, ids.as_ref())
-        .await
-        .expect("sync empty");
+    // Cold store & empty store opened at floor 0 before rotation.
+    let store_cold = open_tokio_org_store(
+        root.path(),
+        &org_cold,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
+    assert_eq!(
+        read_org_floor_state(&store_cold).await.expect("open cold"),
+        Some(OrgFloorState {
+            kek_commit_floor_generation: 0,
+            needs_resweep: false,
+        })
+    );
+    let store_empty = open_tokio_org_store(
+        root.path(),
+        &org_empty,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
+    assert_eq!(
+        read_org_floor_state(&store_empty)
+            .await
+            .expect("open empty"),
+        Some(OrgFloorState {
+            kek_commit_floor_generation: 0,
+            needs_resweep: false,
+        })
+    );
 
     // Rotate globally to generation 2.
     assert_eq!(ledger.raise_write_floor(2).await.expect("raise ledger"), 2);
@@ -558,11 +627,19 @@ async fn v6_restored_org_store_fences_on_open_and_completion_covers_cold_empty_n
         .await
         .expect("barrier empty");
 
-    // Newly created store initializes floor directly from ledger (floor 2, needs_resweep = false).
-    let store_new = open_tokio_org_store(root.path(), &org_new);
-    let new_floor = sync_org_floor_from_ledger(&store_new, &ledger, &clock, ids.as_ref())
+    // Newly created store initializes floor AUTOMATICALLY from ledger on first open
+    // (ZERO explicit sync call, ZERO seal -> floor 2, needs_resweep = false).
+    let store_new = open_tokio_org_store(
+        root.path(),
+        &org_new,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
+    let new_floor = read_org_floor_state(&store_new)
         .await
-        .expect("sync new");
+        .expect("read new floor")
+        .expect("auto-initialized on creation");
     assert_eq!(new_floor.kek_commit_floor_generation, 2);
     assert!(!new_floor.needs_resweep);
 
@@ -573,19 +650,27 @@ async fn v6_restored_org_store_fences_on_open_and_completion_covers_cold_empty_n
     }
     fs::copy(&backup_path, &org_restored_db).expect("restore backup");
 
-    // On first open: floor is raised to 2 BEFORE any seal and needs_resweep is set!
-    let store_restored = open_tokio_org_store(root.path(), &org_restored);
-    let synced = sync_org_floor_from_ledger(&store_restored, &ledger, &clock, ids.as_ref())
+    // On first open after restore: floor is AUTOMATICALLY raised to 2 and needs_resweep = true
+    // BEFORE any explicit sync helper or seal executes!
+    let store_restored = open_tokio_org_store(
+        root.path(),
+        &org_restored,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
+    let synced = read_org_floor_state(&store_restored)
         .await
-        .expect("first open after restore");
+        .expect("first read after restore")
+        .expect("auto-synced on reopen");
     assert_eq!(synced.kek_commit_floor_generation, 2);
     assert!(synced.needs_resweep);
 
-    // A stale gen-1 writer cannot seal into the restored store.
+    // A stale gen-1 writer cannot seal into the restored store (still zero manual sync call).
     assert!(matches!(
         create_and_commit_fenced_signing_key(
             &store_restored,
-            &ledger,
+            ledger.as_ref(),
             &NativeMlDsa65,
             &NativeSeedKeyWrap,
             &keks_v1,
@@ -633,7 +718,7 @@ async fn v6_restored_org_store_fences_on_open_and_completion_covers_cold_empty_n
     // Re-sweep the restored store -> moves KEK-1 row to KEK-2 and clears needs_resweep.
     let rewrap = rewrap_org_signing_keys(
         &store_restored,
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         &keks_v2,
@@ -674,5 +759,45 @@ async fn v6_restored_org_store_fences_on_open_and_completion_covers_cold_empty_n
     store_cold.close().await;
     store_empty.close().await;
     store_new.close().await;
+
+    // Also prove automatic floor establishment on creation AND restored reopen through
+    // the real TokioWorkspaceHost::open + TokioWorkspaceHost::central() owning entry!
+    let org_host_new = org_id("14");
+    let org_host_restored = org_id("15");
+    let host_restored_db = central_dir.join(format!("{}.sqlite", org_host_restored.as_str()));
+    fs::copy(&backup_path, &host_restored_db).expect("seed restored org for TokioWorkspaceHost");
+    let manual_clock = Arc::new(router_clock::ManualClock::new(
+        chrono::DateTime::from_timestamp_millis(1_861_920_000_000).expect("valid ts"),
+    ));
+    let host = TokioWorkspaceHost::open(root.path(), manual_clock)
+        .await
+        .expect("open TokioWorkspaceHost");
+    let host_new_runtime = host
+        .central(&org_host_new)
+        .await
+        .expect("open brand-new org via TokioWorkspaceHost::central");
+    assert_eq!(
+        read_org_floor_state(host_new_runtime.runtime().statement_host())
+            .await
+            .expect("read floor via host"),
+        Some(OrgFloorState {
+            kek_commit_floor_generation: 2,
+            needs_resweep: false,
+        })
+    );
+    let host_restored_runtime = host
+        .central(&org_host_restored)
+        .await
+        .expect("reopen restored org via TokioWorkspaceHost::central");
+    assert_eq!(
+        read_org_floor_state(host_restored_runtime.runtime().statement_host())
+            .await
+            .expect("read restored floor via host"),
+        Some(OrgFloorState {
+            kek_commit_floor_generation: 2,
+            needs_resweep: true,
+        })
+    );
+    host.close().await;
     ledger.close().await;
 }

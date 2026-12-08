@@ -101,6 +101,17 @@ pub(crate) fn append_revocation_log_statement(
     })
 }
 
+pub(crate) fn decode_key_meta_row(row: &[SqlValue]) -> Result<KeyMetaRow, StoreFailure> {
+    let lifecycle_raw = decode_text_col(row.get(4), "lifecycle")?;
+    let lifecycle = TicketKeyLifecycle::parse_stored(&lifecycle_raw)?;
+    Ok(KeyMetaRow {
+        lifecycle,
+        lifecycle_generation: decode_i64_col(row.get(5), "lifecycle_generation")?,
+        last_issued_expires_at_ms: decode_opt_i64_col(row.get(6), "last_issued_expires_at_ms")?,
+        staged_at_ms: decode_i64_col(row.get(7), "staged_at_ms")?,
+    })
+}
+
 pub(crate) async fn read_key_meta<S: StatementStore>(
     store: &S,
     organization_id: &OrganizationId,
@@ -118,14 +129,7 @@ pub(crate) async fn read_key_meta<S: StatementStore>(
     let Some(row) = outcome.rows.first() else {
         return Ok(None);
     };
-    let lifecycle_raw = decode_text_col(row.get(4), "lifecycle")?;
-    let lifecycle = TicketKeyLifecycle::parse_stored(&lifecycle_raw)?;
-    Ok(Some(KeyMetaRow {
-        lifecycle,
-        lifecycle_generation: decode_i64_col(row.get(5), "lifecycle_generation")?,
-        last_issued_expires_at_ms: decode_opt_i64_col(row.get(6), "last_issued_expires_at_ms")?,
-        staged_at_ms: decode_i64_col(row.get(7), "staged_at_ms")?,
-    }))
+    Ok(Some(decode_key_meta_row(row)?))
 }
 
 pub(crate) async fn read_active_key_id<S: StatementStore>(
@@ -148,23 +152,7 @@ pub(crate) async fn read_active_key_id<S: StatementStore>(
     Ok(Some(decode_text_col(row.first(), "id")?))
 }
 
-pub(crate) async fn read_active_key_full<S: StatementStore>(
-    store: &S,
-    organization_id: &OrganizationId,
-    purpose: &str,
-) -> Result<Option<ActiveKeyRow>, StoreFailure> {
-    let outcome = store
-        .read(Statement {
-            sql: SELECT_ACTIVE_KEY_FULL_SQL,
-            args: vec![
-                SqlValue::Text(organization_id.as_str().to_owned()),
-                SqlValue::Text(purpose.to_owned()),
-            ],
-        })
-        .await?;
-    let Some(row) = outcome.rows.first() else {
-        return Ok(None);
-    };
+pub(crate) fn decode_active_key_row(row: &[SqlValue]) -> Result<ActiveKeyRow, StoreFailure> {
     let lifecycle_raw = decode_text_col(row.get(4), "lifecycle")?;
     let lifecycle = TicketKeyLifecycle::parse_stored(&lifecycle_raw)?;
     if lifecycle != TicketKeyLifecycle::Active {
@@ -176,7 +164,7 @@ pub(crate) async fn read_active_key_full<S: StatementStore>(
     }
     let wrapped_seed = decode_blob_col(row.get(7), "wrapped_seed")?;
     let kek_id = decode_text_col(row.get(8), "kek_id")?;
-    Ok(Some(ActiveKeyRow {
+    Ok(ActiveKeyRow {
         kid: decode_text_col(row.first(), "id")?,
         organization_id: decode_text_col(row.get(1), "organization_id")?,
         key_purpose: decode_text_col(row.get(2), "key_purpose")?,
@@ -185,7 +173,7 @@ pub(crate) async fn read_active_key_full<S: StatementStore>(
         public_key: decode_blob_col(row.get(6), "public_key")?,
         wrapped_seed,
         kek_id,
-    }))
+    })
 }
 
 pub(crate) async fn read_latest_revocation_seq<S: StatementStore>(

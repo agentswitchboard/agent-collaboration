@@ -13,6 +13,7 @@ use chrono::{DateTime, SecondsFormat};
 use fleet_runtime_ports::{CentralStore, Clock, IdSource};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
+use std::ops::ControlFlow;
 
 /// Exact SP 800-38D reservation ceiling per KEK generation: `2^28 = 268,435,456`
 /// (16x below the `2^32` AES-GCM per-key limit).
@@ -30,6 +31,43 @@ pub trait StatementStore: Send + Sync {
         &self,
         statement: Statement,
     ) -> impl Future<Output = Result<ReadOutcome, StoreFailure>> + Send;
+}
+
+/// Operations available inside ONE serialized owning-store write transaction
+/// (Tokio: write-order lock + `BEGIN IMMEDIATE`; Cloudflare: `Storage::transaction`).
+pub trait SerializedStoreTx: Send {
+    fn read(
+        &mut self,
+        statement: Statement,
+    ) -> impl Future<Output = Result<ReadOutcome, StoreFailure>> + Send;
+
+    fn execute(
+        &mut self,
+        statement: Statement,
+    ) -> impl Future<Output = Result<u64, StoreFailure>> + Send;
+}
+
+/// Owned read/check/write work executed inside one serialized owning-store
+/// transaction. Returning `Ok(ControlFlow::Continue(applied))` commits;
+/// returning `Ok(ControlFlow::Break(rejected))` or `Err(failure)` rolls back.
+pub trait SerializedTxWork<Applied, Rejected>: Send + 'static {
+    fn run<Tx: SerializedStoreTx>(
+        self,
+        tx: &mut Tx,
+    ) -> impl Future<Output = Result<ControlFlow<Rejected, Applied>, StoreFailure>> + Send;
+}
+
+/// Owning store that executes multi-step read/check/write work atomically
+/// inside one serialized write transaction (Track 1 v5 §5 Reserve & Release).
+pub trait SerializedTransactionStore: StatementStore {
+    fn run_serialized<Applied, Rejected, Work>(
+        &self,
+        work: Work,
+    ) -> impl Future<Output = Result<ControlFlow<Rejected, Applied>, StoreFailure>> + Send
+    where
+        Applied: Send + 'static,
+        Rejected: Send + 'static,
+        Work: SerializedTxWork<Applied, Rejected>;
 }
 
 /// Adapts any `CentralStore` into a `StatementStore`.

@@ -569,52 +569,101 @@ async fn v5_workerd_tampered_public_key_missing_kek_and_clean_cross_host_issuanc
         .finish(SignatureCheckOutcome::Valid)
         .expect("Tokio accepts real workerd Central ticket");
 
-    // 2. Corrupt stored public_key column -> BOTH snapshot AND issuance refuse SigningKeyTampered!
+    // 1b. F9 warmed row-kek_id-only corruption: confirm owner cache is warmed, mutate ONLY
+    //     SQLite column kek_id to KEK_ID_2 (wrapped_seed & public_key untouched, KEK 1 still
+    //     present in KekDocument!) -> BOTH snapshot and issuance MUST refuse SigningKeyTampered
+    //     and evict the warmed cache entry!
+    let issue_payload = serde_json::json!({
+        "personId": PERSON_ID,
+        "machineId": MACHINE_ID,
+        "workspaceId": WORKSPACE_ID,
+        "issuedAtMs": t_now,
+        "expiresAtMs": t_now + 180_000,
+    });
+    let kid_body = serde_json::json!({ "kid": staged.kid });
+    let tampered_err = TicketKeyCustodyError::Custody {
+        kid: staged.kid.clone(),
+        error: EnvelopeCustodyError::SigningKeyTampered,
+    };
+    assert!(post_org::<bool>(origin, &org, "inspect-cache-contains", &kid_body).await);
     let _: bool = post_org(
         origin,
         &org,
-        "corrupt-public-key",
-        &serde_json::json!({ "kid": staged.kid }),
+        "corrupt-row-kek-id",
+        &serde_json::json!({ "kid": staged.kid, "kekId": KEK_ID_2 }),
     )
     .await;
+    assert_eq!(
+        post_org::<Result<SnapshotResponseJson, TicketKeyCustodyError>>(
+            origin,
+            &org,
+            "snapshot-key-set",
+            &()
+        )
+        .await
+        .unwrap_err(),
+        tampered_err
+    );
+    assert!(!post_org::<bool>(origin, &org, "inspect-cache-contains", &kid_body).await);
+
+    let _: bool = post_org(
+        origin,
+        &org,
+        "corrupt-row-kek-id",
+        &serde_json::json!({ "kid": staged.kid, "kekId": KEK_ID_1 }),
+    )
+    .await;
+    assert!(
+        post_org::<Result<IssuedTicketJson, TicketKeyCustodyError>>(
+            origin,
+            &org,
+            "issue-ticket",
+            &issue_payload
+        )
+        .await
+        .is_ok()
+    );
+    assert!(post_org::<bool>(origin, &org, "inspect-cache-contains", &kid_body).await);
+    let _: bool = post_org(
+        origin,
+        &org,
+        "corrupt-row-kek-id",
+        &serde_json::json!({ "kid": staged.kid, "kekId": KEK_ID_2 }),
+    )
+    .await;
+    assert_eq!(
+        post_org::<Result<IssuedTicketJson, TicketKeyCustodyError>>(
+            origin,
+            &org,
+            "issue-ticket",
+            &issue_payload
+        )
+        .await
+        .unwrap_err(),
+        tampered_err
+    );
+    assert!(!post_org::<bool>(origin, &org, "inspect-cache-contains", &kid_body).await);
+    let _: bool = post_org(
+        origin,
+        &org,
+        "corrupt-row-kek-id",
+        &serde_json::json!({ "kid": staged.kid, "kekId": KEK_ID_1 }),
+    )
+    .await;
+    let _: Result<SnapshotResponseJson, TicketKeyCustodyError> =
+        post_org(origin, &org, "snapshot-key-set", &()).await;
+
+    // 2. Corrupt stored public_key column -> BOTH snapshot AND issuance refuse SigningKeyTampered!
+    let _: bool = post_org(origin, &org, "corrupt-public-key", &kid_body).await;
     let tampered_snap: Result<SnapshotResponseJson, TicketKeyCustodyError> =
         post_org(origin, &org, "snapshot-key-set", &()).await;
-    assert_eq!(
-        tampered_snap.unwrap_err(),
-        TicketKeyCustodyError::Custody {
-            kid: staged.kid.clone(),
-            error: EnvelopeCustodyError::SigningKeyTampered,
-        }
-    );
-    let tampered_issue: Result<IssuedTicketJson, TicketKeyCustodyError> = post_org(
-        origin,
-        &org,
-        "issue-ticket",
-        &serde_json::json!({
-            "personId": PERSON_ID,
-            "machineId": MACHINE_ID,
-            "workspaceId": WORKSPACE_ID,
-            "issuedAtMs": t_now,
-            "expiresAtMs": t_now + 180_000,
-        }),
-    )
-    .await;
-    assert_eq!(
-        tampered_issue.unwrap_err(),
-        TicketKeyCustodyError::Custody {
-            kid: staged.kid.clone(),
-            error: EnvelopeCustodyError::SigningKeyTampered,
-        }
-    );
+    assert_eq!(tampered_snap.unwrap_err(), tampered_err);
+    let tampered_issue: Result<IssuedTicketJson, TicketKeyCustodyError> =
+        post_org(origin, &org, "issue-ticket", &issue_payload).await;
+    assert_eq!(tampered_issue.unwrap_err(), tampered_err);
 
     // 3. Flip bit back to restore valid public_key, remove KEK 1 -> BOTH snapshot AND issuance refuse KekUnavailable!
-    let _: bool = post_org(
-        origin,
-        &org,
-        "corrupt-public-key",
-        &serde_json::json!({ "kid": staged.kid }),
-    )
-    .await;
+    let _: bool = post_org(origin, &org, "corrupt-public-key", &kid_body).await;
     let _: bool = post_org(
         origin,
         &org,
@@ -622,35 +671,16 @@ async fn v5_workerd_tampered_public_key_missing_kek_and_clean_cross_host_issuanc
         &serde_json::json!({ "kekDocJson": missing_kek1_json() }),
     )
     .await;
+    let missing_err = TicketKeyCustodyError::Custody {
+        kid: staged.kid.clone(),
+        error: EnvelopeCustodyError::KekUnavailable,
+    };
     let missing_snap: Result<SnapshotResponseJson, TicketKeyCustodyError> =
         post_org(origin, &org, "snapshot-key-set", &()).await;
-    assert_eq!(
-        missing_snap.unwrap_err(),
-        TicketKeyCustodyError::Custody {
-            kid: staged.kid.clone(),
-            error: EnvelopeCustodyError::KekUnavailable,
-        }
-    );
-    let missing_issue: Result<IssuedTicketJson, TicketKeyCustodyError> = post_org(
-        origin,
-        &org,
-        "issue-ticket",
-        &serde_json::json!({
-            "personId": PERSON_ID,
-            "machineId": MACHINE_ID,
-            "workspaceId": WORKSPACE_ID,
-            "issuedAtMs": t_now,
-            "expiresAtMs": t_now + 180_000,
-        }),
-    )
-    .await;
-    assert_eq!(
-        missing_issue.unwrap_err(),
-        TicketKeyCustodyError::Custody {
-            kid: staged.kid.clone(),
-            error: EnvelopeCustodyError::KekUnavailable,
-        }
-    );
+    assert_eq!(missing_snap.unwrap_err(), missing_err);
+    let missing_issue: Result<IssuedTicketJson, TicketKeyCustodyError> =
+        post_org(origin, &org, "issue-ticket", &issue_payload).await;
+    assert_eq!(missing_issue.unwrap_err(), missing_err);
 
     host.close().await;
 }

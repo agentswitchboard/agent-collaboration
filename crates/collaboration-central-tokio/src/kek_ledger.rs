@@ -1,15 +1,19 @@
 //! Tokio separate-restore-domain KEK ledger (`<central root>/kek_ledger.sqlite`)
 //! and org-store SQLite inventory helpers (Track 1 v5 §4.6).
 
-use crate::object_storage::ObjectStorage;
+use crate::object_storage::{ObjectStorage, PostOpenHook};
 use central_storage::{BatchOutcome, ReadOutcome, Statement, StatementBatch, StoreFailure};
 use collaboration_central_core::kek_ledger::{
-    KekLedgerError, KekLedgerPort, KekLedgerStore, KekReservation, StatementStore,
+    KekLedgerError, KekLedgerPort, KekLedgerStore, KekReservation, SerializedTransactionStore,
+    SerializedTxWork, StatementStore,
 };
+use collaboration_central_core::org_kek_fence::sync_org_floor_from_ledger;
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::{Clock, IdSource, SyncTime};
 use fleet_storage_schema::workspace_migrations::{central_migrator, kek_ledger_migrator};
+use fleet_store_sqlx::SqliteObjectStore;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -21,6 +25,39 @@ impl StatementStore for ObjectStorage {
 
     async fn read(&self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
         ObjectStorage::read(self, statement).await
+    }
+}
+
+impl SerializedTransactionStore for ObjectStorage {
+    async fn run_serialized<Applied, Rejected, Work>(
+        &self,
+        work: Work,
+    ) -> Result<ControlFlow<Rejected, Applied>, StoreFailure>
+    where
+        Applied: Send + 'static,
+        Rejected: Send + 'static,
+        Work: SerializedTxWork<Applied, Rejected>,
+    {
+        ObjectStorage::run_serialized_transaction(self, work).await
+    }
+}
+
+/// Direct `StatementStore` view over a freshly opened `SqliteObjectStore` used
+/// inside `ObjectStorage::opened()` so automatic open-time floor sync never
+/// re-enters `ObjectStorage`'s `OnceCell`.
+struct OpenedSqliteStore<'a>(&'a SqliteObjectStore);
+
+impl StatementStore for OpenedSqliteStore<'_> {
+    async fn run_batch(&self, batch: StatementBatch) -> Result<BatchOutcome, StoreFailure> {
+        let (outcome, _) = self
+            .0
+            .run_batch(batch, async |_| Err(StoreFailure::Unavailable))
+            .await?;
+        Ok(outcome)
+    }
+
+    async fn read(&self, statement: Statement) -> Result<ReadOutcome, StoreFailure> {
+        self.0.read(statement).await
     }
 }
 
@@ -115,16 +152,46 @@ impl collaboration_central_core::kek_ledger::KekLedgerTestSupport for NativeKekL
     }
 }
 
+/// Builds the post-open hook that synchronizes `org_kek_commit_floor` from the
+/// separate-restore-domain `NativeKekLedger` on org-store creation and every open
+/// (Track 1 v5 §4.6).
+pub(crate) fn kek_floor_sync_hook(
+    ledger: Arc<NativeKekLedger>,
+    clock: Arc<dyn Clock>,
+    ids: Arc<dyn IdSource>,
+) -> PostOpenHook {
+    Arc::new(move |opened: &SqliteObjectStore| {
+        let ledger = ledger.clone();
+        let clock = SharedClock(clock.clone());
+        let ids = SharedIdSource(ids.clone());
+        Box::pin(async move {
+            let view = OpenedSqliteStore(opened);
+            sync_org_floor_from_ledger(&view, ledger.as_ref(), &clock, &ids)
+                .await
+                .map(|_| ())
+                .map_err(|error| {
+                    tracing::error!(?error, "org KEK commit floor sync failed on open");
+                    StoreFailure::Unavailable
+                })
+        })
+    })
+}
+
 /// Opens one Tokio org store at `<central_root>/central/<org_id>.sqlite` with
-/// the production `central_migrator()`.
+/// the production `central_migrator()` and automatic open-time `KekLedger`
+/// floor synchronization (Track 1 v5 §4.6).
 #[must_use]
 pub fn open_tokio_org_store(
     central_root: &Path,
     organization_id: &OrganizationId,
+    ledger: Arc<NativeKekLedger>,
+    clock: Arc<dyn Clock>,
+    ids: Arc<dyn IdSource>,
 ) -> ObjectStorage {
     let dir = central_root.join("central");
     let path = dir.join(format!("{}.sqlite", organization_id.as_str()));
     ObjectStorage::new(path, Arc::new(central_migrator()))
+        .with_post_open_hook(kek_floor_sync_hook(ledger, clock, ids))
 }
 
 /// Enumerates all inventoried Tokio org stores under `<central_root>/central/*.sqlite`

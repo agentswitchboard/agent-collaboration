@@ -19,7 +19,7 @@ use central_storage::{
 use collaboration_central_conformance::crypto_port_vectors as vectors;
 use collaboration_central_core::kek_ledger::KekLedgerPort as _;
 use collaboration_central_core::org_kek_fence::{
-    install_org_commit_floor, rewrap_org_signing_keys, sync_org_floor_from_ledger,
+    install_org_commit_floor, rewrap_org_signing_keys,
 };
 use collaboration_central_core::storage_secret_scanner::{
     SecretFormKind, SecretScanTargets, scan_bytes_for_secrets,
@@ -442,17 +442,24 @@ async fn v5_tampered_public_key_and_missing_kek_refuse_snapshot_and_issuance() {
     let keks = phase1_kek_doc();
     let missing_keks = missing_kek1_doc();
 
-    let ledger = NativeKekLedger::open_under_root(root.path(), clock_arc, ids.clone());
-    let store = open_tokio_org_store(root.path(), &org);
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
+    let store = open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
     let cache = TicketKeyOwnerCache::<NativeMlDsa65SigningKey>::new();
-    sync_org_floor_from_ledger(&store, &ledger, &clock, ids.as_ref())
-        .await
-        .expect("sync");
 
     let seed = MlDsa65Seed::from_secret_bytes(Zeroizing::new(vectors::ML_DSA_65_FIXED_SEED));
     let staged = stage_ticket_signing_key_with_seed(
         &store,
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         &keks,
@@ -495,23 +502,122 @@ async fn v5_tampered_public_key_and_missing_kek_refuse_snapshot_and_issuance() {
     .await
     .expect("baseline issuance");
     assert_eq!(issued.kid, staged.kid);
+    assert!(
+        cache.contains_kid(&staged.kid),
+        "owner cache must be warmed after clean snapshot + issuance"
+    );
+
+    // Case A0 (F9): mutate ONLY stored row kek_id on a warmed cache (wrapped_seed &
+    // public_key unchanged, original KEK 1 still present in keks!) -> BOTH snapshot
+    // and issuance MUST refuse SigningKeyTampered and evict the warmed entry!
+    let set_row_kek_id = |kek_id: &str| {
+        let store = &store;
+        let kid = staged.kid.clone();
+        let kek_id = kek_id.to_owned();
+        async move {
+            let _ = store
+                .run_batch(StatementBatch {
+                    statements: vec![GuardedStatement {
+                        statement: Statement {
+                            sql: "UPDATE ticket_signing_keys SET kek_id = ? WHERE id = ?",
+                            args: vec![SqlValue::Text(kek_id), SqlValue::Text(kid)],
+                        },
+                        expect: RowExpectation::Exactly(1),
+                    }],
+                    alarm: AlarmUpdate::Unchanged,
+                })
+                .await
+                .expect("update row kek_id");
+        }
+    };
+    set_row_kek_id(KEK_ID_2).await;
+    let tampered_err = TicketKeyCustodyError::Custody {
+        kid: staged.kid.clone(),
+        error: EnvelopeCustodyError::SigningKeyTampered,
+    };
+    assert_eq!(
+        read_validated_key_set_snapshot(
+            &store,
+            Some(&cache),
+            &NativeMlDsa65,
+            &NativeSeedKeyWrap,
+            &keks,
+            &org
+        )
+        .await
+        .unwrap_err(),
+        tampered_err
+    );
+    assert!(!cache.contains_kid(&staged.kid));
+
+    set_row_kek_id(KEK_ID_1).await;
+    let _ = issue_workspace_capability_ticket(
+        &store,
+        Some(&cache),
+        &NativeMlDsa65,
+        &NativeSeedKeyWrap,
+        &keks,
+        &org,
+        &claims,
+        &clock,
+        ids.as_ref(),
+    )
+    .await
+    .expect("rewarm cache");
+    assert!(cache.contains_kid(&staged.kid));
+    set_row_kek_id(KEK_ID_2).await;
+    assert_eq!(
+        issue_workspace_capability_ticket(
+            &store,
+            Some(&cache),
+            &NativeMlDsa65,
+            &NativeSeedKeyWrap,
+            &keks,
+            &org,
+            &claims,
+            &clock,
+            ids.as_ref()
+        )
+        .await
+        .unwrap_err(),
+        tampered_err
+    );
+    assert!(!cache.contains_kid(&staged.kid));
+    set_row_kek_id(KEK_ID_1).await;
+    let _ = read_validated_key_set_snapshot(
+        &store,
+        Some(&cache),
+        &NativeMlDsa65,
+        &NativeSeedKeyWrap,
+        &keks,
+        &org,
+    )
+    .await
+    .expect("rewarm before Case A");
 
     // Case A: corrupt stored public_key column -> BOTH snapshot AND issuance refuse SigningKeyTampered!
+    let set_row_pk = |pk: Vec<u8>| {
+        let store = &store;
+        let kid = staged.kid.clone();
+        async move {
+            let _ = store
+                .run_batch(StatementBatch {
+                    statements: vec![GuardedStatement {
+                        statement: Statement {
+                            sql: "UPDATE ticket_signing_keys SET public_key = ? WHERE id = ?",
+                            args: vec![SqlValue::Blob(pk), SqlValue::Text(kid)],
+                        },
+                        expect: RowExpectation::Exactly(1),
+                    }],
+                    alarm: AlarmUpdate::Unchanged,
+                })
+                .await
+                .expect("update public_key");
+        }
+    };
     let mut bad_pk = staged.derived_public_key.to_vec();
     bad_pk[0] ^= 0x80;
-    let _ = store
-        .run_batch(StatementBatch {
-            statements: vec![GuardedStatement {
-                statement: Statement {
-                    sql: "UPDATE ticket_signing_keys SET public_key = ? WHERE id = ?",
-                    args: vec![SqlValue::Blob(bad_pk), SqlValue::Text(staged.kid.clone())],
-                },
-                expect: RowExpectation::Exactly(1),
-            }],
-            alarm: AlarmUpdate::Unchanged,
-        })
-        .await
-        .expect("corrupt public_key");
+    set_row_pk(bad_pk).await;
 
     assert_eq!(
         read_validated_key_set_snapshot(
@@ -520,14 +626,11 @@ async fn v5_tampered_public_key_and_missing_kek_refuse_snapshot_and_issuance() {
             &NativeMlDsa65,
             &NativeSeedKeyWrap,
             &keks,
-            &org,
+            &org
         )
         .await
         .unwrap_err(),
-        TicketKeyCustodyError::Custody {
-            kid: staged.kid.clone(),
-            error: EnvelopeCustodyError::SigningKeyTampered,
-        }
+        tampered_err
     );
     assert_eq!(
         issue_workspace_capability_ticket(
@@ -539,34 +642,19 @@ async fn v5_tampered_public_key_and_missing_kek_refuse_snapshot_and_issuance() {
             &org,
             &claims,
             &clock,
-            ids.as_ref(),
+            ids.as_ref()
         )
         .await
         .unwrap_err(),
-        TicketKeyCustodyError::Custody {
-            kid: staged.kid.clone(),
-            error: EnvelopeCustodyError::SigningKeyTampered,
-        }
+        tampered_err
     );
 
     // Case B: restore valid public_key, remove KEK 1 -> BOTH snapshot AND issuance refuse KekUnavailable!
-    let _ = store
-        .run_batch(StatementBatch {
-            statements: vec![GuardedStatement {
-                statement: Statement {
-                    sql: "UPDATE ticket_signing_keys SET public_key = ? WHERE id = ?",
-                    args: vec![
-                        SqlValue::Blob(staged.derived_public_key.to_vec()),
-                        SqlValue::Text(staged.kid.clone()),
-                    ],
-                },
-                expect: RowExpectation::Exactly(1),
-            }],
-            alarm: AlarmUpdate::Unchanged,
-        })
-        .await
-        .expect("restore public_key");
-
+    set_row_pk(staged.derived_public_key.to_vec()).await;
+    let missing_err = TicketKeyCustodyError::Custody {
+        kid: staged.kid.clone(),
+        error: EnvelopeCustodyError::KekUnavailable,
+    };
     assert_eq!(
         read_validated_key_set_snapshot(
             &store,
@@ -574,14 +662,11 @@ async fn v5_tampered_public_key_and_missing_kek_refuse_snapshot_and_issuance() {
             &NativeMlDsa65,
             &NativeSeedKeyWrap,
             &missing_keks,
-            &org,
+            &org
         )
         .await
         .unwrap_err(),
-        TicketKeyCustodyError::Custody {
-            kid: staged.kid.clone(),
-            error: EnvelopeCustodyError::KekUnavailable,
-        }
+        missing_err
     );
     assert_eq!(
         issue_workspace_capability_ticket(
@@ -593,14 +678,11 @@ async fn v5_tampered_public_key_and_missing_kek_refuse_snapshot_and_issuance() {
             &org,
             &claims,
             &clock,
-            ids.as_ref(),
+            ids.as_ref()
         )
         .await
         .unwrap_err(),
-        TicketKeyCustodyError::Custody {
-            kid: staged.kid.clone(),
-            error: EnvelopeCustodyError::KekUnavailable,
-        }
+        missing_err
     );
 
     store.close().await;
@@ -623,18 +705,25 @@ async fn v5_storage_scan_across_issue_rewrap_retire_reopen_warmed_eviction_and_p
         .join("central")
         .join(format!("{}.sqlite", org.as_str()));
 
-    let ledger = NativeKekLedger::open_under_root(root.path(), clock_arc, ids.clone());
-    let store = open_tokio_org_store(root.path(), &org);
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
+    let store = open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
     let cache = TicketKeyOwnerCache::<NativeMlDsa65SigningKey>::new();
-    sync_org_floor_from_ledger(&store, &ledger, &clock, ids.as_ref())
-        .await
-        .expect("sync");
 
     // Stage -> activate -> issue (Cut 1: warmed owner + DB/-wal/-shm present on disk).
     let seed = MlDsa65Seed::from_secret_bytes(Zeroizing::new(vectors::ML_DSA_65_FIXED_SEED));
     let staged = stage_ticket_signing_key_with_seed(
         &store,
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         &keks_v1,
@@ -679,7 +768,7 @@ async fn v5_storage_scan_across_issue_rewrap_retire_reopen_warmed_eviction_and_p
     let old_kek = KekId::parse(KEK_ID_1).expect("kek1");
     let rewrap = rewrap_org_signing_keys(
         &store,
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         &keks_v2,
@@ -755,7 +844,13 @@ async fn v5_storage_scan_across_issue_rewrap_retire_reopen_warmed_eviction_and_p
 
     // Cut 4: close & reopen (cold restart) -> still NULLs, no publication/signing, 0 secret hits.
     store.close().await;
-    let reopened = open_tokio_org_store(root.path(), &org);
+    let reopened = open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
     let reopened_snap = read_validated_key_set_snapshot(
         &reopened,
         None,
@@ -785,7 +880,6 @@ async fn v5_storage_scan_across_issue_rewrap_retire_reopen_warmed_eviction_and_p
     );
     scan_sqlite_trio(&db_path, "cut4-after-reopen", &targets);
     reopened.close().await;
-    ledger.close().await;
 
     // F10 separately identified positive controls: prove the EXACT SAME scanner detects
     // raw seed, expanded ML-DSA-65 private key, and 54-B seed-form PKCS#8 across DB, -wal, and -shm!
@@ -794,7 +888,13 @@ async fn v5_storage_scan_across_issue_rewrap_retire_reopen_warmed_eviction_and_p
         .path()
         .join("central")
         .join(format!("{}.sqlite", control_org.as_str()));
-    let control_store = open_tokio_org_store(root.path(), &control_org);
+    let control_store = open_tokio_org_store(
+        root.path(),
+        &control_org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    );
     let now_rfc = "2026-12-08T00:00:00.000Z";
     for (idx, (label, payload)) in [
         ("raw-seed", targets.raw_seed.to_vec()),
@@ -854,6 +954,7 @@ async fn v5_storage_scan_across_issue_rewrap_retire_reopen_warmed_eviction_and_p
         .await
         .expect("checkpoint control");
     control_store.close().await;
+    ledger.close().await;
     let db_bytes = fs::read(&control_db_path).expect("read control db");
     let db_hits = scan_bytes_for_secrets("positive-control:db", &db_bytes, &targets);
     for form in [

@@ -3,8 +3,12 @@
 
 use crate::kek_ledger::KekLedgerError;
 use crate::org_kek_fence::OrgKekFenceError;
-use crate::ticket_key_envelope::{EnvelopeCustodyError, KekDocument, KekId, ValidatedUnwrappedKey};
+use crate::ticket_key_envelope::{
+    EnvelopeCustodyError, KekDocument, KekId, StoredTicketKeyRow, TICKET_KEY_ALGORITHM,
+    TICKET_KEY_PURPOSE, ValidatedUnwrappedKey,
+};
 use central_storage::{CorruptReason, StoreFailure};
+use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::{MlDsa65PublicKey, MlDsa65SigningKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -243,6 +247,9 @@ impl From<OrgKekFenceError> for TicketKeyCustodyError {
 }
 
 struct CachedOwnerKey<K: MlDsa65SigningKey> {
+    organization_id: String,
+    key_purpose: String,
+    algorithm: String,
     kek_id: KekId,
     stored_wrapped_seed: Vec<u8>,
     stored_public_key: Vec<u8>,
@@ -272,9 +279,8 @@ impl<K: MlDsa65SigningKey> TicketKeyOwnerCache<K> {
 
     pub fn insert_validated(
         &self,
+        row: &StoredTicketKeyRow<'_>,
         kek_id: KekId,
-        stored_wrapped_seed: Vec<u8>,
-        stored_public_key: Vec<u8>,
         validated: ValidatedUnwrappedKey<K>,
     ) -> Arc<K> {
         let kid = validated.kid().to_owned();
@@ -287,9 +293,12 @@ impl<K: MlDsa65SigningKey> TicketKeyOwnerCache<K> {
         guard.insert(
             kid,
             CachedOwnerKey {
+                organization_id: row.organization_id.to_owned(),
+                key_purpose: row.key_purpose.to_owned(),
+                algorithm: row.algorithm.to_owned(),
                 kek_id,
-                stored_wrapped_seed,
-                stored_public_key,
+                stored_wrapped_seed: row.wrapped_seed.to_vec(),
+                stored_public_key: row.public_key.to_vec(),
                 derived_public_key,
                 signing_key: signing_key.clone(),
             },
@@ -325,25 +334,31 @@ impl<K: MlDsa65SigningKey> TicketKeyOwnerCache<K> {
 
     pub(crate) fn get_verified(
         &self,
-        kid: &str,
+        expected_org: &OrganizationId,
         keks: &KekDocument,
-        row_wrapped_seed: &[u8],
-        row_public_key: &[u8],
+        row: &StoredTicketKeyRow<'_>,
     ) -> Option<(Arc<K>, Box<MlDsa65PublicKey>)> {
         let mut guard = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let matches = guard.get(kid).is_some_and(|entry| {
-            keks.get(&entry.kek_id).is_some()
-                && entry.stored_wrapped_seed == row_wrapped_seed
-                && entry.stored_public_key == row_public_key
-        });
+        let matches = row.organization_id == expected_org.as_str()
+            && row.key_purpose == TICKET_KEY_PURPOSE
+            && row.algorithm == TICKET_KEY_ALGORITHM
+            && guard.get(row.kid).is_some_and(|entry| {
+                entry.organization_id == row.organization_id
+                    && entry.key_purpose == row.key_purpose
+                    && entry.algorithm == row.algorithm
+                    && entry.kek_id.as_str() == row.kek_id
+                    && keks.get(&entry.kek_id).is_some()
+                    && entry.stored_wrapped_seed == row.wrapped_seed
+                    && entry.stored_public_key == row.public_key
+            });
         if matches {
-            let entry = guard.get(kid)?;
+            let entry = guard.get(row.kid)?;
             Some((entry.signing_key.clone(), entry.derived_public_key.clone()))
         } else {
-            guard.remove(kid);
+            guard.remove(row.kid);
             None
         }
     }

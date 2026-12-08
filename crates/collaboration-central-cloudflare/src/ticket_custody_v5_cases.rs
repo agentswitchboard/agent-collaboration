@@ -2,7 +2,7 @@
 //! `CentralObject` + `KekLedgerObject` + `WorkerMlDsa65` + `WorkerSeedKeyWrap`
 //! inside local `workerd`. Compiled ONLY with `feature = "test-support"`.
 
-use crate::kek_ledger_object::{DoStatementStore, WorkerKekLedger};
+use crate::kek_ledger_object::WorkerKekLedger;
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
 use crate::statement_store;
 use crate::store_wire::OwnedStatement;
@@ -58,6 +58,13 @@ struct V5EnvelopeCheckResponse {
     pinned_aad_swaps_refused: Vec<String>,
     tokio_aad_swaps_refused: Vec<String>,
     worker_sealed_envelope: Vec<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CorruptRowKekIdBody {
+    kid: String,
+    kek_id: String,
 }
 
 #[derive(Deserialize)]
@@ -508,7 +515,7 @@ pub(crate) async fn handle_v5_op(
     op: &str,
     mut request: Request,
 ) -> Result<std::result::Result<Response, Request>> {
-    let store = DoStatementStore(central.connection_ref());
+    let store = central.custody_store();
     let ledger = WorkerKekLedger::new(central.env_ref().clone());
     let clock = central.clock_ref();
     let ids = central.link_ids_ref();
@@ -555,6 +562,31 @@ pub(crate) async fn handle_v5_op(
                 log_seq: r.log_seq,
             });
             Response::from_json(&res)?
+        }
+        "corrupt-row-kek-id" => {
+            let body: CorruptRowKekIdBody = request.json().await?;
+            let _ = store
+                .run_batch(StatementBatch {
+                    statements: vec![GuardedStatement {
+                        statement: Statement {
+                            sql: "UPDATE ticket_signing_keys SET kek_id = ? WHERE id = ?",
+                            args: vec![SqlValue::Text(body.kek_id), SqlValue::Text(body.kid)],
+                        },
+                        expect: RowExpectation::Exactly(1),
+                    }],
+                    alarm: AlarmUpdate::Unchanged,
+                })
+                .await
+                .map_err(|err| worker::Error::RustError(err.to_string()))?;
+            Response::from_json(&true)?
+        }
+        "inspect-cache-contains" => {
+            let body: KidBody = request.json().await?;
+            let contains = central
+                .ticket_custody_state()
+                .owner_cache
+                .contains_kid(&body.kid);
+            Response::from_json(&contains)?
         }
         "corrupt-public-key" => {
             let body: KidBody = request.json().await?;

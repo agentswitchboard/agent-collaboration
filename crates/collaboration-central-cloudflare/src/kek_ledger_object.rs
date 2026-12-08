@@ -6,14 +6,17 @@ use crate::statement_store::{self, AlarmPolicy};
 use crate::worker_clock::WorkspaceClock;
 use central_storage::{BatchOutcome, ReadOutcome, Statement, StatementBatch, StoreFailure};
 use collaboration_central_core::kek_ledger::{
-    KekLedgerError, KekLedgerPort, KekLedgerStore, KekReservation, StatementStore,
+    KekLedgerError, KekLedgerPort, KekLedgerStore, KekReservation, SerializedStoreTx,
+    SerializedTransactionStore, SerializedTxWork, StatementStore,
 };
 use collaboration_central_core::ticket_key_envelope::{KekDocument, KekDocumentError};
 use fleet_runtime::ClockIds;
+use futures_util::lock::Mutex;
 use serde::{Deserialize, Serialize};
-use sqlx_durable_object::DoConnection;
+use sqlx_durable_object::{DoConnection, DoTransaction};
 use std::cell::{Cell, OnceCell};
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use worker::send::{SendFuture, SendWrapper};
 use worker::{
@@ -27,16 +30,86 @@ pub(crate) const KEK_LEDGER_GLOBAL_NAME: &str = "global";
 pub(crate) const KEK_LEDGER_TARGET_HEADER: &str = "x-kek-ledger-target";
 pub(crate) const TICKET_KEY_WRAP_KEKS_SECRET: &str = "TICKET_KEY_WRAP_KEKS";
 
-/// Adapts a Durable Object `DoConnection` to `collaboration_central_core::kek_ledger::StatementStore`.
-pub(crate) struct DoStatementStore<'a>(pub(crate) &'a DoConnection);
+/// Adapts a Durable Object `DoConnection` (with optional serialized write gate)
+/// to `StatementStore` and `SerializedTransactionStore`.
+pub(crate) struct DoStatementStore<'a> {
+    connection: &'a DoConnection,
+    tx_gate: Option<&'a Mutex<()>>,
+}
+
+impl<'a> DoStatementStore<'a> {
+    pub(crate) const fn new(connection: &'a DoConnection) -> Self {
+        Self {
+            connection,
+            tx_gate: None,
+        }
+    }
+
+    pub(crate) const fn with_gate(connection: &'a DoConnection, tx_gate: &'a Mutex<()>) -> Self {
+        Self {
+            connection,
+            tx_gate: Some(tx_gate),
+        }
+    }
+}
+
+enum DoTxStop<Rejected> {
+    Rejected(Rejected),
+    Failed(StoreFailure),
+}
+
+impl<Rejected> From<sqlx_core::Error> for DoTxStop<Rejected> {
+    fn from(_: sqlx_core::Error) -> Self {
+        Self::Failed(StoreFailure::Unavailable)
+    }
+}
+
+struct DoSerializedTx(SendWrapper<DoTransaction>);
+
+impl SerializedStoreTx for DoSerializedTx {
+    fn read(
+        &mut self,
+        statement: Statement,
+    ) -> impl Future<Output = Result<ReadOutcome, StoreFailure>> + Send {
+        let tx = &*self.0;
+        let owned = statement.into();
+        SendFuture::new(async move {
+            let rows = statement_store::bound(&owned)
+                .fetch_all(tx)
+                .await
+                .map_err(|_| StoreFailure::Unavailable)?;
+            statement_store::read_outcome(&rows)
+        })
+    }
+
+    fn execute(
+        &mut self,
+        statement: Statement,
+    ) -> impl Future<Output = Result<u64, StoreFailure>> + Send {
+        let tx = &*self.0;
+        let owned = statement.into();
+        SendFuture::new(async move {
+            let result = statement_store::bound(&owned)
+                .execute(tx)
+                .await
+                .map_err(|_| StoreFailure::Unavailable)?;
+            Ok(result.rows_affected())
+        })
+    }
+}
 
 impl StatementStore for DoStatementStore<'_> {
     fn run_batch(
         &self,
         batch: StatementBatch,
     ) -> impl Future<Output = Result<BatchOutcome, StoreFailure>> + Send {
-        let connection = self.0;
+        let connection = self.connection;
+        let tx_gate = self.tx_gate;
         SendFuture::new(async move {
+            let _guard = match tx_gate {
+                Some(gate) => Some(gate.lock().await),
+                None => None,
+            };
             statement_store::run_batch(connection, batch.into(), AlarmPolicy::Ignore).await
         })
     }
@@ -45,8 +118,44 @@ impl StatementStore for DoStatementStore<'_> {
         &self,
         statement: Statement,
     ) -> impl Future<Output = Result<ReadOutcome, StoreFailure>> + Send {
-        let connection = self.0;
+        let connection = self.connection;
         SendFuture::new(async move { statement_store::read(connection, statement.into()).await })
+    }
+}
+
+impl SerializedTransactionStore for DoStatementStore<'_> {
+    fn run_serialized<Applied, Rejected, Work>(
+        &self,
+        work: Work,
+    ) -> impl Future<Output = Result<ControlFlow<Rejected, Applied>, StoreFailure>> + Send
+    where
+        Applied: Send + 'static,
+        Rejected: Send + 'static,
+        Work: SerializedTxWork<Applied, Rejected>,
+    {
+        let connection = self.connection;
+        let tx_gate = self.tx_gate;
+        SendFuture::new(async move {
+            let _guard = match tx_gate {
+                Some(gate) => Some(gate.lock().await),
+                None => None,
+            };
+            let outcome = connection
+                .transaction(move |transaction| async move {
+                    let mut tx = DoSerializedTx(SendWrapper::new(transaction));
+                    match work.run(&mut tx).await {
+                        Ok(ControlFlow::Continue(applied)) => Ok(applied),
+                        Ok(ControlFlow::Break(rejected)) => Err(DoTxStop::Rejected(rejected)),
+                        Err(failure) => Err(DoTxStop::Failed(failure)),
+                    }
+                })
+                .await;
+            match outcome {
+                Ok(applied) => Ok(ControlFlow::Continue(applied)),
+                Err(DoTxStop::Rejected(rejected)) => Ok(ControlFlow::Break(rejected)),
+                Err(DoTxStop::Failed(failure)) => Err(failure),
+            }
+        })
     }
 }
 
@@ -177,7 +286,7 @@ impl DurableObject for KekLedgerObject {
                 }));
             }
         };
-        let store = DoStatementStore(connection);
+        let store = DoStatementStore::new(connection);
         let ops = KekLedgerStore::new(&store, &self.clock, &self.ids);
 
         match path.as_str() {

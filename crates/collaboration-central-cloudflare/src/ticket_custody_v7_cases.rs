@@ -2,7 +2,7 @@
 //! `KekLedgerObject` + `WorkerMlDsa65` + `WorkerSeedKeyWrap` in `workerd`.
 //! Compiled ONLY with `feature = "test-support"`.
 
-use crate::kek_ledger_object::{DoStatementStore, WorkerKekLedger};
+use crate::kek_ledger_object::WorkerKekLedger;
 use crate::runtime_crypto::{WorkerMlDsa65, WorkerMlDsa65SigningKey, WorkerSeedKeyWrap};
 use crate::ticket_custody_cases::{PauseGate, load_effective_kek_doc};
 use crate::workspace_central_object::CentralObject;
@@ -94,6 +94,7 @@ fn select_gate<'a>(central: &'a CentralObject, slot: &str) -> Option<&'a PauseGa
         "reserve" => Some(&state.reserve_pause),
         "signRelease" => Some(&state.sign_release_pause),
         "snapshot" => Some(&state.snapshot_pause),
+        "txHold" => Some(&state.tx_hold_pause),
         _ => None,
     }
 }
@@ -113,7 +114,7 @@ pub(crate) async fn handle_v7_op(
     mut request: Request,
 ) -> Result<Option<Response>> {
     let state = central.ticket_custody_state();
-    let store = DoStatementStore(central.connection_ref());
+    let store = central.custody_store();
     let ledger = WorkerKekLedger::new(central.env_ref().clone());
     let clock = central.clock_ref();
     let ids = central.link_ids_ref();
@@ -142,6 +143,11 @@ pub(crate) async fn handle_v7_op(
                 return Ok(Some(Response::error("unknown pause slot", 400)?));
             };
             Response::from_json(&gate.release())?
+        }
+        "hold-tx" => {
+            let _guard = central.custody_tx_gate().lock().await;
+            state.tx_hold_pause.take_future().await;
+            Response::from_json(&true)?
         }
         "stage-key" => {
             let body: StageKeyBody = request.json().await?;

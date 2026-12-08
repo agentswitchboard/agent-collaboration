@@ -1,5 +1,6 @@
 //! Native composition of org cores over the statement-only SQLite capability.
 use crate::{
+    kek_ledger::{NativeKekLedger, kek_floor_sync_hook},
     machine_push_registry::MachinePushRegistry,
     object_storage::{
         ObjectStorage,
@@ -153,6 +154,7 @@ impl Transport<WorkspaceServiceProtocol> for TokioWorkspaceStores {
 pub struct TokioWorkspaceHost {
     root: PathBuf,
     clock: Arc<dyn RuntimeClock>,
+    kek_ledger: Arc<NativeKekLedger>,
     sign_in: Option<Arc<NativeSignInTrust>>,
     stores: TokioWorkspaceStores,
     orgs:
@@ -192,9 +194,18 @@ impl TokioWorkspaceHost {
         tokio::fs::create_dir_all(root.join("central"))
             .await
             .map_err(|_| StoreFailure::Unavailable)?;
+        let ledger_clock_handle = ClockHandle(clock.clone());
+        let ledger_ids: Arc<dyn IdSource> = Arc::new(ClockIds::new(ledger_clock_handle.clone()));
+        let ledger_clock: Arc<dyn Clock> = Arc::new(ledger_clock_handle);
+        let kek_ledger = Arc::new(NativeKekLedger::open_under_root(
+            root,
+            ledger_clock,
+            ledger_ids,
+        ));
         let host = Self {
             root: root.to_owned(),
             clock,
+            kek_ledger,
             sign_in,
             stores: TokioWorkspaceStores {
                 root: root.join("workspace-stores"),
@@ -283,6 +294,11 @@ impl TokioWorkspaceHost {
                     .join(format!("{}.sqlite", organization.as_str())),
                 Arc::new(fleet_storage_schema::workspace_migrations::central_migrator()),
             )
+            .with_post_open_hook(kek_floor_sync_hook(
+                self.kek_ledger.clone(),
+                clock.clone(),
+                ids.clone(),
+            ))
             .with_engine_publication(
                 clock.clone(),
                 fleet_runtime::engine_alarm_decider(due_batches.clone()),
@@ -577,5 +593,6 @@ impl TokioWorkspaceHost {
         for store in self.stores.stores.lock().await.values() {
             store.close().await;
         }
+        self.kek_ledger.close().await;
     }
 }

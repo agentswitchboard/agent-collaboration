@@ -100,6 +100,8 @@ pub struct CentralObject {
     state: Arc<SendWrapper<State>>,
     env: Env,
     connection: DoConnection,
+    custody_tx_gate: Mutex<()>,
+    kek_floor_synced: Mutex<bool>,
     runtime: Mutex<Option<Arc<OrgRuntime>>>,
     clock: WorkspaceClock,
     link_ids: Arc<ClockIds<WorkspaceClock>>,
@@ -196,6 +198,40 @@ impl CentralObject {
         .await
         .map_err(|_| StoreFailure::Unavailable)
     }
+
+    pub(crate) fn custody_store(&self) -> crate::kek_ledger_object::DoStatementStore<'_> {
+        crate::kek_ledger_object::DoStatementStore::with_gate(
+            &self.connection,
+            &self.custody_tx_gate,
+        )
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn custody_tx_gate(&self) -> &Mutex<()> {
+        &self.custody_tx_gate
+    }
+
+    /// Runs once per Durable Object cold open or reopen right after migrations,
+    /// establishing or raising `org_kek_commit_floor` from `KEK_LEDGER` before
+    /// any read, seal, or custody operation executes (Track 1 v5 §4.6).
+    async fn ensure_kek_floor_synced(&self) -> std::result::Result<(), StoreFailure> {
+        let mut synced = self.kek_floor_synced.lock().await;
+        if *synced {
+            return Ok(());
+        }
+        let store = self.custody_store();
+        let ledger = crate::kek_ledger_object::WorkerKekLedger::new(self.env.clone());
+        collaboration_central_core::org_kek_fence::sync_org_floor_from_ledger(
+            &store,
+            &ledger,
+            &self.clock,
+            &*self.link_ids,
+        )
+        .await
+        .map_err(|_| StoreFailure::Unavailable)?;
+        *synced = true;
+        Ok(())
+    }
     async fn runtime(&self, organization: OrganizationId) -> Result<Arc<OrgRuntime>> {
         self.runtime_checked(organization, ColdAlarmStart::RecoverOverdueWakes)
             .await
@@ -211,6 +247,7 @@ impl CentralObject {
             return Ok(runtime.clone());
         }
         self.migrate().await?;
+        self.ensure_kek_floor_synced().await?;
         let host = self.statement_host();
         let clock: Arc<dyn fleet_runtime_ports::Clock> = Arc::new(self.clock.clone());
         let schedule_transactions = Arc::new(s4b_schedules::WorkerScheduleTransactions::new(
@@ -387,9 +424,7 @@ impl CentralObject {
         organization: OrganizationId,
         mut request: Request,
     ) -> Result<Response> {
-        use crate::kek_ledger_object::{
-            DoStatementStore, WorkerKekLedger, load_kek_document_from_env,
-        };
+        use crate::kek_ledger_object::{WorkerKekLedger, load_kek_document_from_env};
         use crate::runtime_crypto::{WorkerMlDsa65, WorkerSeedKeyWrap};
         use collaboration_central_core::org_kek_fence::{
             install_org_commit_floor, rewrap_org_signing_keys, sync_org_floor_from_ledger,
@@ -399,7 +434,7 @@ impl CentralObject {
         if request.method() != worker::Method::Post {
             return Response::error("expected POST", 405);
         }
-        let store = DoStatementStore(&self.connection);
+        let store = self.custody_store();
         let ledger = WorkerKekLedger::new(self.env.clone());
         match request.path().as_str() {
             "/internal/kek-rotation/sync-floor" => {
@@ -459,6 +494,8 @@ impl DurableObject for CentralObject {
         let clock = WorkspaceClock::default();
         Self {
             connection: DoConnection::new(state.storage()),
+            custody_tx_gate: Mutex::new(()),
+            kek_floor_synced: Mutex::new(false),
             state: Arc::new(SendWrapper::new(state)),
             env,
             runtime: Mutex::new(None),
@@ -521,6 +558,9 @@ impl DurableObject for CentralObject {
         self.migrate()
             .await
             .map_err(|error| worker::Error::RustError(error.to_string()))?;
+        if self.ensure_kek_floor_synced().await.is_err() {
+            return Response::error("kek floor sync unavailable", 503);
+        }
         let identity =
             collaboration_central_core::read_central_organization(self.statement_host().as_ref())
                 .await

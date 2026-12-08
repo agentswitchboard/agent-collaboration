@@ -7,7 +7,6 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use central_storage::{SqlValue, Statement};
-use collaboration_central_core::org_kek_fence::sync_org_floor_from_ledger;
 use collaboration_central_core::ticket_key_custody::{
     CentralRevocationEvent, MIN_ISSUANCE_REMAINING_MS, STAGE_INTERVAL_MS, TICKET_SKEW_MS,
     TicketIssuanceClaims, TicketKeyCustodyError, TicketKeyLifecycle, TicketKeyOwnerCache,
@@ -156,17 +155,24 @@ async fn v7_interleaving_a_activate_kid2_during_paused_issuance_releases_valid_g
     let org = org_id("01");
     let keks = Arc::new(kek_doc());
 
-    let ledger = NativeKekLedger::open_under_root(root.path(), clock_arc, ids.clone());
-    let org_store = Arc::new(open_tokio_org_store(root.path(), &org));
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
+    let org_store = Arc::new(open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
     let cache = Arc::new(TicketKeyOwnerCache::<NativeMlDsa65SigningKey>::new());
-    sync_org_floor_from_ledger(org_store.as_ref(), &ledger, &clock, ids.as_ref())
-        .await
-        .expect("sync");
 
     // Stage kid1, verify exact 10-minute stage interval boundary (F7).
     let staged1 = stage_ticket_signing_key(
         org_store.as_ref(),
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         keks.as_ref(),
@@ -197,7 +203,7 @@ async fn v7_interleaving_a_activate_kid2_during_paused_issuance_releases_valid_g
     // Stage kid2 and advance 10 min so kid2 is eligible to activate.
     let staged2 = stage_ticket_signing_key(
         org_store.as_ref(),
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         keks.as_ref(),
@@ -306,16 +312,23 @@ async fn v7_interleaving_b_emergency_revoke_discards_signature_and_appends_durab
     let org = org_id("02");
     let keks = Arc::new(kek_doc());
 
-    let ledger = NativeKekLedger::open_under_root(root.path(), clock_arc, ids.clone());
-    let org_store = Arc::new(open_tokio_org_store(root.path(), &org));
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
+    let org_store = Arc::new(open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
     let cache = Arc::new(TicketKeyOwnerCache::<NativeMlDsa65SigningKey>::new());
-    sync_org_floor_from_ledger(org_store.as_ref(), &ledger, &clock, ids.as_ref())
-        .await
-        .expect("sync");
 
     let staged = stage_ticket_signing_key(
         org_store.as_ref(),
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         keks.as_ref(),
@@ -403,16 +416,23 @@ async fn v7_interleavings_c_d_e_watermark_monotonicity_retire_and_60s_deadline_b
     let org = org_id("03");
     let keks = Arc::new(kek_doc());
 
-    let ledger = NativeKekLedger::open_under_root(root.path(), clock_arc, ids.clone());
-    let org_store = Arc::new(open_tokio_org_store(root.path(), &org));
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
+    let org_store = Arc::new(open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
     let cache = Arc::new(TicketKeyOwnerCache::<NativeMlDsa65SigningKey>::new());
-    sync_org_floor_from_ledger(org_store.as_ref(), &ledger, &clock, ids.as_ref())
-        .await
-        .expect("sync");
 
     let staged = stage_ticket_signing_key(
         org_store.as_ref(),
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         keks.as_ref(),
@@ -614,18 +634,25 @@ async fn v7_f8_atomic_lifecycle_fault_rollback_on_reopen_and_single_read_snapsho
     let org = org_id("04");
     let keks = Arc::new(kek_doc());
 
-    let ledger = NativeKekLedger::open_under_root(root.path(), clock_arc, ids.clone());
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
     {
-        let store = open_tokio_org_store(root.path(), &org);
-        sync_org_floor_from_ledger(&store, &ledger, &clock, ids.as_ref())
-            .await
-            .expect("sync");
+        let store = open_tokio_org_store(
+            root.path(),
+            &org,
+            ledger.clone(),
+            clock_arc.clone(),
+            ids.clone(),
+        );
 
         // F8 fault injection on stage log append -> rolls back entire tx.
         assert_eq!(
             stage_ticket_signing_key_with_fault(
                 &store,
-                &ledger,
+                ledger.as_ref(),
                 &NativeMlDsa65,
                 &NativeSeedKeyWrap,
                 keks.as_ref(),
@@ -642,7 +669,13 @@ async fn v7_f8_atomic_lifecycle_fault_rollback_on_reopen_and_single_read_snapsho
     }
 
     // Reopen from disk and confirm zero partial write on stage fault.
-    let store = Arc::new(open_tokio_org_store(root.path(), &org));
+    let store = Arc::new(open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
     let keys_after_fault = store
         .read(Statement {
             sql: "SELECT COUNT(*) FROM ticket_signing_keys",
@@ -666,7 +699,7 @@ async fn v7_f8_atomic_lifecycle_fault_rollback_on_reopen_and_single_read_snapsho
     // Now stage kid1 cleanly, inject fault on activate, verify zero partial write on reopen.
     let staged1 = stage_ticket_signing_key(
         store.as_ref(),
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         keks.as_ref(),
@@ -708,7 +741,13 @@ async fn v7_f8_atomic_lifecycle_fault_rollback_on_reopen_and_single_read_snapsho
     store.close().await;
 
     // Reopen and confirm kid1 is still 'staged' at generation 1 with only 1 log entry.
-    let store = Arc::new(open_tokio_org_store(root.path(), &org));
+    let store = Arc::new(open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
     let row = store
         .read(Statement {
             sql: "SELECT lifecycle, lifecycle_generation FROM ticket_signing_keys WHERE id = ?",
@@ -732,7 +771,7 @@ async fn v7_f8_atomic_lifecycle_fault_rollback_on_reopen_and_single_read_snapsho
     // reflects kid_before and NOT kid_after!
     let staged_before = stage_ticket_signing_key(
         store.as_ref(),
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         keks.as_ref(),
@@ -769,7 +808,7 @@ async fn v7_f8_atomic_lifecycle_fault_rollback_on_reopen_and_single_read_snapsho
     read_done_rx.await.expect("snapshot SQL read completed");
     let staged_after = stage_ticket_signing_key(
         store.as_ref(),
-        &ledger,
+        ledger.as_ref(),
         &NativeMlDsa65,
         &NativeSeedKeyWrap,
         keks.as_ref(),
@@ -813,5 +852,147 @@ async fn v7_f8_atomic_lifecycle_fault_rollback_on_reopen_and_single_read_snapsho
     assert!(snap2.key_set.get(kid_after_typed).is_some());
 
     store.close().await;
+    ledger.close().await;
+}
+
+#[tokio::test]
+async fn v7_phase3_release_contention_samples_clock_inside_serialized_transaction() {
+    use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, StatementBatch};
+
+    let root = TempDir::new().expect("tempdir");
+    fs::create_dir_all(root.path().join("central")).expect("mkdir");
+    let clock = HeldClock::new(BASE_MS);
+    let ids = Arc::new(ClockIds::new(clock.clone()));
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let org = org_id("05");
+    let keks = Arc::new(kek_doc());
+
+    let ledger = Arc::new(NativeKekLedger::open_under_root(
+        root.path(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
+    let org_store = Arc::new(open_tokio_org_store(
+        root.path(),
+        &org,
+        ledger.clone(),
+        clock_arc.clone(),
+        ids.clone(),
+    ));
+    let cache = Arc::new(TicketKeyOwnerCache::<NativeMlDsa65SigningKey>::new());
+
+    let staged = stage_ticket_signing_key(
+        org_store.as_ref(),
+        ledger.as_ref(),
+        &NativeMlDsa65,
+        &NativeSeedKeyWrap,
+        keks.as_ref(),
+        &org,
+        &clock,
+        ids.as_ref(),
+    )
+    .await
+    .expect("stage");
+    let t0 = clock.advance(STAGE_INTERVAL_MS);
+    activate_ticket_signing_key(org_store.as_ref(), &org, &staged.kid, &clock, ids.as_ref())
+        .await
+        .expect("activate");
+
+    // 1. Contention + positive control: Phase 3 enters while clock == expires_at - 60_000 (valid!),
+    //    blocks on ObjectStorage::batch_order behind a held BEGIN IMMEDIATE transaction.
+    //    Advancing clock +1 ms while queued -> IssuanceExpired; keeping exact 60_000 -> succeeds.
+    let expires_at = t0 + 180_000;
+    let claims = sample_claims(t0, expires_at);
+    for (advance_by_ms, expect_ok) in [(1i64, false), (0i64, true)] {
+        clock.set(t0);
+        let (signed_tx, signed_rx) = oneshot::channel::<()>();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let issue_task = {
+            let (store, cache, keks, org, clock, ids, claims) = (
+                org_store.clone(),
+                cache.clone(),
+                keks.clone(),
+                org.clone(),
+                clock.clone(),
+                ids.clone(),
+                claims.clone(),
+            );
+            tokio::spawn(async move {
+                issue_workspace_capability_ticket_with_hooks(
+                    store.as_ref(),
+                    Some(cache.as_ref()),
+                    &NativeMlDsa65,
+                    &NativeSeedKeyWrap,
+                    keks.as_ref(),
+                    &org,
+                    &claims,
+                    &clock,
+                    ids.as_ref(),
+                    async {},
+                    async move {
+                        let _ = signed_tx.send(());
+                        let _ = release_rx.await;
+                    },
+                )
+                .await
+            })
+        };
+        signed_rx.await.expect("Phase 2 signed");
+
+        // Set clock to exact valid boundary (60_000 ms remaining) BEFORE Phase 3 enters.
+        clock.set(expires_at - MIN_ISSUANCE_REMAINING_MS);
+
+        // Hold ObjectStorage's serialized batch_order + BEGIN IMMEDIATE transaction open.
+        let mut held = org_store.hold_before_store_commit();
+        let contender = {
+            let store = org_store.clone();
+            let kid = staged.kid.clone();
+            tokio::spawn(async move {
+                store
+                    .run_batch(StatementBatch {
+                        statements: vec![GuardedStatement {
+                            statement: Statement {
+                                sql: "UPDATE ticket_signing_keys SET updated_at = updated_at WHERE id = ?",
+                                args: vec![SqlValue::Text(kid)],
+                            },
+                            expect: RowExpectation::Exactly(1),
+                        }],
+                        alarm: AlarmUpdate::Unchanged,
+                    })
+                    .await
+            })
+        };
+        held.until_held().await;
+
+        // Release Phase 2->3 hook so Phase 3 calls run_serialized and queues on batch_order.
+        let _ = release_tx.send(());
+        org_store.until_batch_waiting().await;
+
+        if advance_by_ms != 0 {
+            clock.set(expires_at - MIN_ISSUANCE_REMAINING_MS + advance_by_ms);
+        }
+        held.release();
+        contender
+            .await
+            .expect("contender joined")
+            .expect("contender committed");
+
+        let res = issue_task.await.expect("issue joined");
+        if expect_ok {
+            assert_eq!(
+                res.expect("exact 60s remaining after contention succeeds")
+                    .kid,
+                staged.kid
+            );
+        } else {
+            assert_eq!(
+                res.unwrap_err(),
+                TicketKeyCustodyError::IssuanceExpired,
+                "Phase 3 must sample injected clock inside serialized transaction after contention"
+            );
+        }
+    }
+
+    org_store.close().await;
     ledger.close().await;
 }
