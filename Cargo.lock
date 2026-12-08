@@ -6486,6 +6486,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "switchboard-session-payloads",
  "thiserror 2.0.18",
  "workspace-ids",
 ]
@@ -6522,6 +6523,16 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "workspace-ids",
+]
+
+[[package]]
+name = "switchboard-session-ports"
+version = "0.1.194"
+dependencies = [
+ "switchboard-session-calls",
+ "switchboard-session-payloads",
+ "thiserror 2.0.18",
  "workspace-ids",
 ]
 

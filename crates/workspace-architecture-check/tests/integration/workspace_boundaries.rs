@@ -168,9 +168,22 @@ pub(super) const ENGINE_EDGES: &[&str] = &[
     "workspace-model",
 ];
 
-pub(super) const SESSION_READ_CRATES: [(&str, &[&str]); 2] = [
+/// The three types-only session read crates and the one acyclic chain they form:
+/// `workspace-ids` <- payloads <- calls <- ports (mac-cutover R43, V12).
+pub(super) const SESSION_READ_CRATES: [(&str, &[&str]); 3] = [
     ("switchboard-session-payloads", &["workspace-ids"]),
-    ("switchboard-session-calls", &["workspace-ids"]),
+    (
+        "switchboard-session-calls",
+        &["workspace-ids", "switchboard-session-payloads"],
+    ),
+    (
+        "switchboard-session-ports",
+        &[
+            "workspace-ids",
+            "switchboard-session-payloads",
+            "switchboard-session-calls",
+        ],
+    ),
 ];
 
 const APPROVAL_HOLDER: (&str, &[&str]) = (
@@ -540,3 +553,7 @@ mod approval_holder_dependency_tests;
 #[cfg(test)]
 #[path = "session_read_dependency_test.rs"]
 mod session_read_dependency_tests;
+
+#[cfg(test)]
+#[path = "session_read_policy.rs"]
+mod session_read_policy;

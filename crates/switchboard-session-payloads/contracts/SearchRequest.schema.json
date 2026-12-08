@@ -1,0 +1,101 @@
+{
+  "$defs": {
+    "MachineId": {
+      "description": "The Router install's durable identity, shared with central.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "ReadContractVersion": {
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "SearchResultId": {
+      "description": "One Router-held, short-lived search result set a reader pages through.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "SearchSelector": {
+      "description": "A new search, or the next page of a result set the Router still holds.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "words",
+              "type": "string"
+            },
+            "words": {
+              "$ref": "#/$defs/SearchWords"
+            }
+          },
+          "required": [
+            "kind",
+            "words"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fromHit": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "next",
+              "type": "string"
+            },
+            "resultId": {
+              "$ref": "#/$defs/SearchResultId"
+            }
+          },
+          "required": [
+            "kind",
+            "resultId",
+            "fromHit"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SearchWords": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "^[^\\u0000]+$",
+      "type": "string",
+      "x-maxUtf8Bytes": 4096
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The caller's search over the sessions it may read on one machine.",
+  "properties": {
+    "limit": {
+      "description": "The most hits this page may hold.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "machineId": {
+      "$ref": "#/$defs/MachineId"
+    },
+    "readVersion": {
+      "$ref": "#/$defs/ReadContractVersion"
+    },
+    "selector": {
+      "$ref": "#/$defs/SearchSelector"
+    }
+  },
+  "required": [
+    "machineId",
+    "selector",
+    "limit",
+    "readVersion"
+  ],
+  "title": "SearchRequest",
+  "type": "object"
+}

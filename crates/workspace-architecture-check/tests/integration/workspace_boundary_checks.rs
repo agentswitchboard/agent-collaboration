@@ -281,10 +281,9 @@ pub(in super::super) fn check_declared_session_read_edges(
                 && dependency.path.is_none();
             let allowed: &[&str] = match (kind, workspace_edge, registry_edge) {
                 (DependencyKind::Normal, true, false) => allowed_workspace,
-                (DependencyKind::Normal, false, true) if owner == "switchboard-session-calls" => {
-                    &["serde", "schemars", "thiserror"]
+                (DependencyKind::Normal, false, true) => {
+                    allowed_session_read_normal_dependencies(owner)
                 }
-                (DependencyKind::Normal, false, true) => &["serde", "schemars", "serde_json"],
                 (DependencyKind::Dev, false, true) => allowed_session_read_dev_dependencies(owner),
                 _ => &[],
             };
@@ -310,11 +309,21 @@ pub(in super::super) fn check_declared_session_read_edges(
     Ok(())
 }
 
+// Only the payloads crate reads raw JSON in production; only it validates schemas in tests.
+fn allowed_session_read_normal_dependencies(owner: &str) -> &'static [&'static str] {
+    match owner {
+        "switchboard-session-payloads" => &["serde", "schemars", "serde_json"],
+        "switchboard-session-calls" => &["serde", "schemars", "thiserror"],
+        "switchboard-session-ports" => &["thiserror"],
+        _ => &[],
+    }
+}
+
 fn allowed_session_read_dev_dependencies(owner: &str) -> &'static [&'static str] {
-    if owner == "switchboard-session-calls" {
-        &["serde_json", "serde_path_to_error", "hegeltest"]
-    } else {
-        &["serde_json", "serde_path_to_error", "jsonschema"]
+    match owner {
+        "switchboard-session-payloads" => &["serde_json", "serde_path_to_error", "jsonschema"],
+        "switchboard-session-calls" => &["serde_json", "serde_path_to_error", "hegeltest"],
+        _ => &[],
     }
 }
 

@@ -30,11 +30,42 @@ fn parse_decimal(value: &str) -> Result<u64, DecimalPositionError> {
     value.parse().map_err(|_| DecimalPositionError::OutOfRange)
 }
 
+// The schema accepts exactly the texts the reader accepts: canonical decimal digits of a u64.
+// Same construction as `switchboard-session-payloads`' `DecimalCount`, whose builder is private.
+fn canonical_u64_decimal_pattern() -> String {
+    let maximum = u64::MAX.to_string();
+    // All shorter canonical values fit; full-length alternatives either equal
+    // the maximum or first differ at a digit that is smaller.
+    let mut alternatives = vec![
+        "0".to_owned(),
+        format!("[1-9][0-9]{{0,{}}}", maximum.len() - 2),
+    ];
+    let mut prefix = String::new();
+    for (index, ceiling) in maximum.bytes().enumerate() {
+        let floor = if index == 0 { b'1' } else { b'0' };
+        if ceiling > floor {
+            let lower = char::from(floor);
+            let upper = char::from(ceiling - 1);
+            let digit = if lower == upper {
+                lower.to_string()
+            } else {
+                format!("[{lower}-{upper}]")
+            };
+            let remaining = maximum.len() - index - 1;
+            alternatives.push(format!("{prefix}{digit}[0-9]{{{remaining}}}"));
+        }
+        prefix.push(char::from(ceiling));
+    }
+    alternatives.push(maximum);
+    format!(r"^(?:{})$(?![\s\S])", alternatives.join("|"))
+}
+
 macro_rules! decimal_position_number {
     ($(#[$attribute:meta])* $name:ident) => {
         $(#[$attribute])*
         #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, schemars::JsonSchema)]
         #[serde(try_from = "String", into = "String")]
+        #[schemars(extend("pattern" = canonical_u64_decimal_pattern(), "maxLength" = 20))]
         pub struct $name(u64);
 
         impl $name {

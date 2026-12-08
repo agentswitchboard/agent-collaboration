@@ -1,11 +1,43 @@
-//! Private call and position types for the session watch protocol.
+//! Private call, reply, ending and position types for the session read calls: inspect, page,
+//! follow, search and waiting approvals, beside the admitted load.
 
+mod follow_call;
 mod frame_ordinal;
+mod inspect_call;
 mod object_reader;
+mod page_call;
 mod position_number;
+mod read_contract_version;
+mod read_endings;
+mod search_call;
+mod session_position;
+mod waiting_approvals_call;
 
+pub use follow_call::{FollowEnd, FollowFrame, FollowRequest, FollowStart};
 pub use frame_ordinal::{FrameOrdinal, FrameOrdinalError, FrameOrdinalExhausted};
+pub use inspect_call::{InspectBody, InspectRequest, InspectResponse, SessionReadiness};
+pub use page_call::{
+    HitMatch, PageBody, PageBodyError, PageEdge, PageRequest, PageResponse, PageSelector,
+    SearchHitRef,
+};
 pub use position_number::{DecimalPositionError, HistoryEpoch, IssuedPosition};
+pub use read_contract_version::{ReadContractVersion, ReadContractVersionError};
+pub use read_endings::{
+    AuthorizedSessionEnding, MachineReadEnding, SessionCallResponse, SessionReadEnding,
+    SessionTargetError, StartAgainReason, UnavailableReason, WaitingPromptSummary,
+};
+pub use search_call::{
+    SearchBody, SearchHit, SearchMatchedField, SearchNext, SearchRequest, SearchResponse,
+    SearchSelector, SearchWords, SearchWordsError,
+};
+pub use session_position::SessionPosition;
+pub use waiting_approvals_call::{
+    AuthorityWaitingList, ObservedWait, ObservedWaitRequest, WaitingApprovalsBody,
+    WaitingApprovalsRequest, WaitingApprovalsResponse,
+};
+
+/// The reply to a load request or load query.
+pub type LoadResponse = SessionCallResponse<switchboard_session_payloads::LoadBody>;
 
 use object_reader::deserialize_object;
 use serde::{Deserialize, Deserializer, Serialize};

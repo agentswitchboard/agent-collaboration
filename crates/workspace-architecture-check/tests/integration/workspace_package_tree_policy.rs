@@ -216,7 +216,13 @@ fn check_session_read_tree_features(
         "schemars" => &["default", "derive", "schemars_derive", "std"],
         "serde" => &["alloc", "default", "derive", "serde_derive", "std"],
         "thiserror" => &["default", "std"],
-        name if name == root => &[],
+        // A read crate reached from another arrives without features, `test-support` included.
+        name if SESSION_READ_CRATES
+            .iter()
+            .any(|(read_crate, _)| *read_crate == name) =>
+        {
+            &[]
+        }
         name if name == "specta" || name.starts_with("specta-") => {
             return Err(format!("BD1: {root} reaches schema export package {dependency}").into());
         }
