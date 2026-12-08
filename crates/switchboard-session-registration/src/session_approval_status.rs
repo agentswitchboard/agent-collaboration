@@ -4,6 +4,7 @@
 //! approvals as it stands now, so `codex-router session` can show the owner's
 //! Switchboard link and wait for the decision. Central answers; the Mac only
 //! reports, and nothing here uses an approval.
+use central_link_protocol::person_link_rpc::{JoinNote, JoinRequestState};
 use central_link_protocol::person_link_rpc::{SessionActionApprovalRecord, SessionApprovalKind};
 use central_link_protocol::session_action_approval_rpc::{
     SessionActionApprovalOp, SessionActionApprovalRefusal, SessionActionApprovalReply,
@@ -12,7 +13,6 @@ use central_link_protocol::session_action_approval_rpc::{
 use router_clock::ClockInstant;
 use switchboard_message_system::{CentralWorkOutcome, CentralWorkPort};
 use workspace_ids::{CentralSessionId, RequestId, SessionApprovalId, WorkspaceId};
-use workspace_model::workspace_membership::{JoinNote, JoinRequestState};
 
 use crate::full_access_approval::{FullAccessApprovalRefusal, FullAccessRequest};
 

@@ -16,7 +16,8 @@ use fleet_identity_protocol::{
 };
 use switchboard_message_system::{CentralWorkOutcome, RegisteredWorkLink};
 use workspace_ids::{CentralSessionId, RequestId, SessionApprovalId, WorkspaceId};
-use workspace_model::Timestamp;
+/// Central's instants, as its approval records carry them.
+type Timestamp = chrono::DateTime<chrono::Utc>;
 
 use super::{
     InteractiveAdmissionFailure, InteractiveAdmissionRequest, InteractiveSessionCredentials,

@@ -71,6 +71,11 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use workspace_ids::{RequestId, WorkspaceId};
 use workspace_model::Description;
+/// The approval states, resolutions and notes the session approval and join
+/// request records carry, so a reader of those records needs only this crate.
+pub use workspace_model::workspace_membership::{
+    JoinNote, JoinRequestResolution, JoinRequestState,
+};
 pub use workspace_model::{PostText, ResourceName};
 
 pub const PERSON_WORKSPACE_PAGE_LIMIT: u16 = 100;

@@ -26,7 +26,6 @@ thiserror.workspace = true
 tokio-util.workspace = true
 uuid.workspace = true
 workspace-ids.workspace = true
-workspace-model.workspace = true
 
 [lints]
 workspace = true

@@ -2,9 +2,9 @@
 //! approved approval that was used is `used`, never `approved`, so a waiting
 //! operator never acts on a spent approval.
 use super::{SessionApprovalAction, SessionApprovalStanding, SessionApprovalSummary};
+use central_link_protocol::person_link_rpc::{JoinRequestResolution, JoinRequestState};
 use central_link_protocol::person_link_rpc::{SessionActionApprovalRecord, SessionApprovalSubject};
 use fleet_identity_protocol::HarnessKind;
-use workspace_model::workspace_membership::{JoinRequestResolution, JoinRequestState};
 
 const AT: &str = "2030-03-17T17:46:40.000Z";
 const LATER: &str = "2030-03-17T18:01:40.000Z";

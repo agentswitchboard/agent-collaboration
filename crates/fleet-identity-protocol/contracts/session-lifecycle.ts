@@ -185,8 +185,10 @@ export type SessionCreateGrant = string;
 export type SessionCreator = { kind: "session"; sessionId: CentralSessionId; presented: PresentedSessionSecret } | { kind: "routerOperator" } | { kind: "centralGrant"; grant: SessionCreateGrant } |
 /**
  *  A directly opened interactive chat its Mac's owner approved
- *  (`session_admission`, D119). Initial registration only; Central
- *  uses the approval once, in the registration's own transaction.
+ *  (`session_admission`, D119). An initial registration uses the
+ *  approval once, in the registration's own transaction; a
+ *  crash-recovery registration (D95) of the session it created may
+ *  name it again to rotate a never-confirmed secret.
  */
 { kind: "sessionAdmissionApproval"; approvalId: SessionApprovalId };
 
