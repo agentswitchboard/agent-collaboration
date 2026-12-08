@@ -597,24 +597,30 @@ async fn a_follows_pending_or_queued_ending_after_an_advance_is_refused() {
     let held = rig.gate.release_hold().hold().await;
     let cut_off_a = spawn_next_frame(cut_off_a);
     let cut_off_b = spawn_next_frame(cut_off_b);
-    // Both addressed cut-offs are held at the barrier before A's advance. A consumer that
-    // answered without waiting there bypassed the release check: fail, do not hang.
-    loop {
+    // Both addressed cut-offs are held at the barrier before A's advance. Within a bounded
+    // number of scheduler turns (no clock is read), each consumer is either held there or has
+    // answered: one that answered bypassed the release check, and one that is neither stalled
+    // before release. Either fails here instead of hanging.
+    const BARRIER_TURNS: usize = 1_000;
+    let mut held_and_answered = (0, 0);
+    for _ in 0..BARRIER_TURNS {
         let waiting = rig.gate.release_hold().waiting();
         let answered = [&cut_off_a, &cut_off_b]
             .into_iter()
             .filter(|consumer| consumer.is_finished())
             .count();
+        held_and_answered = (waiting, answered);
         if waiting + answered >= 2 {
-            assert_eq!(
-                (waiting, answered),
-                (2, 0),
-                "both queued cut-off endings wait at the release barrier before the advance"
-            );
             break;
         }
         tokio::task::yield_now().await;
     }
+    assert_eq!(
+        held_and_answered,
+        (2, 0),
+        "(held at the release barrier, answered) after at most {BARRIER_TURNS} turns: both \
+         queued cut-off endings wait at the barrier before the advance"
+    );
     rig.gate.advance_workspace_auth_epoch(&person(2), &a, 2);
     drop(held);
 
