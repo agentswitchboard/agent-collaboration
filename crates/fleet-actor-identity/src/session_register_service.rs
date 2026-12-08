@@ -199,6 +199,10 @@ where
             .by_claimed_address(&caller.machine_id, &request.agent_session_id)
             .await?;
         let enrollment_end = self.enrollment_end_of(&prior).await?;
+        // Only a register that writes a new session stores its title; a
+        // crash-recovery rotation leaves the stored title and its sequence.
+        let writes_new_session = matches!(prior, SessionState::Missing);
+        let title = request.title;
         let launch = SessionLaunch {
             session_id: CentralSessionId::try_from(context.ids.next_id().to_string())
                 .map_err(|_| SessionServiceError::InvalidSessionId)?,
@@ -225,6 +229,18 @@ where
         let SessionReceipt::Register(reply) = receipt else {
             return Err(corrupt("actor_machine_sessions.register_receipt").into());
         };
+        if let (
+            true,
+            Some(title),
+            RegisterFleetSessionReply::Registered {
+                central_session_id, ..
+            },
+        ) = (writes_new_session, &title, &reply)
+        {
+            self.repository
+                .record_registered_title(central_session_id, title, context.now)
+                .await?;
+        }
         // The creator's secret is used only by a register that wrote the new
         // session, and is confirmed in that same transaction (F9). A refused,
         // duplicate or ended-address register writes nothing.

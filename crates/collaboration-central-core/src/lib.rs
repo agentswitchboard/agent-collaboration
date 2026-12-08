@@ -171,6 +171,7 @@ mod signin_wire_export_test;
 
 pub mod central_link_gate;
 mod person_link_admission;
+mod person_session_reads;
 pub use central_person_link::{
     PersonClientType, PersonConnectionRegistry, PersonConnectionState, PersonRevision,
     PersonSocketAttachment,

@@ -76,6 +76,7 @@ impl ProviderSessionRegistration {
             } else {
                 RegisterMode::CrashRecovery {}
             },
+            title: None,
         };
         let mut sending_link = link.clone();
         let reply = loop {

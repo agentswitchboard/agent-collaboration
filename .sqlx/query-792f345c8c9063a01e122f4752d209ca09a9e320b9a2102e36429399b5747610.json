@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT title, title_seq FROM actor_machine_sessions WHERE central_session_id=?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "title",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "title_seq",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "actor_machine_sessions",
+            "name": "title_seq"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "792f345c8c9063a01e122f4752d209ca09a9e320b9a2102e36429399b5747610"
+}

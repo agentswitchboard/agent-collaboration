@@ -529,6 +529,7 @@ async fn live_parent_on_mac_a_creates_remote_delegate_on_mac_b_and_enforces_secu
                     grant: SessionCreateGrant::from_bytes(&[0xEE; 32]),
                 },
                 mode: RegisterMode::Initial {},
+                title: None,
             },
             stack.clock.monotonic_now().after(Duration::from_secs(5)),
         )

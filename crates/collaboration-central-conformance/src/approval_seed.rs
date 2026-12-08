@@ -58,6 +58,7 @@ pub async fn create_bound(
             session_kind,
             creator,
             mode: RegisterMode::Initial {},
+            title: None,
         },
     )
     .await?;

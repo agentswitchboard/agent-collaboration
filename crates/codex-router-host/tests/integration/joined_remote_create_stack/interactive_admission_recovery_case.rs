@@ -63,6 +63,7 @@ async fn a_lost_approved_registration_recovers_with_the_same_approval_and_admits
                     approval_id: approval_id.parse().unwrap(),
                 },
                 mode: RegisterMode::Initial {},
+                title: None,
             },
             stack.clock.monotonic_now().after(Duration::from_secs(30)),
         )

@@ -337,6 +337,7 @@ impl InFlight<'_> {
                     grant: execute.body.grant.clone(),
                 },
                 mode: RegisterMode::Initial {},
+                title: None,
             },
             key + 6,
         )

@@ -1,0 +1,120 @@
+//! Checked statements for a session's projected title (R57): the title a
+//! registration names, the stored title and its sequence, and an ordered
+//! update fenced on the session's current attachment.
+use central_engine_model::EngineTime;
+use central_storage::StoreFailure;
+use fleet_identity_protocol::{SessionTitle, TitleSequence, UpdateSessionTitle};
+use fleet_lent_transaction::CentralTransaction;
+use fleet_machine_login::link_authority::ValidatedMachineConnection;
+use fleet_runtime_ports::{stored_values::format_utc_millis, workspace_decode_error::corrupt};
+use sqlx_core::{
+    arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
+    encode::Encode, query::query, query_as::query_as, types::Type,
+};
+use workspace_ids::CentralSessionId;
+
+use super::{SessionRepository, require_one, store_error};
+
+/// A session's stored title and the sequence it was stored at.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct StoredSessionTitle {
+    pub(crate) title: Option<SessionTitle>,
+    pub(crate) title_seq: TitleSequence,
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredTitleRow {
+    title: Option<String>,
+    title_seq: i64,
+}
+
+impl StoredTitleRow {
+    fn decode(self) -> Result<StoredSessionTitle, StoreFailure> {
+        Ok(StoredSessionTitle {
+            title: self
+                .title
+                .map(SessionTitle::try_from)
+                .transpose()
+                .map_err(|_| corrupt("actor_machine_sessions.title"))?,
+            title_seq: TitleSequence::try_from(self.title_seq)
+                .map_err(|_| corrupt("actor_machine_sessions.title_seq"))?,
+        })
+    }
+}
+
+impl<Transaction: CentralTransaction> SessionRepository<'_, Transaction>
+where
+    <Transaction::Database as Database>::Arguments: IntoArguments<Transaction::Database>,
+    String: Type<Transaction::Database>
+        + for<'q> Encode<'q, Transaction::Database>
+        + for<'r> Decode<'r, Transaction::Database>,
+    Option<String>: Type<Transaction::Database>
+        + for<'q> Encode<'q, Transaction::Database>
+        + for<'r> Decode<'r, Transaction::Database>,
+    i64: Type<Transaction::Database>
+        + for<'q> Encode<'q, Transaction::Database>
+        + for<'r> Decode<'r, Transaction::Database>,
+    for<'r> &'r str: ColumnIndex<<Transaction::Database as Database>::Row>,
+{
+    /// The stored title of a session, by its central id alone.
+    pub(crate) async fn session_title(
+        &mut self,
+        session: &CentralSessionId,
+    ) -> Result<Option<StoredSessionTitle>, StoreFailure> {
+        let session_id = session.as_str().to_owned();
+        #[cfg(all(test, not(target_arch = "wasm32")))]
+        let _ = sqlx::query_file_as!(
+            StoredTitleRow,
+            "src/queries/read_session_title.sql",
+            session_id
+        );
+        query_as::<_, StoredTitleRow>(include_str!("queries/read_session_title.sql"))
+            .bind(session_id)
+            .fetch_optional(self.tx.executor())
+            .await
+            .map_err(store_error)?
+            .map(StoredTitleRow::decode)
+            .transpose()
+    }
+
+    /// Store the title a registration named with the session it just wrote,
+    /// at sequence 0 on its first attachment.
+    pub(crate) async fn record_registered_title(
+        &mut self,
+        session: &CentralSessionId,
+        title: &SessionTitle,
+        now: EngineTime,
+    ) -> Result<(), StoreFailure> {
+        change_one!(
+            self.tx,
+            "src/queries/record_registered_session_title.sql",
+            title.as_str().to_owned(),
+            format_utc_millis(now),
+            session.as_str().to_owned()
+        )
+    }
+
+    /// Store an ordered title update. The statement changes the row only on
+    /// the caller's current attachment, while the session is active, and when
+    /// the update is numbered after the stored title; anything else changes no
+    /// row and fails the transaction.
+    pub(crate) async fn update_title(
+        &mut self,
+        connection: &ValidatedMachineConnection,
+        update: &UpdateSessionTitle,
+        now: EngineTime,
+    ) -> Result<(), StoreFailure> {
+        change_one!(
+            self.tx,
+            "src/queries/update_session_title.sql",
+            update.title.as_str().to_owned(),
+            update.title_seq.as_i64(),
+            format_utc_millis(now),
+            update.session_id.as_str().to_owned(),
+            connection.machine_id().as_str().to_owned(),
+            connection.enrollment_id().as_str().to_owned(),
+            update.attachment_generation.as_i64(),
+            update.title_seq.as_i64()
+        )
+    }
+}

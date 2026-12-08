@@ -17,6 +17,7 @@ use crate::{
     session_create_rpc::CreateSessionRpc,
     session_lifecycle_rpc::{
         EndFleetSessionRpc, EndedSessionsSinceRpc, ReattachSessionRpc, RegisterFleetSessionRpc,
+        UpdateSessionTitleRpc,
     },
     wake_rpc::{WaitWakeFirstFireRpc, WakeCommandRpc},
 };
@@ -155,6 +156,7 @@ mac_work_calls! {
     RegisterFleetSession(RegisterFleetSessionRpc, CorrelatedCheck),
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
     EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
+    UpdateSessionTitle(UpdateSessionTitleRpc, IndependentCheck),
     CreateSession(CreateSessionRpc, IndependentCheck),
     ReattachSession(ReattachSessionRpc, CorrelatedCheck),
     WakeCommand(WakeCommandRpc, CorrelatedCheck),
@@ -192,6 +194,9 @@ impl MacReplyExpectation {
             }
             CentralCall::EndedSessionsSince(request) => {
                 Check::EndedSessionsSince(IndependentCheck::from_request(request))
+            }
+            CentralCall::UpdateSessionTitle(request) => {
+                Check::UpdateSessionTitle(IndependentCheck::from_request(request))
             }
             CentralCall::CreateSession(request) => {
                 Check::CreateSession(IndependentCheck::from_request(request))
@@ -235,6 +240,7 @@ impl MacReplyExpectation {
             | CentralCall::WorkspaceJoinRequest(_)
             | CentralCall::UpdateOrgWorkspaceSettings(_)
             | CentralCall::PersonSessionApproval(_)
+            | CentralCall::ListPersonSessions(_)
             | CentralCall::AuthorizeSessionReattachment(_) => {
                 return Err(NonMacWorkCall::Person);
             }

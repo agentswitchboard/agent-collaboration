@@ -20,6 +20,7 @@ use collaboration_central_conformance::{
         owner_membership_fencing::run_owner_membership_fencing,
         parent_approval_move::run_parent_approval_three_route_move,
         person_create_fencing::run_person_create_session_fencing,
+        person_session_list::run_person_session_list_parity_and_revocation,
         post_issuance_standing::run_post_issuance_standing_changes,
         removed_manager_refusals::run_removed_manager_write_refusals,
         starting_schedule_and_backlog::{
@@ -384,6 +385,15 @@ async fn tokio_person_create_session_fencing() -> Result<()> {
 async fn tokio_portable_session_post_issuance_standing_changes() -> Result<()> {
     let mut fixture = TokioPortableFixture::start().await?;
     let outcome = run_post_issuance_standing_changes(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+/// `sessions/DEL-22` V21 on Tokio.
+#[tokio::test]
+async fn tokio_person_session_list_parity_and_revocation() -> Result<()> {
+    let mut fixture = TokioPortableFixture::start().await?;
+    let outcome = run_person_session_list_parity_and_revocation(&mut fixture).await;
     fixture.close().await?;
     outcome
 }

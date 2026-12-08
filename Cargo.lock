@@ -6537,11 +6537,13 @@ dependencies = [
 name = "switchboard-session-registration"
 version = "0.1.194"
 dependencies = [
+ "central-engine-test-support",
  "central-link-protocol",
  "chrono",
  "codex-router-secret-store",
  "collaboration-protocol",
  "fleet-identity-protocol",
+ "hegeltest",
  "router-clock",
  "serde",
  "switchboard-approval-custody",

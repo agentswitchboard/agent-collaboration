@@ -609,6 +609,7 @@ pub async fn run_authority_recovery_and_reopen(
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},
+                title: None,
             },
             0xd154,
         )

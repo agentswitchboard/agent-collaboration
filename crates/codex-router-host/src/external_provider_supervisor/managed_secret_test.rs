@@ -131,6 +131,7 @@ async fn exercise_missing_session_key(carrier: MissingKeyCarrier) {
                 session_kind: SessionKind::Ordinary {},
                 creator: SessionCreator::RouterOperator {},
                 mode: RegisterMode::Initial {},
+                title: None,
             },
             deadline,
         )

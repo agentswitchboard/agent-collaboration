@@ -11,7 +11,8 @@ stored_code! {
         /// Runs the workspace: membership, join requests, machines, bots and
         /// collaborations, and everything an operator can do.
         WorkspaceManager => "workspace_manager",
-        /// Works in the workspace: sessions on its machines, approvals, board and bots.
+        /// Works in the workspace: reads and drives sessions on its machines,
+    /// approvals, board and bots.
         WorkspaceOperator => "workspace_operator",
         /// Reserved (D123): board and Workspace Bot access without machines.
         /// Not assignable in M2b.
@@ -24,8 +25,8 @@ impl WorkspaceRole {
     #[must_use]
     pub const fn permissions(self) -> WorkspacePermissionSet {
         use WorkspacePermission::{
-            ApproveSessionJoin, ApproveToolCalls, ManageWorkspace, UseBoard, UseMachines,
-            UseWorkspaceBots, ViewWorkspace,
+            ApproveSessionJoin, ApproveToolCalls, DriveSessions, ManageWorkspace, ReadSessions,
+            UseBoard, UseMachines, UseWorkspaceBots, ViewWorkspace,
         };
         match self {
             Self::WorkspaceManager => WorkspacePermissionSet::of(&[
@@ -36,6 +37,8 @@ impl WorkspaceRole {
                 ApproveToolCalls,
                 ApproveSessionJoin,
                 ManageWorkspace,
+                ReadSessions,
+                DriveSessions,
             ]),
             Self::WorkspaceOperator => WorkspacePermissionSet::of(&[
                 ViewWorkspace,
@@ -43,6 +46,8 @@ impl WorkspaceRole {
                 UseWorkspaceBots,
                 UseMachines,
                 ApproveToolCalls,
+                ReadSessions,
+                DriveSessions,
             ]),
             Self::WorkspaceMember => {
                 WorkspacePermissionSet::of(&[ViewWorkspace, UseBoard, UseWorkspaceBots])
@@ -79,11 +84,18 @@ pub enum WorkspacePermission {
     /// Change membership, decide join requests, allow machines, register bots
     /// and govern collaborations.
     ManageWorkspace,
+    /// List and read the workspace's sessions on machines allowed into it
+    /// (`sessions/R57`). Neither an organization role nor having created a
+    /// session stands in for it.
+    ReadSessions,
+    /// Drive the workspace's sessions on machines allowed into it
+    /// (`sessions/R58`, the person ticket).
+    DriveSessions,
 }
 
 impl WorkspacePermission {
     /// Every permission, in declaration order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::ViewWorkspace,
         Self::UseBoard,
         Self::UseWorkspaceBots,
@@ -91,16 +103,18 @@ impl WorkspacePermission {
         Self::ApproveToolCalls,
         Self::ApproveSessionJoin,
         Self::ManageWorkspace,
+        Self::ReadSessions,
+        Self::DriveSessions,
     ];
 
-    const fn bit(self) -> u8 {
-        1 << (self as u8)
+    const fn bit(self) -> u16 {
+        1 << (self as u16)
     }
 }
 
 /// The permissions one role resolves to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WorkspacePermissionSet(u8);
+pub struct WorkspacePermissionSet(u16);
 
 impl WorkspacePermissionSet {
     const fn of(permissions: &[WorkspacePermission]) -> Self {

@@ -389,6 +389,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             CentralCall::RegisterFleetSession(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::ReattachSession(_)
+                | CentralCall::UpdateSessionTitle(_)
         );
         let apply_turn = if session_mutation
             || matches!(

@@ -264,6 +264,7 @@ async fn register_session(
         session_kind,
         creator,
         mode: RegisterMode::Initial {},
+        title: None,
     };
     let registered = service
         .register(machine, request, context, &mut FixtureSessionSecret(number))

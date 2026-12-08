@@ -385,6 +385,7 @@ pub fn register(agent_session: &str) -> Result<RegisterFleetSession> {
         session_kind: SessionKind::Ordinary {},
         creator: SessionCreator::RouterOperator {},
         mode: RegisterMode::Initial {},
+        title: None,
     })
 }
 

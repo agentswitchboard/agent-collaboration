@@ -6,8 +6,8 @@ use super::{WorkspacePermission as Permission, WorkspaceRole};
 #[test]
 fn each_role_resolves_to_its_designed_permissions() {
     use Permission::{
-        ApproveSessionJoin, ApproveToolCalls, ManageWorkspace, UseBoard, UseMachines,
-        UseWorkspaceBots, ViewWorkspace,
+        ApproveSessionJoin, ApproveToolCalls, DriveSessions, ManageWorkspace, ReadSessions,
+        UseBoard, UseMachines, UseWorkspaceBots, ViewWorkspace,
     };
     let granted = |role: WorkspaceRole| role.permissions().iter().collect::<Vec<_>>();
     assert_eq!(
@@ -21,9 +21,21 @@ fn each_role_resolves_to_its_designed_permissions() {
             UseBoard,
             UseWorkspaceBots,
             UseMachines,
-            ApproveToolCalls
+            ApproveToolCalls,
+            ReadSessions,
+            DriveSessions,
         ]
     );
+    // The reserved member preset works without machines, so it neither reads
+    // nor drives sessions (D123).
+    for permission in [ReadSessions, DriveSessions] {
+        assert!(
+            !WorkspaceRole::WorkspaceMember
+                .permissions()
+                .contains(permission),
+            "{permission:?}"
+        );
+    }
     assert_eq!(
         granted(WorkspaceRole::WorkspaceMember),
         [ViewWorkspace, UseBoard, UseWorkspaceBots]
