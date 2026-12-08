@@ -22,6 +22,8 @@ pub mod approval_provider_scenarios;
 #[cfg(feature = "session-link-test-support")]
 pub mod approval_seed;
 #[cfg(feature = "session-link-test-support")]
+pub mod d99_keep_warm_amendment_scenarios;
+#[cfg(feature = "session-link-test-support")]
 pub mod d99_keep_warm_rpc_scenarios;
 mod machine_allowance_fixture;
 #[cfg(feature = "session-link-test-support")]

@@ -1,10 +1,13 @@
 //! Stored keep-warm overrides on the organization's lent transaction. Every
 //! stored value is decoded strictly: an unknown kind, a cadence on a disabled
 //! row, a missing cadence on an enabled row or an out-of-bounds value is
-//! corrupt, never coerced.
+//! corrupt, never coerced. Harness-wide overrides live in
+//! `keep_warm_overrides`, model-specific ones in `keep_warm_model_overrides`
+//! and each session's own toggle in `keep_warm_session_toggles`.
 use crate::keep_warm::{
     KeepWarmCadence, KeepWarmOverride, KeepWarmPolicy, KeepWarmScope, KeepWarmSubject,
 };
+use crate::keep_warm_model::KeepWarmModelKey;
 use central_engine_model::EngineTime;
 use central_storage::StoreFailure;
 use fleet_identity_protocol::HarnessKind;
@@ -30,36 +33,22 @@ pub(crate) struct StoredKeepWarmRow {
 
 impl StoredKeepWarmRow {
     pub(crate) fn decode(self) -> Result<KeepWarmOverride, StoreFailure> {
-        let scope = match self.scope_kind.as_str() {
-            "org" => KeepWarmScope::Organization(self.scope_id.try_into().map_err(|_| scope_id())?),
-            "workspace" => KeepWarmScope::Workspace(self.scope_id.parse().map_err(|_| scope_id())?),
-            "machine" => KeepWarmScope::Machine(self.scope_id.parse().map_err(|_| scope_id())?),
-            "session" => KeepWarmScope::Session(self.scope_id.try_into().map_err(|_| scope_id())?),
-            _ => return Err(corrupt("keep_warm_overrides.scope_kind")),
-        };
-        let policy = match (self.enabled, self.every_minutes, self.for_hours) {
-            (0, None, None) => KeepWarmPolicy::Disabled,
-            (1, Some(minutes), Some(hours)) => KeepWarmPolicy::Enabled(
-                KeepWarmCadence::new(
-                    u16::try_from(minutes).map_err(|_| cadence())?,
-                    u16::try_from(hours).map_err(|_| cadence())?,
-                )
-                .map_err(|_| cadence())?,
-            ),
-            _ => return Err(cadence()),
-        };
-        let created_at = time(&self.created_at, "keep_warm_overrides.created_at")?;
-        let updated_at = time(&self.updated_at, "keep_warm_overrides.updated_at")?;
-        if updated_at < created_at {
-            return Err(corrupt("keep_warm_overrides.updated_at"));
-        }
+        let table = "keep_warm_overrides";
+        let policy = decode_policy(
+            self.enabled,
+            self.every_minutes,
+            self.for_hours,
+            "keep_warm_overrides.every_minutes",
+        )?;
+        let (created_at, updated_at) = decode_times(&self.created_at, &self.updated_at, table)?;
         Ok(KeepWarmOverride {
             override_id: self
                 .override_id
                 .parse()
                 .map_err(|_| corrupt("keep_warm_overrides.override_id"))?,
-            scope,
-            harness: decode_harness(&self.harness_kind)?,
+            scope: decode_scope(&self.scope_kind, self.scope_id, table)?,
+            harness: decode_harness(&self.harness_kind, "keep_warm_overrides.harness_kind")?,
+            model: None,
             policy,
             created_at,
             updated_at,
@@ -67,12 +56,60 @@ impl StoredKeepWarmRow {
     }
 }
 
-fn scope_id() -> StoreFailure {
-    corrupt("keep_warm_overrides.scope_id")
+/// A stored scope of any width, its id typed for that width.
+pub(crate) fn decode_scope(
+    kind: &str,
+    id: String,
+    table: &str,
+) -> Result<KeepWarmScope, StoreFailure> {
+    let scope_id = || corrupt(&format!("{table}.scope_id"));
+    Ok(match kind {
+        "org" => KeepWarmScope::Organization(id.try_into().map_err(|_| scope_id())?),
+        "workspace" => KeepWarmScope::Workspace(id.parse().map_err(|_| scope_id())?),
+        "machine" => KeepWarmScope::Machine(id.parse().map_err(|_| scope_id())?),
+        "session" => KeepWarmScope::Session(id.try_into().map_err(|_| scope_id())?),
+        _ => return Err(corrupt(&format!("{table}.scope_kind"))),
+    })
 }
 
-fn cadence() -> StoreFailure {
-    corrupt("keep_warm_overrides.every_minutes")
+/// `enabled` with its cadence exactly when it is 1, inside the bounds.
+pub(crate) fn decode_policy(
+    enabled: i64,
+    every_minutes: Option<i64>,
+    for_hours: Option<i64>,
+    column: &str,
+) -> Result<KeepWarmPolicy, StoreFailure> {
+    let cadence = || corrupt(column);
+    match (enabled, every_minutes, for_hours) {
+        (0, None, None) => Ok(KeepWarmPolicy::Disabled),
+        (1, Some(minutes), Some(hours)) => Ok(KeepWarmPolicy::Enabled(
+            KeepWarmCadence::new(
+                u16::try_from(minutes).map_err(|_| cadence())?,
+                u16::try_from(hours).map_err(|_| cadence())?,
+            )
+            .map_err(|_| cadence())?,
+        )),
+        _ => Err(cadence()),
+    }
+}
+
+/// A row's creation and update times, the update never before the creation.
+pub(crate) fn decode_times(
+    created_at: &str,
+    updated_at: &str,
+    table: &str,
+) -> Result<(EngineTime, EngineTime), StoreFailure> {
+    let created = time(created_at, &format!("{table}.created_at"))?;
+    let updated = time(updated_at, &format!("{table}.updated_at"))?;
+    if updated < created {
+        return Err(corrupt(&format!("{table}.updated_at")));
+    }
+    Ok((created, updated))
+}
+
+/// A stored model key is valid only in its normalized form.
+pub(crate) fn decode_model(stored: &str, column: &str) -> Result<KeepWarmModelKey, StoreFailure> {
+    stored.parse().map_err(|_| corrupt(column))
 }
 
 /// A stored time is valid only in Central's supported range and in the one
@@ -103,18 +140,18 @@ pub(crate) fn harness_tag(harness: &HarnessKind) -> &'static str {
     }
 }
 
-fn decode_harness(stored: &str) -> Result<HarnessKind, StoreFailure> {
+pub(crate) fn decode_harness(stored: &str, column: &str) -> Result<HarnessKind, StoreFailure> {
     match stored {
         "codex" => Ok(HarnessKind::Codex),
         "claude" => Ok(HarnessKind::Claude),
         "cursor" => Ok(HarnessKind::Cursor),
         "antigravity" => Ok(HarnessKind::Antigravity),
-        _ => Err(corrupt("keep_warm_overrides.harness_kind")),
+        _ => Err(corrupt(column)),
     }
 }
 
 /// The stored `enabled`, `every_minutes` and `for_hours` of a policy.
-fn policy_columns(policy: KeepWarmPolicy) -> (i64, Option<i64>, Option<i64>) {
+pub(crate) fn policy_columns(policy: KeepWarmPolicy) -> (i64, Option<i64>, Option<i64>) {
     match policy {
         KeepWarmPolicy::Disabled => (0, None, None),
         KeepWarmPolicy::Enabled(cadence) => (
@@ -126,10 +163,10 @@ fn policy_columns(policy: KeepWarmPolicy) -> (i64, Option<i64>, Option<i64>) {
 }
 
 macro_rules! read_rows {
-    ($file:literal $(, $input:expr)* $(,)?) => {{
+    ($row:ident, $file:literal $(, $input:expr)* $(,)?) => {{
         #[cfg(all(test, not(target_arch = "wasm32")))]
-        let _ = sqlx::query_file_as!(StoredKeepWarmRow, $file $(, $input)*);
-        query_as::<_, StoredKeepWarmRow>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))$(.bind($input))*
+        let _ = sqlx::query_file_as!($row, $file $(, $input)*);
+        query_as::<_, $row>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $file)))$(.bind($input))*
     }};
 }
 
@@ -143,8 +180,22 @@ macro_rules! change_rows {
     }};
 }
 
+// Declared after the macros so they share them.
+#[path = "keep_warm_model_store.rs"]
+mod model_rows;
+#[path = "keep_warm_toggle_store.rs"]
+pub(crate) mod toggle_rows;
+
 fn decode_all(rows: Vec<StoredKeepWarmRow>) -> Result<Vec<KeepWarmOverride>, StoreFailure> {
     rows.into_iter().map(StoredKeepWarmRow::decode).collect()
+}
+
+/// Where one override is stored: its scope, harness and model, if any.
+#[derive(Clone, Copy)]
+pub(crate) struct KeepWarmKey<'a> {
+    pub(crate) scope: &'a KeepWarmScope,
+    pub(crate) harness: &'a HarnessKind,
+    pub(crate) model: Option<&'a KeepWarmModelKey>,
 }
 
 pub(crate) struct KeepWarmRepository<'a, Transaction> {
@@ -168,14 +219,17 @@ where
 {
     pub(crate) async fn find(
         &mut self,
-        scope: &KeepWarmScope,
-        harness: &HarnessKind,
+        key: KeepWarmKey<'_>,
     ) -> Result<Option<KeepWarmOverride>, StoreFailure> {
+        if let Some(model) = key.model {
+            return self.find_model(key.scope, key.harness, model).await;
+        }
         read_rows!(
+            StoredKeepWarmRow,
             "src/queries/read_keep_warm_override.sql",
-            scope_kind_tag(scope).to_owned(),
-            scope.id_text().to_owned(),
-            harness_tag(harness).to_owned()
+            scope_kind_tag(key.scope).to_owned(),
+            key.scope.id_text().to_owned(),
+            harness_tag(key.harness).to_owned()
         )
         .fetch_optional(self.tx.executor())
         .await
@@ -185,6 +239,9 @@ where
     }
 
     pub(crate) async fn insert(&mut self, row: &KeepWarmOverride) -> Result<(), StoreFailure> {
+        if let Some(model) = &row.model {
+            return self.insert_model(row, model).await;
+        }
         let (enabled, every_minutes, for_hours) = policy_columns(row.policy);
         let inserted = change_rows!(
             self.tx,
@@ -211,6 +268,9 @@ where
         policy: KeepWarmPolicy,
         updated_at: EngineTime,
     ) -> Result<(), StoreFailure> {
+        if prior.model.is_some() {
+            return self.replace_model_policy(prior, policy, updated_at).await;
+        }
         let (enabled, every_minutes, for_hours) = policy_columns(policy);
         let (prior_enabled, prior_every_minutes, prior_for_hours) = policy_columns(prior.policy);
         let updated = change_rows!(
@@ -230,17 +290,16 @@ where
     }
 
     /// How many rows the delete removed: none or one.
-    pub(crate) async fn delete(
-        &mut self,
-        scope: &KeepWarmScope,
-        harness: &HarnessKind,
-    ) -> Result<u64, StoreFailure> {
+    pub(crate) async fn delete(&mut self, key: KeepWarmKey<'_>) -> Result<u64, StoreFailure> {
+        if let Some(model) = key.model {
+            return self.delete_model(key.scope, key.harness, model).await;
+        }
         let deleted = change_rows!(
             self.tx,
             "src/queries/delete_keep_warm_override.sql",
-            scope_kind_tag(scope).to_owned(),
-            scope.id_text().to_owned(),
-            harness_tag(harness).to_owned()
+            scope_kind_tag(key.scope).to_owned(),
+            key.scope.id_text().to_owned(),
+            harness_tag(key.harness).to_owned()
         );
         if deleted > 1 {
             return Err(corrupt("keep_warm_overrides.scope_id"));
@@ -248,13 +307,15 @@ where
         Ok(deleted)
     }
 
-    /// The overrides at the subject's four scopes for its harness: at most
-    /// four keyed rows, whatever the table holds.
+    /// The overrides at the subject's scopes for its harness: at most four
+    /// harness-wide keyed rows, and, when the subject names its model, at most
+    /// three model-specific keyed rows, whatever the tables hold.
     pub(crate) async fn covering(
         &mut self,
         subject: &KeepWarmSubject,
     ) -> Result<Vec<KeepWarmOverride>, StoreFailure> {
         let rows = read_rows!(
+            StoredKeepWarmRow,
             "src/queries/read_keep_warm_for_subject.sql",
             subject.organization.as_str().to_owned(),
             subject.workspace.as_str().to_owned(),
@@ -265,30 +326,15 @@ where
         .fetch_all(self.tx.executor())
         .await
         .map_err(|_| StoreFailure::Unavailable)?;
-        decode_all(rows)
-    }
-
-    /// Up to `limit` overrides in key order, after `after` when it is given.
-    pub(crate) async fn page(
-        &mut self,
-        after: Option<(&KeepWarmScope, &HarnessKind)>,
-        limit: i64,
-    ) -> Result<Vec<KeepWarmOverride>, StoreFailure> {
-        let rows = read_rows!(
-            "src/queries/list_keep_warm_overrides.sql",
-            after.map(|(scope, _)| scope_kind_tag(scope).to_owned()),
-            after.map(|(scope, _)| scope.id_text().to_owned()),
-            after.map(|(_, harness)| harness_tag(harness).to_owned()),
-            limit
-        )
-        .fetch_all(self.tx.executor())
-        .await
-        .map_err(|_| StoreFailure::Unavailable)?;
-        decode_all(rows)
+        let mut covering = decode_all(rows)?;
+        if let Some(model) = &subject.model {
+            covering.extend(self.covering_model(subject, model).await?);
+        }
+        Ok(covering)
     }
 }
 
-fn require_one(rows: u64) -> Result<(), StoreFailure> {
+pub(crate) fn require_one(rows: u64) -> Result<(), StoreFailure> {
     if rows == 1 {
         Ok(())
     } else {

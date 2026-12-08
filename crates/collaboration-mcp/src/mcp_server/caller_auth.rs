@@ -26,12 +26,11 @@ pub(super) fn authenticated_caller(
 /// Owner-socket-only keep-warm management tools. On `LoopbackTcp`, these are
 /// refused unconditionally with `ownerSocketRequired` before caller admission;
 /// on the `0600` owner Unix socket, the local owner CLI invokes them without an
-/// agent's Hop 1 bearer token.
+/// agent's Hop 1 bearer token. `keep_warm_toggle` is not one of them: a live
+/// session turns its own keep-warm on or off under ordinary caller binding.
 fn is_owner_socket_keep_warm_tool(tool_name: &str) -> bool {
-    matches!(
-        tool_name,
-        "keep_warm_set" | "keep_warm_clear" | "keep_warm_list" | "keep_warm_effective"
-    )
+    switchboard_coordination_ports::keep_warm_tools::KEEP_WARM_OWNER_SOCKET_TOOLS
+        .contains(&tool_name)
 }
 
 /// Enforces caller binding on coordination and workspace tools:

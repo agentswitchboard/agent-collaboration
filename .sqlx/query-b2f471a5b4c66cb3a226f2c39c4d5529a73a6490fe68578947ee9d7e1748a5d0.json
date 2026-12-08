@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE keep_warm_session_toggles SET enabled=?,updated_at=? WHERE session_id=? AND enabled=? AND updated_at=?\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "b2f471a5b4c66cb3a226f2c39c4d5529a73a6490fe68578947ee9d7e1748a5d0"
+}

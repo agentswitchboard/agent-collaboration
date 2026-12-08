@@ -82,7 +82,7 @@ fn a_relative_work_root_is_refused_naming_it() {
 }
 
 #[test]
-fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_8() {
+fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_4() {
     let providers = load_providers(CLAUDE_WITHOUT_CACHE_WARM, CURSOR_WITHOUT_CACHE_WARM)
         .expect("a file written before the setting existed stays valid");
 
@@ -91,10 +91,30 @@ fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_8() {
         CacheWarmSetting {
             enabled: true,
             every_minutes: 55,
-            for_hours: 8,
+            for_hours: 4,
         }
     );
     assert_eq!(providers.cursor().cache_warm, None);
+}
+
+#[test]
+fn an_antigravity_entry_without_cache_warm_runs_at_25_and_4() {
+    let providers = load_providers_with_antigravity(
+        r#"{"enabled":true,"executable":null,"arguments":["acp"]}"#,
+    )
+    .expect("antigravity entry");
+
+    assert_eq!(
+        providers
+            .antigravity()
+            .expect("opted in")
+            .effective_antigravity_cache_warm(),
+        CacheWarmSetting {
+            enabled: true,
+            every_minutes: 25,
+            for_hours: 4,
+        }
+    );
 }
 
 #[test]
@@ -114,15 +134,32 @@ fn explicit_cache_warm_on_the_claude_entry_is_read() {
 }
 
 #[test]
-fn cache_warm_on_the_cursor_entry_is_refused_naming_the_field() {
-    let cursor = r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":55,"forHours":8}}"#;
+fn cache_warm_on_the_cursor_entry_is_accepted_as_written() {
+    let cursor = r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":20,"forHours":2}}"#;
+
+    let providers =
+        load_providers(CLAUDE_WITHOUT_CACHE_WARM, cursor).expect("Cursor may keep a cache warm");
+
+    assert_eq!(
+        providers.cursor().cache_warm,
+        Some(CacheWarmSetting {
+            enabled: true,
+            every_minutes: 20,
+            for_hours: 2,
+        })
+    );
+}
+
+#[test]
+fn a_zero_cadence_on_the_cursor_entry_is_refused_naming_the_entry() {
+    let cursor = r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":0,"forHours":2}}"#;
 
     let error = load_providers(CLAUDE_WITHOUT_CACHE_WARM, cursor)
-        .expect_err("Cursor has no cache to keep warm")
+        .expect_err("zero minutes would send continuously")
         .to_string();
 
-    assert!(error.contains("cacheWarm"), "{error}");
     assert!(error.contains("cursor"), "{error}");
+    assert!(error.contains("everyMinutes"), "{error}");
 }
 
 #[test]
@@ -198,15 +235,32 @@ fn an_antigravity_entry_is_read_as_written() {
 }
 
 #[test]
-fn cache_warm_on_the_antigravity_entry_is_refused_naming_the_field() {
-    let error = load_providers_with_antigravity(
-        r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":55,"forHours":8}}"#,
+fn cache_warm_on_the_antigravity_entry_is_accepted_as_written() {
+    let providers = load_providers_with_antigravity(
+        r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":25,"forHours":4}}"#,
     )
-    .expect_err("Antigravity has no cache to keep warm")
+    .expect("Antigravity may keep a cache warm");
+
+    assert_eq!(
+        providers.antigravity().and_then(|entry| entry.cache_warm),
+        Some(CacheWarmSetting {
+            enabled: true,
+            every_minutes: 25,
+            for_hours: 4,
+        })
+    );
+}
+
+#[test]
+fn a_zero_window_on_the_antigravity_entry_is_refused_naming_the_entry() {
+    let error = load_providers_with_antigravity(
+        r#"{"enabled":true,"executable":null,"arguments":["acp"],"cacheWarm":{"enabled":true,"everyMinutes":25,"forHours":0}}"#,
+    )
+    .expect_err("zero hours would never warm")
     .to_string();
 
-    assert!(error.contains("cacheWarm"), "{error}");
     assert!(error.contains("antigravity"), "{error}");
+    assert!(error.contains("forHours"), "{error}");
 }
 
 /// Loads a providers section whose top level also carries `extra`, a JSON

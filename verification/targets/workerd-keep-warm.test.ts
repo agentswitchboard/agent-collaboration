@@ -26,7 +26,7 @@ const scope = {
 const disabled = { kind: "disabled" } as const;
 const enabled = (everyMinutes: number, forHours: number) =>
   ({ kind: "enabled", everyMinutes, forHours }) as const;
-const claudeDefault = enabled(55, 8);
+const claudeDefault = enabled(55, 4);
 
 const jsonSchema = z.json();
 type JsonValue = z.infer<typeof jsonSchema>;

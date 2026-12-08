@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO keep_warm_model_overrides (override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 10
+    },
+    "nullable": []
+  },
+  "hash": "91585c34bea21811f256a358bbcb5c1dab030d691fba038f98b33d5deb716189"
+}

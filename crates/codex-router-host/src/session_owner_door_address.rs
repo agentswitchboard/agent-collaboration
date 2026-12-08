@@ -13,7 +13,6 @@ use provider_session_machines::{
 };
 use session_event_model::PreparedPrompt;
 use tokio::sync::{oneshot, watch};
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 impl SessionOwnerAddress {
@@ -227,7 +226,7 @@ impl SessionOwnerAddress {
         command: SessionOwnerCommand,
         evidence: Option<crate::session_owner_delivery_evidence::OwnerDeliveryEvidence>,
         cold_restore: Option<LoadAttempt>,
-        fence: Option<CancellationToken>,
+        fence: Option<acp_client_runtime::session_owner_task::SubmissionFence>,
     ) -> Result<OwnerDeliveryHandle, OwnerDoorError> {
         use provider_session_machines::session_owner::DeliveryInput;
 
@@ -371,7 +370,7 @@ impl SessionOwnerAddress {
     async fn admit_with_fence(
         &self,
         command: SessionOwnerCommand,
-        fence: Option<CancellationToken>,
+        fence: Option<acp_client_runtime::session_owner_task::SubmissionFence>,
     ) -> Result<(), OwnerDoorError> {
         let accepted = match fence {
             Some(fence) => {

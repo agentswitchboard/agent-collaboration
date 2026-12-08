@@ -55,7 +55,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
 
     // Assert
     assert_eq!(session.len(), 21, "{session:?}");
-    assert_eq!(coordination.len(), 34, "{coordination:?}");
+    assert_eq!(coordination.len(), 35, "{coordination:?}");
     assert_eq!(workspace.len(), 43, "{workspace:?}");
     assert_eq!(
         coordination,

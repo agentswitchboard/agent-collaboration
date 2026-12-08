@@ -8,7 +8,8 @@ use switchboard_coordination_ports::{
         AdmittedLocalSession, KeepWarmAnswer, KeepWarmClearArguments, KeepWarmClearOutput,
         KeepWarmCoordinationPort, KeepWarmEffectiveArguments, KeepWarmEffectiveOutput,
         KeepWarmListArguments, KeepWarmListOutput, KeepWarmRequest, KeepWarmSetArguments,
-        KeepWarmSetOutput, KeepWarmToolRefusal, SessionId,
+        KeepWarmSetOutput, KeepWarmToggleArguments, KeepWarmToggleOutput, KeepWarmToolRefusal,
+        SessionId,
     },
     message_tools::MessageToolRefusal,
 };
@@ -62,7 +63,8 @@ impl KeepWarmOperations {
             KeepWarmAnswer::Set { override_row } => Ok(KeepWarmSetOutput { override_row }),
             KeepWarmAnswer::Cleared { .. }
             | KeepWarmAnswer::Listed { .. }
-            | KeepWarmAnswer::Effective { .. } => Err(KeepWarmToolRefusal::UnexpectedReply {}),
+            | KeepWarmAnswer::Effective { .. }
+            | KeepWarmAnswer::SessionToggle { .. } => Err(KeepWarmToolRefusal::UnexpectedReply {}),
         }
     }
 
@@ -71,10 +73,34 @@ impl KeepWarmOperations {
         caller: &AdmittedLocalSession,
         arguments: KeepWarmClearArguments,
     ) -> Result<KeepWarmClearOutput, KeepWarmToolRefusal> {
-        let request = arguments.into_request();
+        let request = arguments.into_request()?;
         match self.run(caller, request).await? {
             KeepWarmAnswer::Cleared { cleared } => Ok(KeepWarmClearOutput { cleared }),
             KeepWarmAnswer::Set { .. }
+            | KeepWarmAnswer::Listed { .. }
+            | KeepWarmAnswer::Effective { .. }
+            | KeepWarmAnswer::SessionToggle { .. } => Err(KeepWarmToolRefusal::UnexpectedReply {}),
+        }
+    }
+
+    /// Turns the calling session's own keep-warm on or off.
+    pub async fn toggle(
+        &self,
+        caller: &AdmittedLocalSession,
+        arguments: KeepWarmToggleArguments,
+    ) -> Result<KeepWarmToggleOutput, KeepWarmToolRefusal> {
+        match self.run(caller, arguments.into_request()?).await? {
+            KeepWarmAnswer::SessionToggle {
+                session_id,
+                enabled,
+                effective,
+            } => Ok(KeepWarmToggleOutput {
+                session_id,
+                enabled,
+                effective,
+            }),
+            KeepWarmAnswer::Set { .. }
+            | KeepWarmAnswer::Cleared { .. }
             | KeepWarmAnswer::Listed { .. }
             | KeepWarmAnswer::Effective { .. } => Err(KeepWarmToolRefusal::UnexpectedReply {}),
         }
@@ -92,7 +118,8 @@ impl KeepWarmOperations {
             }
             KeepWarmAnswer::Set { .. }
             | KeepWarmAnswer::Cleared { .. }
-            | KeepWarmAnswer::Effective { .. } => Err(KeepWarmToolRefusal::UnexpectedReply {}),
+            | KeepWarmAnswer::Effective { .. }
+            | KeepWarmAnswer::SessionToggle { .. } => Err(KeepWarmToolRefusal::UnexpectedReply {}),
         }
     }
 
@@ -101,11 +128,12 @@ impl KeepWarmOperations {
         caller: &AdmittedLocalSession,
         arguments: KeepWarmEffectiveArguments,
     ) -> Result<KeepWarmEffectiveOutput, KeepWarmToolRefusal> {
-        match self.run(caller, arguments.into_request()).await? {
+        match self.run(caller, arguments.into_request()?).await? {
             KeepWarmAnswer::Effective { effective } => Ok(KeepWarmEffectiveOutput { effective }),
             KeepWarmAnswer::Set { .. }
             | KeepWarmAnswer::Cleared { .. }
-            | KeepWarmAnswer::Listed { .. } => Err(KeepWarmToolRefusal::UnexpectedReply {}),
+            | KeepWarmAnswer::Listed { .. }
+            | KeepWarmAnswer::SessionToggle { .. } => Err(KeepWarmToolRefusal::UnexpectedReply {}),
         }
     }
 

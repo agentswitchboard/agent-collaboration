@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT session_id,enabled,created_at,updated_at FROM keep_warm_session_toggles WHERE session_id=?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "session_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_session_toggles",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "name": "enabled",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_session_toggles",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_session_toggles",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_session_toggles",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "80b610a2d66ae631a4a47667860ae64c2c743c8c9d7f3599b37840d566f7f13c"
+}

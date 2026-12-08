@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO keep_warm_session_toggles (session_id,enabled,created_at,updated_at) VALUES (?,?,?,?)\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "d0291f691180a484a94a3b6a6278ffdbd1ac8c690091d7c16546bcc962946c49"
+}

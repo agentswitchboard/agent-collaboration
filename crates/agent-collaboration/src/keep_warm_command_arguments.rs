@@ -6,14 +6,15 @@ use collaboration_client::switchboard_coordination_ports::keep_warm_tools::{
     CentralSessionId, HarnessKind, KEEP_WARM_PAGE_MAX, KeepWarmClearArguments,
     KeepWarmEffectiveArguments, KeepWarmListArguments, KeepWarmOverrideKeyWire,
     KeepWarmPolicyInput, KeepWarmScopeInput, KeepWarmScopeWire, KeepWarmSetArguments,
-    KeepWarmToolRefusal, MachineId, OrganizationId, SessionId, WorkspaceId,
+    KeepWarmToggleArguments, KeepWarmToolRefusal, MachineId, OrganizationId, SessionId,
+    WorkspaceId, normalize_model_argument,
 };
 use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
     name = "keep-warm",
-    about = "Manage Central prompt-cache keep-warm overrides"
+    about = "Manage Central prompt-cache keep-warm overrides and this session's own keep-warm"
 )]
 pub(crate) struct KeepWarmArguments {
     #[command(subcommand)]
@@ -37,6 +38,7 @@ pub(crate) enum HarnessArg {
     Claude,
     Codex,
     Cursor,
+    Antigravity,
 }
 
 impl From<HarnessArg> for HarnessKind {
@@ -45,13 +47,20 @@ impl From<HarnessArg> for HarnessKind {
             HarnessArg::Claude => Self::Claude,
             HarnessArg::Codex => Self::Codex,
             HarnessArg::Cursor => Self::Cursor,
+            HarnessArg::Antigravity => Self::Antigravity,
         }
     }
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum ToggleArg {
+    On,
+    Off,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum KeepWarmSubcommand {
-    /// Set or update a keep-warm override for a scope and harness.
+    /// Set or update a keep-warm override for a scope, harness and optional model.
     Set {
         #[arg(long)]
         scope: ScopeArg,
@@ -59,6 +68,9 @@ pub(crate) enum KeepWarmSubcommand {
         scope_id: Option<String>,
         #[arg(long)]
         harness: HarnessArg,
+        /// One model the override is specific to (org, workspace or machine scope).
+        #[arg(long)]
+        model: Option<String>,
         #[arg(long, conflicts_with_all = ["every_minutes", "for_hours"])]
         disabled: bool,
         #[arg(long)]
@@ -74,6 +86,8 @@ pub(crate) enum KeepWarmSubcommand {
         scope_id: Option<String>,
         #[arg(long)]
         harness: HarnessArg,
+        #[arg(long)]
+        model: Option<String>,
     },
     /// List stored keep-warm overrides.
     List {
@@ -84,12 +98,26 @@ pub(crate) enum KeepWarmSubcommand {
         #[arg(long)]
         after_harness: Option<HarnessArg>,
         #[arg(long)]
+        after_model: Option<String>,
+        #[arg(long)]
         limit: Option<u16>,
     },
     /// Resolve the effective keep-warm policy for a registered session.
     Effective {
         #[arg(long)]
         session_id: String,
+        /// Resolve as if the session runs this model.
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Turn keep-warm on or off for the calling session itself.
+    Toggle {
+        #[arg(value_enum)]
+        state: ToggleArg,
+        /// The model this session runs; omitted, the Router names the one it
+        /// last saw confirmed.
+        #[arg(long)]
+        model: Option<String>,
     },
 }
 
@@ -98,11 +126,12 @@ pub(crate) enum KeepWarmCall {
     Clear(KeepWarmClearArguments),
     List(KeepWarmListArguments),
     Effective(KeepWarmEffectiveArguments),
+    Toggle(KeepWarmToggleArguments),
 }
 
 impl KeepWarmCall {
     pub(crate) const fn is_write(&self) -> bool {
-        matches!(self, Self::Set(_) | Self::Clear(_))
+        matches!(self, Self::Set(_) | Self::Clear(_) | Self::Toggle(_))
     }
 }
 
@@ -116,6 +145,7 @@ impl KeepWarmSubcommand {
                 scope,
                 scope_id,
                 harness,
+                model,
                 disabled,
                 every_minutes,
                 for_hours,
@@ -145,6 +175,7 @@ impl KeepWarmSubcommand {
                     caller_session_id,
                     scope,
                     harness: harness.into(),
+                    model,
                     policy,
                 };
                 args.clone().into_request()?;
@@ -154,18 +185,22 @@ impl KeepWarmSubcommand {
                 scope,
                 scope_id,
                 harness,
+                model,
             } => {
                 let args = KeepWarmClearArguments {
                     caller_session_id,
                     scope: parse_scope_input(scope, scope_id)?,
                     harness: harness.into(),
+                    model,
                 };
+                args.clone().into_request()?;
                 Ok(KeepWarmCall::Clear(args))
             }
             Self::List {
                 after_scope,
                 after_scope_id,
                 after_harness,
+                after_model,
                 limit,
             } => {
                 if let Some(limit) = limit
@@ -176,14 +211,15 @@ impl KeepWarmSubcommand {
                     });
                 }
                 let after = match (after_scope, after_scope_id, after_harness) {
-                    (None, None, None) => None,
+                    (None, None, None) if after_model.is_none() => None,
                     (Some(scope), Some(id), Some(harness)) => Some(KeepWarmOverrideKeyWire {
                         scope: parse_scope_wire(scope, id)?,
                         harness: harness.into(),
+                        model: normalize_model_argument(after_model)?,
                     }),
                     _ => {
                         return Err(KeepWarmToolRefusal::InvalidArguments {
-                            detail: "--after-scope, --after-scope-id, and --after-harness must all be set together"
+                            detail: "--after-scope, --after-scope-id, and --after-harness must all be set together (with an optional --after-model)"
                                 .to_owned(),
                         });
                     }
@@ -196,12 +232,23 @@ impl KeepWarmSubcommand {
                 args.clone().into_request()?;
                 Ok(KeepWarmCall::List(args))
             }
-            Self::Effective { session_id } => {
-                let session_id = parse_session_id(session_id)?;
-                Ok(KeepWarmCall::Effective(KeepWarmEffectiveArguments {
+            Self::Effective { session_id, model } => {
+                let args = KeepWarmEffectiveArguments {
                     caller_session_id,
-                    session_id,
-                }))
+                    session_id: parse_session_id(session_id)?,
+                    model,
+                };
+                args.clone().into_request()?;
+                Ok(KeepWarmCall::Effective(args))
+            }
+            Self::Toggle { state, model } => {
+                let args = KeepWarmToggleArguments {
+                    caller_session_id,
+                    enabled: matches!(state, ToggleArg::On),
+                    model,
+                };
+                args.clone().into_request()?;
+                Ok(KeepWarmCall::Toggle(args))
             }
         }
     }
