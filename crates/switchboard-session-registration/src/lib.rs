@@ -52,6 +52,7 @@ mod remote_create_registration;
 mod remote_create_submit;
 mod session_approval_status;
 mod session_title_calls;
+mod session_title_producer;
 mod session_title_projection;
 mod wake_link_refusal;
 mod wake_session_proof;
@@ -83,6 +84,7 @@ pub use session_approval_status::{
     SessionApprovalCallRefusal, SessionApprovalStanding, SessionApprovalSummary,
 };
 pub use session_title_calls::TitleUpdateNotAnswered;
+pub use session_title_producer::{IgnoredProviderTitle, SessionTitleProducer};
 pub use session_title_projection::{
     LocalTitleVersion, PendingTitleUpdate, SessionTitleProjection, TitleProjectionStop,
     TitleUpdateSettlement,

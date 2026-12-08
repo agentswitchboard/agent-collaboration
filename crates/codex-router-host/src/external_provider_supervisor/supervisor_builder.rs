@@ -309,6 +309,7 @@ impl ExternalProviderSupervisor {
                 clock.clone(),
             ))
         });
+        let title_hub = Arc::clone(&owner_hub);
         let mut runtimes = HashMap::with_capacity(bindings.len());
         let live_operations = Arc::new(StdMutex::new(LiveOperations::default()));
         let completions = tokio::sync::watch::channel(0_u64).0;
@@ -433,12 +434,13 @@ impl ExternalProviderSupervisor {
                 }),
             );
         }
-        Ok(Self {
+        let supervisor = Self {
             inner: Arc::new(SupervisorInner {
                 bindings: runtimes,
                 store,
                 clock,
                 central_start_admission: Arc::default(),
+                title_producer: std::sync::OnceLock::new(),
                 owner_human_id: std::sync::OnceLock::new(),
                 central_registration_stop: CancellationToken::new(),
                 session_token_at_creation,
@@ -475,7 +477,9 @@ impl ExternalProviderSupervisor {
                 #[cfg(test)]
                 result_published_test_pause: StdMutex::new(None),
             }),
-        })
+        };
+        supervisor.forward_session_titles_from(&title_hub);
+        Ok(supervisor)
     }
 
     pub async fn shutdown(&self) -> Result<(), &'static str> {
