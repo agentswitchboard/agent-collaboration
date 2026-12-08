@@ -605,5 +605,5 @@ fn validate_private_directory(directory: &Path) -> CaptureResult<()> {
 }
 
 #[cfg(test)]
-#[path = "capture_typed_turns/capture_judgement_test.rs"]
-mod tests;
+#[path = "capture_typed_turns_test.rs"]
+mod capture_judgement_test;

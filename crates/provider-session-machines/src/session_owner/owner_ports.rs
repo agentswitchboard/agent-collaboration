@@ -69,8 +69,7 @@ pub enum OwnerEvent {
     },
     Replay {
         run: RunAttempt<LoadAttempt>,
-        events: Vec<SessionEvent>,
-        items: Vec<TypedItemFact>,
+        history: Vec<ReplayedHistoryFact>,
     },
     SkillView {
         run: SessionGeneration,
@@ -88,6 +87,11 @@ pub enum OwnerEvent {
 }
 
 pub use switchboard_harness_contracts::{AuthorizationTarget, DispatchAuthorization};
+
+/// One step of a load's history as the owner holds it until activation: events and typed
+/// item changes in the order the harness made them.
+pub type ReplayedHistoryFact =
+    switchboard_harness_contracts::ReplayedHistoryFact<SessionEvent, TypedItemFact>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuthorizedWork {
@@ -761,9 +765,9 @@ pub(in crate::session_owner) struct PendingPorts {
     pub publication: PublicationStatus,
     pub history: HistoryAvailability,
     pub last_restore: Option<RestoreResult>,
-    pub replay: Vec<SessionEvent>,
-    /// The same load's typed item changes, released with `replay` at activation.
-    pub replay_items: Vec<TypedItemFact>,
+    /// The load's history, events and typed item changes in harness order, released at
+    /// activation in that order.
+    pub replay: Vec<ReplayedHistoryFact>,
     pub replay_completeness: Option<switchboard_harness_contracts::ReplayCompleteness>,
     pub observed: BTreeMap<ProviderSettingKind, SettingEvidence>,
     pub settings_catalogue: Option<Arc<ProviderSettingsCatalog>>,
@@ -810,7 +814,6 @@ impl PendingPorts {
             history: HistoryAvailability::Unavailable,
             last_restore: None,
             replay: Vec::new(),
-            replay_items: Vec::new(),
             replay_completeness: None,
             observed: BTreeMap::new(),
             settings_catalogue: None,

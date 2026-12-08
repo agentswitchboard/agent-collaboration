@@ -45,6 +45,8 @@ impl<ApprovalContext: Send + 'static> HarnessLifecyclePayloads
     type ApprovalContext = ApprovalContext;
 }
 
+pub use crate::session_owner::ReplayedHistoryFact;
+
 pub type SessionLifecycleFact = LifecycleFact<SessionEvent, SkillView, TurnOutcome, TypedItemFact>;
 pub type SessionLifecyclePort =
     LifecycleEventPort<SessionEvent, SkillView, TurnOutcome, TypedItemFact>;

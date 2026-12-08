@@ -1,12 +1,20 @@
 use hegel::generators as gs;
 use serde_json::json;
-use switchboard_session_payloads::{FileChange, FileChangeKind, FileDiff, RawInput};
+use switchboard_session_payloads::{FileChange, FileChangeKind, FileDiff, FileLocation, RawInput};
 
 use super::{
-    DIFF_BUDGET, MESSAGE_TEXT_HEAD, MESSAGE_TEXT_TAIL, PATH_CAP, RAW_INPUT_CAP,
-    bounded_file_changes, bounded_head, bounded_head_and_tail, bounded_locations,
-    bounded_raw_input, bounded_tail, encoded_text_bytes,
+    DIFF_BUDGET, FINISHED_OUTPUT_HEAD, FINISHED_OUTPUT_TAIL, KeptOutput, MESSAGE_TEXT_HEAD,
+    MESSAGE_TEXT_TAIL, PATH_CAP, RAW_INPUT_CAP, RUNNING_OUTPUT_TAIL, bounded_file_changes,
+    bounded_head, bounded_head_and_tail, bounded_raw_input, bounded_tail, encoded_text_bytes,
+    locations_within,
 };
+
+fn location(path: &str, line: Option<u32>) -> FileLocation {
+    FileLocation {
+        path: bounded_head(path, PATH_CAP),
+        line,
+    }
+}
 
 fn serde_encoded(text: &str) -> usize {
     serde_json::to_string(text).expect("encode").len() - 2
@@ -184,13 +192,13 @@ fn raw_input_is_kept_whole_or_reported_too_large_with_its_size() {
 fn locations_are_kept_in_order_while_they_fit_and_the_rest_are_counted() {
     // Arrange: one path over its own cap, then more paths than the budget holds.
     let long_path = format!("deep/{}", "a".repeat(PATH_CAP * 2));
-    let locations = std::iter::once((long_path, Some(3)))
-        .chain((0..100).map(|index| (format!("src/{index}.rs"), None)));
+    let locations = std::iter::once(location(&long_path, Some(3)))
+        .chain((0..100).map(|index| location(&format!("src/{index}.rs"), None)));
     // Room for the first path at its cap and some, not all, of the rest.
     let budget = 8 * 1024;
 
     // Act
-    let (kept, omitted) = bounded_locations(locations, budget);
+    let (kept, omitted) = locations_within(locations, budget);
 
     // Assert
     let first = &kept[0];
@@ -208,8 +216,53 @@ fn locations_are_kept_in_order_while_they_fit_and_the_rest_are_counted() {
         .map(|location| serde_json::to_vec(location).expect("encode").len() + 1)
         .sum();
     assert!(kept_bytes <= budget);
+    assert_eq!(omitted, 101 - kept.len() as u64);
+}
+
+/// A tool record keeps the locations that fit the whole metadata budget, and its body
+/// fits those to a smaller budget: the result is what fitting all of them would give.
+#[hegel::test]
+fn fitting_kept_locations_again_equals_fitting_them_all(case: hegel::TestCase) {
+    let count = usize::from(case.draw(gs::integers::<u8>().max_value(40)));
+    let locations = (0..count)
+        .map(|index| {
+            let length = usize::from(case.draw(gs::integers::<u16>().max_value(300)));
+            location(&format!("{index}{}", "p".repeat(length)), None)
+        })
+        .collect::<Vec<_>>();
+    let larger = usize::from(case.draw(gs::integers::<u16>().max_value(6000)));
+    let smaller = usize::from(case.draw(gs::integers::<u16>().max_value(6000))).min(larger);
+
+    let (stored, stored_omitted) = locations_within(locations.clone(), larger);
+    let (refit, refit_omitted) = locations_within(stored, smaller);
+
     assert_eq!(
-        omitted.map(|count| count.get()),
-        Some(101 - kept.len() as u64)
+        (refit, refit_omitted + stored_omitted),
+        locations_within(locations, smaller)
     );
+}
+
+/// What a record keeps of an output shows it running or finished exactly as the whole
+/// output would, short or far past the finished cap.
+#[hegel::test]
+fn kept_output_shows_exactly_what_the_whole_output_shows(case: hegel::TestCase) {
+    let unit = drawn_text(&case);
+    let repeats = if unit.is_empty() {
+        0
+    } else {
+        let target = usize::from(case.draw(gs::integers::<u16>().max_value(200)))
+            * (FINISHED_OUTPUT_HEAD + FINISHED_OUTPUT_TAIL)
+            / 100;
+        target / serde_encoded(&unit).max(1) + 1
+    };
+    let output = unit.repeat(repeats);
+
+    let kept = KeptOutput::keep(&output);
+
+    assert_eq!(
+        kept.finished(),
+        bounded_head_and_tail(&output, FINISHED_OUTPUT_HEAD, FINISHED_OUTPUT_TAIL)
+    );
+    assert_eq!(kept.running(), bounded_tail(&output, RUNNING_OUTPUT_TAIL));
+    assert!(kept.kept_bytes() <= output.len());
 }

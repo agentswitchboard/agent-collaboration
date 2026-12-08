@@ -157,8 +157,7 @@ impl OwnerOpenings {
                     if events
                         .send(SessionLifecycleFact::Replay {
                             run,
-                            events: replay.events,
-                            items: replay.items,
+                            history: replay.history,
                         })
                         .await
                         .is_err()

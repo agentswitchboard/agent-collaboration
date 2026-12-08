@@ -136,8 +136,7 @@ impl OwnerTransition {
     pub(super) fn observe_replay(
         &mut self,
         run: RunAttempt<LoadAttempt>,
-        events: Vec<SessionEvent>,
-        items: Vec<TypedItemFact>,
+        history: Vec<crate::session_owner::ReplayedHistoryFact>,
     ) -> OwnerResult {
         if self.next.lifecycle()
             != (SessionLifecycle::Loading {
@@ -148,8 +147,7 @@ impl OwnerTransition {
         {
             return Err(OwnerRejection::IgnoredLate);
         }
-        self.next.ports.replay.extend(events);
-        self.next.ports.replay_items.extend(items);
+        self.next.ports.replay.extend(history);
         Ok(())
     }
 

@@ -35,6 +35,15 @@ struct ActiveTextItem {
     correlation: ItemCorrelation,
 }
 
+/// The whole text of one typed text item, as the hub gets it. The flat view starts a new
+/// item whenever another update comes between chunks; the typed view keeps a message the
+/// agent named open across such updates, since ACP gives one message one id, so later
+/// chunks of it append here and it completes once, when the turn ends.
+struct TypedTextDraft {
+    correlation: ItemCorrelation,
+    text: String,
+}
+
 /// Projects each ACP update twice, in step: into the flat `SessionEvent` items, which stay
 /// byte-for-byte as before, and into typed item changes for the hub (M11).
 pub(crate) struct ProviderItemProjection {
@@ -45,6 +54,8 @@ pub(crate) struct ProviderItemProjection {
     session_id: String,
     event_sink: Arc<dyn SessionEventSink>,
     active_text: Option<ActiveTextItem>,
+    /// Open typed text items in the order they were placed; see `TypedTextDraft`.
+    typed_texts: Vec<TypedTextDraft>,
     tool_items: HashMap<String, SessionItem>,
     tool_records: HashMap<String, AcpToolCallRecord>,
     tool_order: Vec<String>,
@@ -235,6 +246,7 @@ impl ProviderItemProjection {
             session_id,
             event_sink,
             active_text: None,
+            typed_texts: Vec::new(),
             tool_items: HashMap::new(),
             tool_records: HashMap::new(),
             tool_order: Vec::new(),
@@ -370,15 +382,9 @@ impl ProviderItemProjection {
                 .get_or_insert_with(String::new)
                 .push_str(&text.text);
             let updated_item = active.item.clone();
-            let typed = TypedItemFact::Drafted {
-                correlation: active.correlation.clone(),
-                body: text_body(
-                    active.correlation.family,
-                    updated_item.text.as_deref().unwrap_or_default(),
-                ),
-            };
+            let correlation = active.correlation.clone();
             self.emit(SessionEvent::ItemUpdated { item: updated_item })?;
-            self.emit_typed(typed)
+            self.draft_typed_text(correlation, &text.text)
         } else {
             if text.text.len() > MAX_PROMPT_OUTPUT_BYTES {
                 return Err(ItemProjectionError::OutputLimit);
@@ -398,10 +404,7 @@ impl ProviderItemProjection {
                 text: Some(text.text.clone()),
             };
             self.emit(SessionEvent::ItemStarted { item: item.clone() })?;
-            self.emit_typed(TypedItemFact::Drafted {
-                correlation: correlation.clone(),
-                body: text_body(family, &text.text),
-            })?;
+            self.draft_typed_text(correlation.clone(), &text.text)?;
             self.active_text = Some(ActiveTextItem {
                 item,
                 message_id,
@@ -411,29 +414,105 @@ impl ProviderItemProjection {
         }
     }
 
+    /// Append `chunk` to the typed text item `correlation` (opening it on first sight) and
+    /// draft its whole text so far. A named message resumed after another update continues
+    /// its own text here, at its first place.
+    fn draft_typed_text(
+        &mut self,
+        correlation: ItemCorrelation,
+        chunk: &str,
+    ) -> Result<(), ItemProjectionError> {
+        let position = match self
+            .typed_texts
+            .iter()
+            .position(|draft| draft.correlation == correlation)
+        {
+            Some(position) => position,
+            None => {
+                self.typed_texts.push(TypedTextDraft {
+                    correlation,
+                    text: String::new(),
+                });
+                self.typed_texts.len() - 1
+            }
+        };
+        let Some(draft) = self.typed_texts.get_mut(position) else {
+            return Ok(());
+        };
+        if draft.text.len().saturating_add(chunk.len()) > MAX_PROMPT_OUTPUT_BYTES {
+            return Err(ItemProjectionError::OutputLimit);
+        }
+        draft.text.push_str(chunk);
+        let fact = TypedItemFact::Drafted {
+            correlation: draft.correlation.clone(),
+            body: text_body(draft.correlation.family, &draft.text),
+        };
+        self.emit_typed(fact)
+    }
+
+    /// Complete open typed text items: the one `ended` names (an unnamed text another
+    /// update interrupted), or with `None` all of them, at the turn's end.
+    fn complete_typed_texts(
+        &mut self,
+        ended: Option<&ItemCorrelation>,
+    ) -> Result<(), ItemProjectionError> {
+        let completed = match ended {
+            Some(ended) => {
+                let Some(position) = self
+                    .typed_texts
+                    .iter()
+                    .position(|draft| draft.correlation == *ended)
+                else {
+                    return Ok(());
+                };
+                vec![self.typed_texts.remove(position)]
+            }
+            None => std::mem::take(&mut self.typed_texts),
+        };
+        for draft in completed {
+            self.emit_typed(TypedItemFact::Completed {
+                correlation: draft.correlation,
+            })?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn discard_turn_local_cursors(&mut self) {
         self.compaction_hints.clear();
         self.invalid_compaction = false;
         self.active_text = None;
+        self.typed_texts.clear();
         self.tool_order.clear();
         self.plan_item = None;
         self.plan_correlation = None;
     }
 
+    /// End the flat text item another update interrupted. Its typed item completes too,
+    /// unless the agent named it: a named message stays open until the turn ends, because
+    /// a later chunk with the same id continues it.
     pub(crate) fn finish_text(&mut self) -> Result<(), ItemProjectionError> {
         if let Some(active) = self.active_text.take() {
             self.emit(SessionEvent::ItemCompleted {
                 item_id: active.item.item_id,
             })?;
-            self.emit_typed(TypedItemFact::Completed {
-                correlation: active.correlation,
-            })?;
+            if matches!(active.correlation.source_key, SourceItemKey::LocalHandle(_)) {
+                self.complete_typed_texts(Some(&active.correlation))?;
+            }
         }
         Ok(())
     }
 
     pub(crate) fn has_tool_item(&self, id: &str) -> bool {
         self.tool_items.contains_key(id)
+    }
+
+    /// The text bytes every tool record of this run holds.
+    #[cfg(test)]
+    pub(crate) fn retained_tool_bytes(&self) -> usize {
+        self.tool_records
+            .values()
+            .map(AcpToolCallRecord::retained_bytes)
+            .sum()
     }
 
     fn observe_tool_call(&mut self, tool_call: &ToolCall) -> Result<(), ItemProjectionError> {
@@ -552,6 +631,7 @@ impl ProviderItemProjection {
 
     pub(crate) fn finish(&mut self) -> Result<(), ItemProjectionError> {
         self.finish_text()?;
+        self.complete_typed_texts(None)?;
         for item_id in std::mem::take(&mut self.tool_order) {
             let correlation = tool_correlation(&item_id);
             self.emit(SessionEvent::ItemCompleted { item_id })?;

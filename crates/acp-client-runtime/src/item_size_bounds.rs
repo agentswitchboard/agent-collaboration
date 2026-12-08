@@ -170,20 +170,18 @@ pub(crate) fn bounded_file_changes(changes: Vec<FileChange>) -> Vec<FileChange> 
         .collect()
 }
 
-/// Locations in the agent's order while they fit `budget`, each path cut to its cap, and
-/// how many more the agent reported ("and N more").
-pub(crate) fn bounded_locations(
-    locations: impl IntoIterator<Item = (String, Option<u32>)>,
+/// The leading locations whose encodings fit `budget` together, in the agent's order, and
+/// how many follow them ("and N more"). Each path is already cut to its cap.
+/// Keeping a prefix within a larger budget first and then this within a smaller one keeps
+/// the same locations as this alone within the smaller one.
+pub(crate) fn locations_within(
+    locations: impl IntoIterator<Item = FileLocation>,
     budget: usize,
-) -> (Vec<FileLocation>, Option<DecimalCount>) {
+) -> (Vec<FileLocation>, u64) {
     let mut used = 0usize;
     let mut kept = Vec::new();
     let mut omitted = 0u64;
-    for (path, line) in locations {
-        let location = FileLocation {
-            path: bounded_head(&path, PATH_CAP),
-            line,
-        };
+    for location in locations {
         // The location's own encoding plus the comma that separates it from the next.
         let bytes = serde_json::to_vec(&location).map_or(usize::MAX, |encoded| encoded.len()) + 1;
         if omitted == 0 && used.saturating_add(bytes) <= budget {
@@ -193,7 +191,82 @@ pub(crate) fn bounded_locations(
             omitted += 1;
         }
     }
-    (kept, (omitted > 0).then(|| DecimalCount::from(omitted)))
+    (kept, omitted)
+}
+
+// A running tool's latest output is cut from what a finished one keeps of its end.
+const _: () = assert!(RUNNING_OUTPUT_TAIL <= FINISHED_OUTPUT_TAIL);
+
+/// What a tool record keeps of a tool's latest output: enough to show it running or
+/// finished, exactly as from the whole text, and no more. An output within the finished
+/// cap is kept whole; a longer one keeps its first 48 KiB and last 16 KiB and its size.
+#[derive(Clone, Debug)]
+pub(crate) enum KeptOutput {
+    Whole(String),
+    Ends {
+        head: String,
+        tail: String,
+        full_bytes: DecimalCount,
+    },
+}
+
+impl KeptOutput {
+    pub(crate) fn keep(text: &str) -> Self {
+        if encoded_text_bytes(text) <= FINISHED_OUTPUT_HEAD + FINISHED_OUTPUT_TAIL {
+            return Self::Whole(text.to_owned());
+        }
+        let head = head_within(text, FINISHED_OUTPUT_HEAD);
+        let tail = tail_within(
+            text.get(head.len()..).unwrap_or_default(),
+            FINISHED_OUTPUT_TAIL,
+        );
+        Self::Ends {
+            head: head.to_owned(),
+            tail: tail.to_owned(),
+            full_bytes: full_size(text),
+        }
+    }
+
+    /// As `bounded_head_and_tail(text, 48 KiB, 16 KiB)` of the whole output.
+    pub(crate) fn finished(&self) -> BoundedText {
+        match self {
+            Self::Whole(text) => {
+                bounded_head_and_tail(text, FINISHED_OUTPUT_HEAD, FINISHED_OUTPUT_TAIL)
+            }
+            Self::Ends {
+                head,
+                tail,
+                full_bytes,
+            } => kept_cut([head.as_str(), tail.as_str()].concat(), *full_bytes),
+        }
+    }
+
+    /// As `bounded_tail(text, 16 KiB)` of the whole output.
+    pub(crate) fn running(&self) -> BoundedText {
+        match self {
+            Self::Whole(text) => bounded_tail(text, RUNNING_OUTPUT_TAIL),
+            Self::Ends {
+                tail, full_bytes, ..
+            } => kept_cut(
+                tail_within(tail, RUNNING_OUTPUT_TAIL).to_owned(),
+                *full_bytes,
+            ),
+        }
+    }
+
+    /// The text bytes this keeps.
+    #[cfg(test)]
+    pub(crate) fn kept_bytes(&self) -> usize {
+        match self {
+            Self::Whole(text) => text.len(),
+            Self::Ends { head, tail, .. } => head.len() + tail.len(),
+        }
+    }
+}
+
+/// `kept` is part of a text of `full_bytes`, so its size never exceeds the full size.
+fn kept_cut(kept: String, full_bytes: DecimalCount) -> BoundedText {
+    BoundedText::cut(kept, full_bytes).unwrap_or_else(|_| BoundedText::whole(String::new()))
 }
 
 #[cfg(test)]

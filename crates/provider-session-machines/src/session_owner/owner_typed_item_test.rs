@@ -24,23 +24,27 @@ fn committed_facts(effects: &[OwnerEffect]) -> Vec<PublicationFact> {
         .collect()
 }
 
-fn flat_replayed() -> session_event_model::SessionEvent {
+fn flat_replayed(name: &str) -> session_event_model::SessionEvent {
     session_event_model::SessionEvent::ItemCompleted {
-        item_id: "replayed".to_owned(),
+        item_id: name.to_owned(),
     }
 }
 
 #[test]
-fn a_loads_typed_replay_is_released_with_its_activation_after_the_flat_replay() {
-    // Arrange
+fn a_loads_replay_is_released_with_its_activation_in_harness_order() {
+    // Arrange: events and typed items interleaved, as a load's turns produce them.
     let mut state = fresh();
     let run = open_wire(&mut state, 1);
     apply(
         &mut state,
         OwnerEvent::Replay {
             run,
-            events: vec![flat_replayed()],
-            items: vec![finished("first"), finished("second")],
+            history: vec![
+                ReplayedHistoryFact::Event(flat_replayed("turn-one")),
+                ReplayedHistoryFact::Item(finished("first")),
+                ReplayedHistoryFact::Event(flat_replayed("turn-two")),
+                ReplayedHistoryFact::Item(finished("second")),
+            ],
         },
     );
     apply(&mut state, restore_reply(run));
@@ -48,23 +52,44 @@ fn a_loads_typed_replay_is_released_with_its_activation_after_the_flat_replay() 
     // Act
     let activation = finish_preparation(&mut state, run);
 
-    // Assert: boundary, flat replay, then the typed replay in its order.
+    // Assert: the boundary, then the history exactly in the order the harness made it.
     let facts = committed_facts(&activation);
-    let position = |wanted: &dyn Fn(&PublicationFact) -> bool| {
-        facts.iter().position(wanted).expect("fact is published")
-    };
-    let boundary =
-        position(&|fact| matches!(fact, PublicationFact::ReplayBoundary(exact) if *exact == run));
-    let flat = position(
-        &|fact| matches!(fact, PublicationFact::Replay { run: exact, .. } if *exact == run),
+    let boundary = facts
+        .iter()
+        .position(|fact| matches!(fact, PublicationFact::ReplayBoundary(exact) if *exact == run))
+        .expect("the replay boundary is published");
+    let replayed = facts
+        .iter()
+        .skip(boundary + 1)
+        .filter(|fact| {
+            matches!(
+                fact,
+                PublicationFact::Replay { .. } | PublicationFact::ReplayItem { .. }
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        replayed,
+        vec![
+            PublicationFact::Replay {
+                run,
+                event: flat_replayed("turn-one")
+            },
+            PublicationFact::ReplayItem {
+                run,
+                fact: finished("first")
+            },
+            PublicationFact::Replay {
+                run,
+                event: flat_replayed("turn-two")
+            },
+            PublicationFact::ReplayItem {
+                run,
+                fact: finished("second")
+            },
+        ]
     );
-    let first = position(
-        &|fact| matches!(fact, PublicationFact::ReplayItem { run: exact, fact } if *exact == run && *fact == finished("first")),
-    );
-    let second = position(
-        &|fact| matches!(fact, PublicationFact::ReplayItem { fact, .. } if *fact == finished("second")),
-    );
-    assert!(boundary < flat && flat < first && first < second);
 }
 
 #[test]
@@ -76,8 +101,7 @@ fn a_retired_restores_typed_replay_is_never_published() {
         &mut state,
         OwnerEvent::Replay {
             run: retired_run,
-            events: Vec::new(),
-            items: vec![finished("retired")],
+            history: vec![ReplayedHistoryFact::Item(finished("retired"))],
         },
     );
     deadline(&mut state, OwnerDeadline::RestoreWire(retired_run));
@@ -87,8 +111,7 @@ fn a_retired_restores_typed_replay_is_never_published() {
         &state,
         OwnerEvent::Replay {
             run: retired_run,
-            events: Vec::new(),
-            items: vec![finished("late")],
+            history: vec![ReplayedHistoryFact::Item(finished("late"))],
         },
     );
     let newer = open_wire(&mut state, 2);

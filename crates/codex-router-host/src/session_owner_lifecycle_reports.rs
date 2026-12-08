@@ -149,8 +149,8 @@ impl SessionRunLifecycleReports {
             return match (self.scope, fact) {
                 (
                     LifecycleObservationScope::Restoring(attempt),
-                    SessionLifecycleFact::Replay { run, events, items },
-                ) if attempt == run => Ok(OwnerEvent::Replay { run, events, items }),
+                    SessionLifecycleFact::Replay { run, history },
+                ) if attempt == run => Ok(OwnerEvent::Replay { run, history }),
                 _ => Err(EventRefusal::Retired),
             };
         };

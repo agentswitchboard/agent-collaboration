@@ -1,5 +1,8 @@
 [package]
 autotests = false
+# Every binary is declared below; a `src/bin/*_test.rs` beside its binary is its unit
+# tests, not another binary.
+autobins = false
 name = "codex-router-debug-hosts"
 description = "Development-only debug Host launchers; never a dependency of a production crate."
 version.workspace = true

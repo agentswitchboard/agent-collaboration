@@ -82,7 +82,6 @@ impl OwnerTransition {
         self.next.ports.mode_reason = None;
         self.next.ports.admitted_inputs.clear();
         self.next.ports.replay.clear();
-        self.next.ports.replay_items.clear();
         self.next.ports.replay_completeness = None;
         self.next.ports.route_ready = false;
         self.next.ports.fast_reapply = None;
@@ -713,7 +712,6 @@ impl OwnerTransition {
         });
         self.next.ports.replay_completeness = None;
         self.next.ports.replay.clear();
-        self.next.ports.replay_items.clear();
         self.next.ports.setup = None;
     }
 

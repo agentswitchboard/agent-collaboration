@@ -130,7 +130,7 @@ impl OwnerTransition {
             OwnerEvent::SubmittedInput { input, item } => {
                 self.observe_submitted_input(&input, item)
             }
-            OwnerEvent::Replay { run, events, items } => self.observe_replay(run, events, items),
+            OwnerEvent::Replay { run, history } => self.observe_replay(run, history),
             OwnerEvent::SkillView { run, view } => self.observe_skill_view(run, view),
             OwnerEvent::ObservedTurnEnded { run, turn, outcome } => {
                 self.observed_turn_ended(run, turn, outcome)

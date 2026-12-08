@@ -24,7 +24,7 @@ use provider_session_machines::ProviderSettingsCatalog;
 #[cfg(feature = "test-support")]
 use provider_session_machines::harness_lifecycle::{EventPort, EventRefusal, EventSendFuture};
 use provider_session_machines::harness_lifecycle::{
-    SessionLifecycleFact, SessionLifecyclePort, StreamTurn,
+    ReplayedHistoryFact, SessionLifecycleFact, SessionLifecyclePort, StreamTurn,
 };
 use provider_session_machines::provider_settings_catalog::ProviderSettingsUpdate;
 #[cfg(feature = "test-support")]
@@ -108,30 +108,29 @@ impl SessionEventSink for ProjectionBuffer {
 }
 
 pub struct ReplayedSessionFacts {
-    pub events: Vec<SessionEvent>,
-    /// The same history's typed item changes, in the order the projection made them.
-    pub items: Vec<TypedItemFact>,
+    /// The history's events and typed item changes, in the order the projection made
+    /// them: an item's turn is the turn the events around it start and end.
+    pub history: Vec<ReplayedHistoryFact>,
     pub skills: Option<SkillView>,
     pub completeness: switchboard_harness_contracts::ReplayCompleteness,
 }
 
 impl ReplayedSessionFacts {
-    /// A load's projected history, split as the restore reports it. A catalogue change
-    /// cannot be part of a replay.
+    /// A load's projected history, as the restore reports it. A catalogue change cannot be
+    /// part of a replay.
     pub(crate) fn from_projected(
         facts: Vec<StreamFact>,
         completeness: switchboard_harness_contracts::ReplayCompleteness,
     ) -> Result<Self, ExternalProviderRuntimeError> {
         let mut result = Self {
-            events: Vec::new(),
-            items: Vec::new(),
+            history: Vec::new(),
             skills: None,
             completeness,
         };
         for fact in facts {
             match fact {
-                StreamFact::Event(event) => result.events.push(event),
-                StreamFact::Item(fact) => result.items.push(fact),
+                StreamFact::Event(event) => result.history.push(ReplayedHistoryFact::Event(event)),
+                StreamFact::Item(fact) => result.history.push(ReplayedHistoryFact::Item(fact)),
                 StreamFact::Skills(view) => result.skills = Some(view),
                 StreamFact::Catalogue(_) => {
                     return Err(ExternalProviderRuntimeError::HistoryReplayUnavailable);
@@ -234,8 +233,8 @@ impl EventPort<SessionLifecycleFact> for OwnerStreamCompletions {
     {
         Box::pin(async move {
             let event = match fact {
-                SessionLifecycleFact::Replay { run, events, items } => {
-                    OwnerEvent::Replay { run, events, items }
+                SessionLifecycleFact::Replay { run, history } => {
+                    OwnerEvent::Replay { run, history }
                 }
                 SessionLifecycleFact::Stream { run, turn, event } => {
                     let StreamTurn::Observed(expected_turn) = turn else {

@@ -328,6 +328,184 @@ fn equal_agent_strings_stay_in_their_own_families() {
     );
 }
 
+/// ACP gives one message one id: a tool update between two chunks of the named message
+/// `m` does not end it. The typed item keeps its whole text at its first place and
+/// completes once, at the turn's end; the flat events stay exactly as they were.
+#[test]
+fn a_tool_update_between_chunks_of_a_named_message_keeps_it_whole() {
+    // Arrange
+    let (mut projection, sink) = projection();
+    let chunk = |text: &str| {
+        json!({"sessionUpdate": "agent_message_chunk", "messageId": "m",
+               "content": {"type": "text", "text": text}})
+    };
+
+    // Act
+    observe(&mut projection, chunk("First "));
+    observe(
+        &mut projection,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": "in_progress"}),
+    );
+    observe(&mut projection, chunk("second"));
+    let typed_before_turn_end = sink.typed.lock().expect("typed").len();
+    projection.finish().expect("the turn ends");
+
+    // Assert: the typed message.
+    let message = session_event_model::ItemCorrelation {
+        family: ItemFamily::AgentMessage,
+        source_key: SourceItemKey::AgentNamed("m".to_owned()),
+    };
+    let typed = sink.typed.lock().expect("typed").clone();
+    let of_message = |fact: &&TypedItemFact| *fact.correlation() == message;
+    let drafted_texts = typed
+        .iter()
+        .filter(of_message)
+        .filter_map(|fact| match fact {
+            TypedItemFact::Drafted {
+                body: DraftItemBody::Assistant(AssistantBody::Message { text }),
+                ..
+            } => Some(text.text().to_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(drafted_texts, ["First ", "First second"]);
+    let first_message = typed.iter().position(|fact| of_message(&fact));
+    let first_tool = typed
+        .iter()
+        .position(|fact| fact.correlation().family == ItemFamily::ToolCall);
+    assert!(
+        first_message < first_tool,
+        "the message keeps its first place"
+    );
+    let completions = typed
+        .iter()
+        .enumerate()
+        .filter(|(_, fact)| of_message(fact) && matches!(fact, TypedItemFact::Completed { .. }))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    assert_eq!(completions.len(), 1, "one completion: {typed:?}");
+    assert!(
+        completions[0] >= typed_before_turn_end,
+        "completed only at the turn's end"
+    );
+
+    // Assert: the flat events are the legacy projection's, unchanged.
+    let message_item = |text: &str| SessionItem {
+        item_id: "m".to_owned(),
+        kind: SessionItemKind::AgentMessage,
+        text: Some(text.to_owned()),
+    };
+    assert_eq!(
+        *sink.flat.lock().expect("flat"),
+        vec![
+            SessionEvent::ItemStarted {
+                item: message_item("First ")
+            },
+            SessionEvent::ItemCompleted {
+                item_id: "m".to_owned()
+            },
+            SessionEvent::ItemStarted {
+                item: SessionItem {
+                    item_id: "t".to_owned(),
+                    kind: SessionItemKind::ToolCall {
+                        tool_kind: "other".to_owned(),
+                        status: ToolCallStatus::InProgress,
+                    },
+                    text: None,
+                }
+            },
+            SessionEvent::ItemStarted {
+                item: message_item("second")
+            },
+            SessionEvent::ItemCompleted {
+                item_id: "m".to_owned()
+            },
+            SessionEvent::ItemCompleted {
+                item_id: "t".to_owned()
+            },
+        ]
+    );
+}
+
+/// A long run with large tool results keeps only what its items can show: each record
+/// holds its fields cut to their caps with their full sizes, so later partial updates,
+/// even after the turn ended, still show the output exactly as from the whole text,
+/// while the records hold a small fixed amount however much the agent sent.
+#[test]
+fn tool_records_keep_only_their_caps_across_turns_and_partial_updates() {
+    // Arrange
+    const MIB: usize = 1024 * 1024;
+    let (mut projection, sink) = projection();
+    let output = format!("BEGIN{}END", "o".repeat(2 * MIB));
+    let mut sent_bytes = 0;
+
+    // Act: three turns, each a tool with a large command and a large running output that a
+    // status-only update then completes.
+    for turn in 0..3 {
+        let id = format!("t-{turn}");
+        let command = format!("echo {}", "c".repeat(MIB));
+        sent_bytes += command.len() + output.len();
+        observe(
+            &mut projection,
+            json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Run",
+                   "kind": "execute", "status": "pending", "rawInput": {"command": command}}),
+        );
+        observe(
+            &mut projection,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "in_progress",
+                   "content": [{"type": "content", "content": {"type": "text", "text": output}}]}),
+        );
+        let ToolState::Running {
+            output_so_far: Some(running),
+        } = latest_tool(&sink, &id).state
+        else {
+            panic!("the running tool shows its latest output");
+        };
+        assert_eq!(
+            running,
+            crate::item_size_bounds::bounded_tail(&output, 16 * 1024)
+        );
+        observe(
+            &mut projection,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"}),
+        );
+        let finished = latest_tool(&sink, &id);
+        assert_eq!(
+            finished.state,
+            ToolState::Completed {
+                output: Some(crate::item_size_bounds::bounded_head_and_tail(
+                    &output,
+                    48 * 1024,
+                    16 * 1024
+                )),
+                exit_code: None
+            }
+        );
+        assert!(
+            matches!(&finished.action, ToolAction::Shell { command: kept, .. }
+            if kept.is_cut() && kept.full_bytes().map(|bytes| bytes.get()) == Some(command.len() as u64))
+        );
+        projection.finish().expect("the turn ends");
+    }
+    // A late status-only update for the first turn's tool still sees its kept output.
+    observe(
+        &mut projection,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t-0", "status": "failed"}),
+    );
+
+    // Assert
+    assert!(
+        matches!(latest_tool(&sink, "t-0").state, ToolState::Failed { output: Some(kept), .. }
+        if kept.text().starts_with("BEGIN") && kept.text().ends_with("END")
+            && kept.full_bytes().map(|bytes| bytes.get()) == Some(output.len() as u64))
+    );
+    let retained = projection.retained_tool_bytes();
+    assert!(
+        retained <= 3 * 96 * 1024,
+        "the records hold {retained} bytes of the {sent_bytes} the agent sent"
+    );
+}
+
 /// The debug drop control (V14's negative control) withholds only the tool's input.
 #[test]
 fn the_debug_drop_control_withholds_the_input() {

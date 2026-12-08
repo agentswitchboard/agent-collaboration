@@ -278,18 +278,16 @@ impl OwnerTransition {
                 RestoreVia::Resume => PublicationFact::HistoryUnavailable(*run),
             });
             let replay = std::mem::take(&mut self.next.ports.replay);
-            let replay_items = std::mem::take(&mut self.next.ports.replay_items);
             if *via == RestoreVia::Load {
-                facts.extend(
-                    replay
-                        .into_iter()
-                        .map(|event| PublicationFact::Replay { run: *run, event }),
-                );
-                facts.extend(
-                    replay_items
-                        .into_iter()
-                        .map(|fact| PublicationFact::ReplayItem { run: *run, fact }),
-                );
+                // In harness order: the turn events around an item say which turn it is in.
+                facts.extend(replay.into_iter().map(|step| match step {
+                    crate::session_owner::ReplayedHistoryFact::Event(event) => {
+                        PublicationFact::Replay { run: *run, event }
+                    }
+                    crate::session_owner::ReplayedHistoryFact::Item(fact) => {
+                        PublicationFact::ReplayItem { run: *run, fact }
+                    }
+                }));
             }
             self.append_setup(run.generation, &mut facts);
         } else if let SessionPublication::Created(run) = &fact {

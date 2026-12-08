@@ -284,6 +284,96 @@ async fn live_and_replay_typed_items_reach_the_stamped_hub_and_flat_events_are_u
     test.shutdown().await;
 }
 
+fn user_message(text: &str) -> Value {
+    json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}})
+}
+
+/// R21 through the production load replay: a history of two turns, recovered by the
+/// replay, keeps each item in the turn the flat history started for it, and the flat
+/// history keeps each turn's items between its start and end.
+#[tokio::test]
+async fn items_loaded_from_two_recovered_turns_keep_their_turns() {
+    // Arrange
+    let (mut test, _script) = start(AcpTurns {
+        replay: vec![
+            user_message("first question"),
+            message("a-1", "first answer"),
+            shell_call("t-1", "ls", "completed"),
+            user_message("second question"),
+            message("a-2", "second answer"),
+        ],
+        live: Vec::new(),
+    })
+    .await;
+
+    // Act
+    let generation = load_live(&mut test).await;
+    let snapshot = settled(&test, generation).await;
+    let flat = test
+        .hub
+        .attach(test.board.clone())
+        .await
+        .expect("flat history")
+        .snapshot
+        .into_iter()
+        .map(|hub| hub.event)
+        .collect::<Vec<_>>();
+
+    // Assert: the flat history recovered two turns, in order.
+    let turns_started = flat
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::TurnStarted { turn_id, .. } => Some(turn_id.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [first_turn, second_turn] = turns_started.as_slice() else {
+        panic!("two recovered turns: {flat:?}");
+    };
+    let position = |wanted: &dyn Fn(&SessionEvent) -> bool| {
+        flat.iter()
+            .position(wanted)
+            .expect("the flat event is kept")
+    };
+    let started = |turn: &str| {
+        position(
+            &|event| matches!(event, SessionEvent::TurnStarted { turn_id, .. } if turn_id == turn),
+        )
+    };
+    let ended = |turn: &str| {
+        position(
+            &|event| matches!(event, SessionEvent::TurnEnded { turn_id, .. } if turn_id == turn),
+        )
+    };
+    let item_started = |text: &str| {
+        position(&|event| {
+            matches!(event, SessionEvent::ItemStarted { item }
+            if item.text.as_deref() == Some(text))
+        })
+    };
+    assert!(started(first_turn) < item_started("first question"));
+    assert!(item_started("first answer") < ended(first_turn));
+    assert!(ended(first_turn) < started(second_turn));
+    assert!(started(second_turn) < item_started("second question"));
+    assert!(item_started("second answer") < ended(second_turn));
+
+    // Assert: every stamped item carries the turn the flat history started for it.
+    let turns = snapshot
+        .items
+        .iter()
+        .map(|item| item.turn.as_ref().map(|turn| turn.as_str().to_owned()))
+        .collect::<Vec<_>>();
+    let first = Some(first_turn.clone());
+    let second = Some(second_turn.clone());
+    assert_eq!(
+        turns,
+        vec![first.clone(), first.clone(), first, second.clone(), second],
+        "{:?}",
+        snapshot.items
+    );
+    test.shutdown().await;
+}
+
 /// V15 end to end: a real close and a second load keep agent-named UUIDv7 ids, give the
 /// unnamed thinking a new id under a higher history number, and a later update to the tool
 /// sharing the message's id string changes only the tool. The closed run's event port is

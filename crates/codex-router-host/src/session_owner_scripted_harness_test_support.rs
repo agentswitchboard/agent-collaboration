@@ -20,10 +20,10 @@ use provider_session_machines::{
         CreatedSetupReport, EventRefusal, ExactTurn, HarnessOwnerEvents, HarnessOwnerRecovery,
         HarnessProvider, HarnessSessionId, Held, LifecycleRefusal, LifecycleReply,
         ObservedTurnApprovalLeaseRefusal, OpenAttempt, OpenRequest, OpeningFact, OpeningFailure,
-        OwnerHarnessBinding, PermissionModeReport, ReplayCompleteness, RestoreLoadReadback,
-        RestoreSettingRefusal, RestoredOpening, RunRetirement, SessionCreatedSetupFact,
-        SessionLifecycleFact, SessionLifecyclePort, SettingAttempt, SettingFact, SetupReport,
-        SlotEvidence, StreamTurn,
+        OwnerHarnessBinding, PermissionModeReport, ReplayCompleteness, ReplayedHistoryFact,
+        RestoreLoadReadback, RestoreSettingRefusal, RestoredOpening, RunRetirement,
+        SessionCreatedSetupFact, SessionLifecycleFact, SessionLifecyclePort, SettingAttempt,
+        SettingFact, SetupReport, SlotEvidence, StreamTurn,
     },
     session_lifecycle_machine::{CloseAttempt, LoadAttempt, RestoreVia},
     session_owner::{
@@ -142,8 +142,11 @@ impl PausedReplay {
             .events
             .send(SessionLifecycleFact::Replay {
                 run: self.run,
-                events: self.captured,
-                items: Vec::new(),
+                history: self
+                    .captured
+                    .into_iter()
+                    .map(ReplayedHistoryFact::Event)
+                    .collect(),
             })
             .await;
         self.reply.send(OpeningFact::Restored {
@@ -437,24 +440,33 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                                     std::future::pending::<()>().await;
                                     return;
                                 }
-                                let (replay, items) = if let Some(turns) = &acp_turns {
-                                    let mut projection = acp_projection();
-                                    for update in &turns.replay {
-                                        projection
-                                            .observe(update)
-                                            .expect("replayed ACP update projects");
-                                    }
-                                    projection.finish_turn().expect("replayed items finish");
-                                    let replayed = projection
-                                        .take_replay()
-                                        .expect("history splits as a load reports it");
+                                let history = if let Some(turns) = &acp_turns {
+                                    // The production load replay: it recovers each turn and
+                                    // keeps events and items in one order.
+                                    let (projection, replayed) =
+                                        acp_client_runtime::acp_projection_fixture::AcpProjectionFixture::load(
+                                            SCRIPTED_SESSION,
+                                            Arc::new(acp_provider_adapters::StandardAcpBehavior),
+                                            &turns.replay,
+                                        )
+                                        .expect("the load replays its ACP history");
                                     let mut guard = lock(&state);
                                     guard.projection = Some(projection);
-                                    guard.sent_flat.extend(replayed.events.iter().cloned());
-                                    (replayed.events, replayed.items)
+                                    guard.sent_flat.extend(replayed.history.iter().filter_map(
+                                        |step| match step {
+                                            ReplayedHistoryFact::Event(event) => {
+                                                Some(event.clone())
+                                            }
+                                            ReplayedHistoryFact::Item(_) => None,
+                                        },
+                                    ));
+                                    replayed.history
                                 } else {
                                     match capture.capture() {
-                                        Ok(replay) => (replay, Vec::new()),
+                                        Ok(replay) => replay
+                                            .into_iter()
+                                            .map(ReplayedHistoryFact::Event)
+                                            .collect(),
                                         Err(failure) => {
                                             record(&journal, ScriptObservation::ReplayLost(run));
                                             reply.send(OpeningFact::RestoreFailed { run, failure });
@@ -463,11 +475,7 @@ impl OwnerHarnessBinding<OwnerHarnessPayloads> for ScriptedBinding {
                                     }
                                 };
                                 if events
-                                    .send(SessionLifecycleFact::Replay {
-                                        run,
-                                        events: replay,
-                                        items,
-                                    })
+                                    .send(SessionLifecycleFact::Replay { run, history })
                                     .await
                                     .is_err()
                                 {

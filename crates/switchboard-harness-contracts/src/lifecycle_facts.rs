@@ -14,14 +14,22 @@ pub type LifecycleReply<Fact> = Box<dyn ReservedReply<Fact>>;
 pub type LifecycleEventPort<Event, SkillView, TurnOutcome, ItemFact> =
     Arc<dyn EventPort<LifecycleFact<Event, SkillView, TurnOutcome, ItemFact>>>;
 
+/// One step of a load's history: a chronological event or a typed item change. The steps
+/// keep the order the harness made them in, because the events around an item (the turn
+/// started and ended) say which turn the item belongs to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReplayedHistoryFact<Event, ItemFact> {
+    Event(Event),
+    Item(ItemFact),
+}
+
 pub enum LifecycleFact<Event, SkillView, TurnOutcome, ItemFact> {
-    /// Captured load history in ingress order. The opening answer reports capture
-    /// completeness. Empty history is valid, and unavailable replay fails the open.
-    /// `items` carries the same history's typed item changes, in their own order.
+    /// Captured load history in ingress order: events and typed item changes interleaved
+    /// as the harness made them. The opening answer reports capture completeness. Empty
+    /// history is valid, and unavailable replay fails the open.
     Replay {
         run: RunAttempt<LoadAttempt>,
-        events: Vec<Event>,
-        items: Vec<ItemFact>,
+        history: Vec<ReplayedHistoryFact<Event, ItemFact>>,
     },
     Stream {
         run: SessionGeneration,
