@@ -95,7 +95,8 @@ fn decision() -> Value {
 
 fn request_view() -> Value {
     json!({
-        "kind":"providerApproval", "requestId": REQUEST_ID, "offer": approval_offer(),
+        "kind":"providerApproval", "requestId": REQUEST_ID, "sessionId": CENTRAL_SESSION_ID,
+        "offer": approval_offer(),
         "state": {
             "kind":"ended","ending":{"kind":"standing","ending":{"kind":"decided","by":deciding_person()}},
             "endedAt": RAISED_AT, "delivery": {"kind": "receivedByHolder"}
@@ -188,7 +189,7 @@ macro_rules! expected_wire_roots {
         $root!(Delivery, json!({"kind":"owed"}), json!({"kind":"receivedByHolder"}), json!({"kind":"closedWithoutReceipt"}));
         $root!(RequestState, json!({"kind":"waiting","status":"passedOn"}), json!({"kind":"ended","ending":ending()}));
         $root!(RequestView, request_view(),
-            json!({"kind":"providerQuestion","requestId":REQUEST_ID,"offer":question_offer(),"window":approval_window(),
+            json!({"kind":"providerQuestion","requestId":REQUEST_ID,"sessionId":CENTRAL_SESSION_ID,"offer":question_offer(),"window":approval_window(),
                 "state":{"kind":"ended","ending":{"kind":"giver","decision":{"answer":{"kind":"declined"},"by":deciding_person()}},
                          "endedAt":RAISED_AT,"delivery":{"kind":"owed"}}}));
         $root!(ApprovalWindow, approval_window());
@@ -525,13 +526,13 @@ fn each_concrete_ending_and_request_state_uses_the_named_reader() -> Result<(), 
                     RAISED_AT
                 };
                 assert_objects_require_named_maps::<RequestView>(&json!({
-                    "kind":kind,"requestId":REQUEST_ID,"offer":offer,"window":approval_window(),
+                    "kind":kind,"requestId":REQUEST_ID,"sessionId":CENTRAL_SESSION_ID,"offer":offer,"window":approval_window(),
                     "state":{"kind":"ended","ending":projection,"endedAt":end_time,"delivery":{"kind":"owed"}}
                 }))?;
             }
         }
         assert_objects_require_named_maps::<RequestView>(&json!({
-            "kind":kind,"requestId":REQUEST_ID,"offer":offer,"window":approval_window(),
+            "kind":kind,"requestId":REQUEST_ID,"sessionId":CENTRAL_SESSION_ID,"offer":offer,"window":approval_window(),
             "state":{"kind":"waiting","status":"pending"}
         }))?;
     }

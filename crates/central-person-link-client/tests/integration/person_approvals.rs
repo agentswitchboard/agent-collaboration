@@ -53,6 +53,9 @@ use super::PERSON;
 #[path = "person_approval_variants.rs"]
 mod variants;
 
+#[path = "person_approval_sessions.rs"]
+mod sessions;
+
 #[path = "person_approval_fixture.rs"]
 mod fixture;
 

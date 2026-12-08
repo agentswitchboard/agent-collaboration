@@ -245,7 +245,9 @@ impl Scenario {
     }
 
     fn expected_read(&self, row: usize, actor: Actor, view: View, changed: bool) -> Value {
-        let Raise::ProviderApproval { offer, .. } = self.raise(row, changed) else {
+        let raise = self.raise(row, changed);
+        let session = raise.requesting_session().clone();
+        let Raise::ProviderApproval { offer, .. } = raise else {
             panic!("the model fixture owns an approval offer");
         };
         let state = if let Some((ending, at, delivery)) = view.ending {
@@ -254,7 +256,8 @@ impl Scenario {
         } else {
             json!({"kind":"waiting","status":wire_waiting(view.forwarded)})
         };
-        json!({"kind":"providerApproval","requestId":self.key(row).request_id,"offer":offer,
+        json!({"kind":"providerApproval","requestId":self.key(row).request_id,
+            "sessionId":session,"offer":offer,
             "state":state,"window":ApprovalWindow::from_first_save(time(view.raised_at)).unwrap()})
     }
 }

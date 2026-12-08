@@ -65,6 +65,7 @@ fn person_calls() -> [PersonCall; 12] {
         PersonCall::ListApprovals(ListPersonApprovals {
             filter: ApprovalListFilter::Waiting,
             cursor: None,
+            session_id: None,
         }),
         PersonCall::ReadApproval(ReadPersonApproval {
             request_id: request_id.clone(),

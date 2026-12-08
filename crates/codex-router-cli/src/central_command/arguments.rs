@@ -4,8 +4,8 @@ use super::workspace_members::{
 };
 use central_person_link_client::{
     approvals::{
-        Answer, ApprovalListFilter, ApprovalRequestId, OfferedOptionId, OwnerDecisionRequest,
-        RequestId, WorkLogEntryId,
+        Answer, ApprovalListFilter, ApprovalRequestId, CentralSessionId, OfferedOptionId,
+        OwnerDecisionRequest, RequestId, WorkLogEntryId,
     },
     machines::{MachineAllowanceState, MachineId, OrganizationMachineStateFilter, WorkspaceId},
     workspaces::{WorkspaceCreateDescription, WorkspaceCreateName},
@@ -324,6 +324,7 @@ pub(crate) enum ApprovalCommand {
     List {
         output: ApprovalOutput,
         filter: ApprovalListFilter,
+        session_id: Option<CentralSessionId>,
     },
     Read {
         output: ApprovalOutput,
@@ -383,6 +384,9 @@ enum ApprovalAction {
         /// Include ended requests still visible in Central.
         #[arg(long)]
         all: bool,
+        /// List only requests raised by this provider session.
+        #[arg(long = "session-id", value_name = "SESSION_ID")]
+        session_id: Option<CentralSessionId>,
     },
     /// Read the offer and status of one request.
     Read {
@@ -419,13 +423,18 @@ enum ApprovalAction {
 impl ApprovalAction {
     fn into_command(self) -> Result<ApprovalCommand, super::CentralCommandError> {
         Ok(match self {
-            Self::List { output, all } => ApprovalCommand::List {
+            Self::List {
+                output,
+                all,
+                session_id,
+            } => ApprovalCommand::List {
                 output,
                 filter: if all {
                     ApprovalListFilter::All
                 } else {
                     ApprovalListFilter::Waiting
                 },
+                session_id,
             },
             Self::Read { output, request_id } => ApprovalCommand::Read { output, request_id },
             Self::ReadOwnerDecision { output, entry_id } => ApprovalCommand::OwnerDecision {

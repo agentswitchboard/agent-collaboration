@@ -63,8 +63,12 @@ pub(super) async fn run(
     stderr: &mut impl Write,
 ) -> Result<ApprovalExit, CentralCommandError> {
     let status = match command {
-        ApprovalCommand::List { output, filter } => {
-            let reply = client.list_approvals(filter).await?;
+        ApprovalCommand::List {
+            output,
+            filter,
+            session_id,
+        } => {
+            let reply = client.list_session_approvals(filter, session_id).await?;
             if output.json {
                 write_json(stdout, &reply)?;
             } else {
@@ -385,7 +389,11 @@ fn write_summary(stdout: &mut impl Write, summary: &RequestSummary) -> std::io::
             ending: ApprovalSummaryEnding::TimedOut,
         } => "timed out",
     };
-    writeln!(stdout, "{}  {kind}  {state}", summary.request_id)
+    writeln!(
+        stdout,
+        "{}  {kind}  {state}  session {}",
+        summary.request_id, summary.session_id
+    )
 }
 
 fn write_request(stdout: &mut impl Write, view: &RequestView) -> std::io::Result<()> {

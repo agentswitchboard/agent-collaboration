@@ -67,6 +67,16 @@ async fn session_page(rows: PageRows, mode: PageMode) -> Result<Vec<String>, Str
 
 /// Reads the fixed organization's People request page from the start, endings included.
 async fn request_page(rows: PageRows, mode: PageMode) -> Result<Vec<String>, String> {
+    request_page_for_session(rows, mode, None).await
+}
+
+/// Reads the People request page, optionally only the requests `session` raised. Rows carry
+/// no provenance, so the workspace term passes them through.
+async fn request_page_for_session(
+    rows: PageRows,
+    mode: PageMode,
+    session: Option<&str>,
+) -> Result<Vec<String>, String> {
     seeded(rows)
         .await
         .read_first_column(
@@ -78,6 +88,8 @@ async fn request_page(rows: PageRows, mode: PageMode) -> Result<Vec<String>, Str
                 Text(CUTOFF),
                 Integer(mode.flag()),
                 Integer(10),
+                Null,
+                session.map_or(Null, Text),
             ],
         )
         .await
@@ -309,6 +321,40 @@ async fn request_page_skips_another_organizations_request() {
         Ok(vec![row_id(1)]),
         "the People request page listed another organization's request"
     );
+}
+
+#[tokio::test]
+async fn request_page_for_one_session_skips_another_sessions_request() {
+    // Arrange: request 2 differs from request 1 only in the session that raised it.
+    let rows = || {
+        waiting_beside(
+            SeededDestination::people(1, 1),
+            SeededRequest {
+                holder_session: OTHER_SESSION,
+                ..SeededRequest::waiting(2)
+            },
+            SeededDestination::people(2, 2),
+        )
+    };
+
+    // Act
+    let scoped = request_page_for_session(rows(), PageMode::Visible, Some(SESSION)).await;
+    let unscoped = request_page_for_session(rows(), PageMode::Visible, None).await;
+    let unknown = request_page_for_session(
+        rows(),
+        PageMode::Visible,
+        Some("019b5000-0000-7000-8000-00000000e0ff"),
+    )
+    .await;
+
+    // Assert
+    assert_eq!(
+        scoped,
+        Ok(vec![row_id(1)]),
+        "the People request page for one session listed another session's request"
+    );
+    assert_eq!(unscoped, Ok(vec![row_id(2), row_id(1)]));
+    assert_eq!(unknown, Ok(Vec::new()));
 }
 
 #[tokio::test]

@@ -72,7 +72,12 @@ pub async fn apply_person_command<Transaction: ApprovalPersonStoreTransaction>(
         PersonApprovalAction::List(admitted) => {
             let request = admitted.request();
             let reply = store
-                .list_person_requests(admitted.identity(), request.filter, request.cursor.as_ref())
+                .list_person_requests(
+                    admitted.identity(),
+                    request.filter,
+                    request.cursor.as_ref(),
+                    request.session_id.as_ref(),
+                )
                 .await?;
             (
                 PersonApprovalStoreReply::List(reply),
