@@ -6565,6 +6565,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-session-read-service"
+version = "0.1.195"
+dependencies = [
+ "chrono",
+ "hegeltest",
+ "router-clock",
+ "serde_json",
+ "switchboard-session-calls",
+ "switchboard-session-events",
+ "switchboard-session-log",
+ "switchboard-session-payloads",
+ "switchboard-session-ports",
+ "switchboard-session-read-service",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+ "workspace-ids",
+]
+
+[[package]]
 name = "switchboard-session-read-version"
 version = "0.1.195"
 dependencies = [

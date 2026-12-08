@@ -176,9 +176,14 @@ pub enum SearchReadScope {
     /// A remote reader: only sessions bound to one of these workspaces. A local-only session
     /// and a session in any other workspace are never returned, and nothing hints they exist.
     Workspaces(Vec<WorkspaceId>),
+    /// The verified local owner: sessions bound to no workspace, and sessions bound to one of
+    /// these workspaces (the owner's own ticket grants). Loopback never reaches another
+    /// workspace's sessions (D43).
+    LocalOnlyAndWorkspaces(Vec<WorkspaceId>),
 }
 
-/// One search hit: where the words are and whose they were.
+/// One search hit: where the words are, whose they were, the saved event they came from and
+/// the item's fixed place.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchHit {
     pub session_key: String,
@@ -186,7 +191,16 @@ pub struct SearchHit {
     pub item_id: String,
     pub event_id: String,
     pub speaker: SearchSpeaker,
+    /// The number of the saved event whose body the words came from.
+    pub event_number: u64,
+    /// The item's fixed place.
+    pub place: u64,
+    /// A short stretch of the matched words around the first match.
+    pub snippet: String,
 }
+
+/// The longest snippet a hit carries, in tokens either side of the match.
+const SNIPPET_TOKENS: i64 = 12;
 
 pub(crate) async fn search(
     connection: &mut SqliteConnection,
@@ -197,33 +211,42 @@ pub(crate) async fn search(
     let Some(match_expression) = match_expression(query) else {
         return Ok(Vec::new());
     };
-    let (all_sessions, workspaces) = match scope {
-        SearchReadScope::ThisMachine => (1_i64, String::from("[]")),
-        SearchReadScope::Workspaces(workspaces) => (
-            0_i64,
-            serde_json::to_string(
-                &workspaces
-                    .iter()
-                    .map(WorkspaceId::as_str)
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|_| SessionLogStoreError::InvalidRow("search workspace scope"))?,
-        ),
+    let workspace_list = |workspaces: &[WorkspaceId]| {
+        serde_json::to_string(
+            &workspaces
+                .iter()
+                .map(WorkspaceId::as_str)
+                .collect::<Vec<_>>(),
+        )
+        .map_err(|_| SessionLogStoreError::InvalidRow("search workspace scope"))
     };
-    let rows = sqlx::query(
-        "SELECT headers.session_key, entries.history_id, entries.item_id, entries.event_id, entries.speaker \
+    let (all_sessions, local_only, workspaces) = match scope {
+        SearchReadScope::ThisMachine => (1_i64, 0_i64, String::from("[]")),
+        SearchReadScope::Workspaces(workspaces) => (0, 0, workspace_list(workspaces)?),
+        SearchReadScope::LocalOnlyAndWorkspaces(workspaces) => (0, 1, workspace_list(workspaces)?),
+    };
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT headers.session_key, entries.history_id, entries.item_id, entries.event_id, entries.speaker, \
+                events.event_number, items.place, \
+                snippet(session_search_index, 0, '', '', '…', {SNIPPET_TOKENS}) \
          FROM session_search_index \
          JOIN session_search_entries AS entries ON entries.index_rowid = session_search_index.rowid \
          JOIN session_histories AS histories ON histories.history_id = entries.history_id \
          JOIN session_headers AS headers ON headers.session_log_id = histories.session_log_id \
+         JOIN session_events AS events ON events.event_id = entries.event_id \
+         JOIN session_items AS items \
+           ON items.history_id = entries.history_id AND items.item_id = entries.item_id \
          WHERE session_search_index MATCH ? \
            AND histories.replaced = 0 \
-           AND (? = 1 OR headers.workspace_id IN (SELECT value FROM json_each(?))) \
+           AND (? = 1 \
+                OR (? = 1 AND headers.workspace_id IS NULL) \
+                OR headers.workspace_id IN (SELECT value FROM json_each(?))) \
          ORDER BY session_search_index.rank, entries.event_id \
-         LIMIT ?",
-    )
+         LIMIT ?"
+    )))
     .bind(match_expression)
     .bind(all_sessions)
+    .bind(local_only)
     .bind(workspaces)
     .bind(i64::from(limit))
     .fetch_all(&mut *connection)
@@ -237,6 +260,9 @@ pub(crate) async fn search(
                 item_id: row.get(2),
                 event_id: row.get(3),
                 speaker: decode_kind(row.get::<&str, _>(4))?,
+                event_number: crate::session_rows::stored_count(row.get(5), "event_number")?,
+                place: crate::session_rows::stored_count(row.get(6), "place")?,
+                snippet: row.get(7),
             })
         })
         .collect()

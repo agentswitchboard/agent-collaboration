@@ -1,0 +1,120 @@
+//! Who may read what (D43, S14-02). Authorization runs before anything about the session other
+//! than its workspace binding is looked at, and every failure is the same refusal.
+//!
+//! A session bound to a workspace is read only through a verified ticket that grants that
+//! workspace `read_sessions`, at values the gate still holds; the local owner's loopback proof
+//! never reaches it. A session bound to no workspace is read only by the verified local owner.
+
+use switchboard_session_log::SearchReadScope;
+use switchboard_session_ports::{
+    AuthorizedWorkspaceGrant, ReadReach, TicketAuthorityFloors, VerifiedReadPrincipal,
+    WorkspaceFence, WorkspaceSessionPermission,
+};
+use workspace_ids::{PersonId, WorkspaceId};
+
+use crate::revocation_gate::{ReleaseFence, RevocationGate};
+
+/// The fence a session read is released under, or `None` when the caller may not read it.
+pub(crate) fn authorize_session(
+    principal: &VerifiedReadPrincipal,
+    session_workspace: Option<&WorkspaceId>,
+    gate: &RevocationGate,
+) -> Option<ReleaseFence> {
+    let fence = match session_workspace {
+        None => principal.is_local_owner().then(|| ReleaseFence {
+            person_id: principal.person_id().clone(),
+            ticket_floors: None,
+            workspaces: Vec::new(),
+        })?,
+        Some(workspace_id) => {
+            let ticket = principal.workspace_ticket()?;
+            let grant = readable_grants(ticket.grants())
+                .find(|grant| grant.workspace_id == *workspace_id)?;
+            ReleaseFence {
+                person_id: principal.person_id().clone(),
+                ticket_floors: Some(ticket.floors()),
+                workspaces: vec![grant.fence()],
+            }
+        }
+    };
+    gate.holds(&fence).then_some(fence)
+}
+
+/// Everything a search result set is bound to. A continuation presented under any other
+/// scope, a narrower renewed ticket included, is refused.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SearchScopeDigest {
+    person_id: PersonId,
+    local_owner: bool,
+    ticket_floors: Option<TicketAuthorityFloors>,
+    /// Sorted by workspace.
+    workspaces: Vec<WorkspaceFence>,
+}
+
+/// What a search may read, the fence its replies are released under, and its digest.
+pub(crate) struct SearchAuthority {
+    pub(crate) scope: SearchReadScope,
+    pub(crate) fence: ReleaseFence,
+    pub(crate) digest: SearchScopeDigest,
+}
+
+/// The search scope of a caller, or `None` when the gate no longer holds its ticket.
+pub(crate) fn authorize_search(
+    principal: &VerifiedReadPrincipal,
+    gate: &RevocationGate,
+) -> Option<SearchAuthority> {
+    let ticket = principal.workspace_ticket();
+    let mut workspaces: Vec<WorkspaceFence> = ticket
+        .map(|ticket| {
+            readable_grants(ticket.grants())
+                .map(AuthorizedWorkspaceGrant::fence)
+                .collect()
+        })
+        .unwrap_or_default();
+    workspaces.sort_by(|left, right| left.workspace_id.cmp(&right.workspace_id));
+    let workspace_ids: Vec<WorkspaceId> = workspaces
+        .iter()
+        .map(|fence| fence.workspace_id.clone())
+        .collect();
+    let scope = match principal.reach() {
+        ReadReach::WorkspaceTicket(_) => SearchReadScope::Workspaces(workspace_ids),
+        ReadReach::LocalOwner | ReadReach::LocalOwnerWithWorkspaceTicket(_) => {
+            SearchReadScope::LocalOnlyAndWorkspaces(workspace_ids)
+        }
+    };
+    let ticket_floors = (!workspaces.is_empty())
+        .then(|| ticket.map(switchboard_session_ports::WorkspaceTicketAuthority::floors))
+        .flatten();
+    let fence = ReleaseFence {
+        person_id: principal.person_id().clone(),
+        ticket_floors,
+        workspaces: workspaces.clone(),
+    };
+    if !gate.holds(&fence) {
+        return None;
+    }
+    Some(SearchAuthority {
+        scope,
+        digest: SearchScopeDigest {
+            person_id: principal.person_id().clone(),
+            local_owner: principal.is_local_owner(),
+            ticket_floors,
+            workspaces,
+        },
+        fence,
+    })
+}
+
+fn readable_grants(
+    grants: &[AuthorizedWorkspaceGrant],
+) -> impl Iterator<Item = &AuthorizedWorkspaceGrant> {
+    grants.iter().filter(|grant| {
+        grant
+            .permissions
+            .contains(&WorkspaceSessionPermission::ReadSessions)
+    })
+}
+
+#[cfg(test)]
+#[path = "read_authorization_test.rs"]
+mod tests;

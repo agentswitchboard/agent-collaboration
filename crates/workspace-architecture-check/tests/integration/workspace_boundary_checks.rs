@@ -112,6 +112,7 @@ pub(in super::super) fn check_boundaries(
     check_closed_workspace_edges(graph, SESSION_STORE.0, SESSION_STORE.1)?;
     check_closed_workspace_edges(graph, SESSION_EVENTS.0, SESSION_EVENTS.1)?;
     check_closed_workspace_edges(graph, SESSION_REGISTRATION.0, SESSION_REGISTRATION.1)?;
+    check_closed_workspace_edges(graph, SESSION_READ_SERVICE.0, SESSION_READ_SERVICE.1)?;
     check_harness_layers(graph)?;
     check_job_reachability(
         graph,

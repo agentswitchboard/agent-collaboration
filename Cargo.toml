@@ -76,6 +76,7 @@ members = [
     "crates/switchboard-session-read-version",
     "crates/switchboard-session-calls",
     "crates/switchboard-session-ports",
+    "crates/switchboard-session-read-service",
     "crates/switchboard-session-store",
     "crates/switchboard-session-registration",
     "crates/switchboard-credentials-store",
