@@ -1,5 +1,6 @@
-//! D43: Central's registration, already known before a session's first lasting save, is
-//! recorded on the log header in that save's own commit.
+//! D43: Central's registration, already in the provider store before a session's first lasting
+//! save, is recorded on the log header in that save's own commit, whether or not the publisher
+//! had found it before; and saves that look it up still reach the log in the owner's order.
 
 use std::{
     num::NonZeroUsize,
@@ -23,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use workspace_ids::WorkspaceId;
 
 use super::super::{DurablePublicationOutcome, DurablePublisher, session_log_key};
-use super::{baseline, fixed_v7, started};
+use super::{baseline, ended, fixed_v7, started};
 use crate::{
     ProviderSessionEventHub, RecordingBudget, SessionLogWriter, owner_inbox::HubPublicationFact,
     owner_inbox::HubPublicationStamp,
@@ -89,10 +90,10 @@ async fn register(store: &mut ProviderOperationStore, root: &std::path::Path) {
         .expect("registered row");
 }
 
-fn reply(text: &str) -> Item {
+fn reply(turn: &str, text: &str) -> Item {
     Item {
         id: "reply".parse().expect("item id"),
-        turn: Some("turn-1".parse().expect("turn id")),
+        turn: Some(turn.parse().expect("turn id")),
         order: ItemOrder::from(1),
         first_seen_at_ms: FirstSeenAtMs::try_from(1_000).expect("first seen"),
         body: ItemBody::Assistant {
@@ -128,92 +129,20 @@ async fn header_and_events(path: &std::path::Path, key: &str) -> (Option<String>
     (workspace.flatten(), events)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_registration_known_before_the_first_save_is_bound_in_that_saves_own_commit() {
-    let root = tempfile::tempdir().expect("temporary root");
-    let path = root
-        .path()
-        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
-    let mut provider_store = ProviderOperationStore::open(&root.path().join("operations.sqlite"))
-        .await
-        .expect("operations store");
-    register(&mut provider_store, root.path()).await;
-    let clock: Arc<dyn RuntimeClock> =
-        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-    // Holds the writer just after the first commit that follows arming, before it answers.
-    let armed: Arc<Mutex<Option<CommitGate>>> = Arc::default();
-    let probe_gate = Arc::clone(&armed);
-    let log_store = SessionLogStore::open(&path)
-        .await
-        .expect("session log")
-        .with_probe(Box::new(move |point| {
-            if point == SessionLogFaultPoint::AfterCommit
-                && let Some((entered, release)) = probe_gate.lock().expect("gate").take()
-            {
-                let _sent = entered.send(());
-                let _released = release.recv();
-            }
-        }));
-    let (writer, writer_task) =
-        SessionLogWriter::with_store(log_store, Arc::clone(&clock), RecordingBudget::default());
-    writer.run_startup_recovery().await.expect("startup repair");
-    let stop = CancellationToken::new();
-    tokio::spawn(writer_task.run(stop.clone()));
-    let hub = Arc::new(
-        ProviderSessionEventHub::new(Arc::new(tokio::sync::Mutex::new(provider_store)), clock)
-            .with_session_log(Arc::clone(&writer)),
-    );
-    let session: message_board::SessionRef =
-        serde_json::from_value(session_json()).expect("session");
-    let (inbox, inbox_task) =
-        hub.owner_inbox(session.clone(), NonZeroUsize::new(8).expect("capacity"));
-    let incarnation = fixed_v7(3);
-    inbox
-        .install_incarnation(None, incarnation)
-        .expect("install owner");
-    tokio::spawn(inbox_task.expect("inbox worker").run(stop.clone()));
-    let publisher = DurablePublisher::for_hub_session(&hub, &session, inbox);
-    let stamp = |sequence| HubPublicationStamp {
-        incarnation,
-        sequence,
-    };
-    let key = session_log_key(&session);
-    let known_to_the_hub = hub
-        .registered_workspace(&session)
-        .await
-        .map(|(_central_id, workspace)| workspace.to_string());
-
-    // A batch that saves nothing reaches its readers, then finds Central's registration; the
-    // session has no log yet, so there is no header to bind.
-    publisher.publish_rebase(stamp(1), baseline()).await;
-    let settings_only = publisher
-        .publish_commit(
-            stamp(2),
-            vec![HubPublicationFact::Event(SessionEvent::StateChanged {
-                state: SessionState::Idle,
-            })],
-            0,
-        )
-        .await;
-    let before_first_save = header_and_events(&path, key.as_str()).await;
-    // The first lasting save: held just after its commit, before anything else can run.
-    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-    *armed.lock().expect("gate") = Some((entered_tx, release_rx));
-    let first_save = tokio::spawn(publisher.publish_commit(stamp(3), vec![started("turn-1")], 0));
-    tokio::task::spawn_blocking(move || entered_rx.recv())
-        .await
-        .expect("join")
-        .expect("the first save committed");
-    let at_its_commit = header_and_events(&path, key.as_str()).await;
-    release_tx.send(()).expect("release the writer");
-    let first_saved = first_save.await.expect("first save");
-    // A searchable reply in the same session, then a workspace-scoped search through a
-    // separate open of the log.
+/// Saves a searchable reply in `turn` through `writer`, then counts the hits for its words
+/// from the registered workspace and from another one, through a separate open of the log.
+async fn scoped_hits(
+    writer: &SessionLogWriter,
+    path: &std::path::Path,
+    turn: &str,
+) -> (usize, usize) {
+    let key = session_log_key(&serde_json::from_value(session_json()).expect("session"));
     for payload in [
-        SessionLogEventPayload::ItemOpened { item: reply("") },
+        SessionLogEventPayload::ItemOpened {
+            item: reply(turn, ""),
+        },
         SessionLogEventPayload::ItemFinished {
-            item: reply("registered workspace words"),
+            item: reply(turn, "registered workspace words"),
         },
     ] {
         writer
@@ -221,22 +150,167 @@ async fn a_registration_known_before_the_first_save_is_bound_in_that_saves_own_c
             .await
             .expect("saved");
     }
-    let mut searcher = SessionLogStore::open(&path).await.expect("a separate open");
-    let scoped = |workspace: &str| {
-        SearchReadScope::Workspaces(vec![
+    let mut searcher = SessionLogStore::open(path).await.expect("a separate open");
+    let mut counts = Vec::new();
+    for workspace in [REGISTERED_WORKSPACE, OTHER_WORKSPACE] {
+        let scope = SearchReadScope::Workspaces(vec![
             WorkspaceId::try_from(workspace.to_owned()).expect("workspace"),
-        ])
-    };
-    let in_registered = searcher
-        .search("registered", &scoped(REGISTERED_WORKSPACE), 10)
+        ]);
+        counts.push(
+            searcher
+                .search("registered", &scope, 10)
+                .await
+                .expect("search")
+                .len(),
+        );
+    }
+    (counts[0], counts[1])
+}
+
+/// A real provider store, session log (held just after the first commit following arming),
+/// hub, owner inbox and publisher for one session.
+struct Fixture {
+    root: tempfile::TempDir,
+    path: std::path::PathBuf,
+    hub: Arc<ProviderSessionEventHub>,
+    writer: Arc<SessionLogWriter>,
+    writer_task: tokio::task::JoinHandle<()>,
+    publisher: DurablePublisher,
+    incarnation: uuid::Uuid,
+    gate: Arc<Mutex<Option<CommitGate>>>,
+    stop: CancellationToken,
+}
+
+impl Fixture {
+    async fn new(registered: bool) -> Self {
+        let root = tempfile::tempdir().expect("temporary root");
+        let path = root
+            .path()
+            .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+        let mut provider_store =
+            ProviderOperationStore::open(&root.path().join("operations.sqlite"))
+                .await
+                .expect("operations store");
+        if registered {
+            register(&mut provider_store, root.path()).await;
+        }
+        let clock: Arc<dyn RuntimeClock> =
+            Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let gate: Arc<Mutex<Option<CommitGate>>> = Arc::default();
+        let probe_gate = Arc::clone(&gate);
+        let log_store = SessionLogStore::open(&path)
+            .await
+            .expect("session log")
+            .with_probe(Box::new(move |point| {
+                if point == SessionLogFaultPoint::AfterCommit
+                    && let Some((entered, release)) = probe_gate.lock().expect("gate").take()
+                {
+                    let _sent = entered.send(());
+                    let _released = release.recv();
+                }
+            }));
+        let (writer, writer_task) =
+            SessionLogWriter::with_store(log_store, Arc::clone(&clock), RecordingBudget::default());
+        writer.run_startup_recovery().await.expect("startup repair");
+        let stop = CancellationToken::new();
+        let writer_task = tokio::spawn(writer_task.run(stop.clone()));
+        let hub = Arc::new(
+            ProviderSessionEventHub::new(Arc::new(tokio::sync::Mutex::new(provider_store)), clock)
+                .with_session_log(Arc::clone(&writer)),
+        );
+        let session: message_board::SessionRef =
+            serde_json::from_value(session_json()).expect("session");
+        let (inbox, inbox_task) =
+            hub.owner_inbox(session.clone(), NonZeroUsize::new(8).expect("capacity"));
+        let incarnation = fixed_v7(3);
+        inbox
+            .install_incarnation(None, incarnation)
+            .expect("install owner");
+        tokio::spawn(inbox_task.expect("inbox worker").run(stop.clone()));
+        let publisher = DurablePublisher::for_hub_session(&hub, &session, inbox);
+        Self {
+            root,
+            path,
+            hub,
+            writer,
+            writer_task,
+            publisher,
+            incarnation,
+            gate,
+            stop,
+        }
+    }
+
+    fn stamp(&self, sequence: u64) -> HubPublicationStamp {
+        HubPublicationStamp {
+            incarnation: self.incarnation,
+            sequence,
+        }
+    }
+
+    fn key(&self) -> String {
+        self.publisher.session_key().as_str().to_owned()
+    }
+
+    async fn known_to_the_hub(&self) -> Option<String> {
+        let session = serde_json::from_value(session_json()).expect("session");
+        self.hub
+            .registered_workspace(&session)
+            .await
+            .map(|(_central_id, workspace)| workspace.to_string())
+    }
+
+    /// Arms the gate: the next commit holds the writer just after it until released.
+    fn hold_next_commit(&self) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *self.gate.lock().expect("gate") = Some((entered_tx, release_rx));
+        (entered_rx, release_tx)
+    }
+}
+
+async fn until_entered(entered: std::sync::mpsc::Receiver<()>) {
+    tokio::task::spawn_blocking(move || entered.recv())
         .await
-        .expect("search")
-        .len();
-    let in_other = searcher
-        .search("registered", &scoped(OTHER_WORKSPACE), 10)
-        .await
-        .expect("search")
-        .len();
+        .expect("join")
+        .expect("the save committed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registration_known_before_the_first_save_is_bound_in_that_saves_own_commit() {
+    let fixture = Fixture::new(true).await;
+    let key = fixture.key();
+    let known_to_the_hub = fixture.known_to_the_hub().await;
+
+    // A batch that saves nothing reaches its readers, then finds Central's registration; the
+    // session has no log yet, so there is no header to bind.
+    fixture
+        .publisher
+        .publish_rebase(fixture.stamp(1), baseline())
+        .await;
+    let settings_only = fixture
+        .publisher
+        .publish_commit(
+            fixture.stamp(2),
+            vec![HubPublicationFact::Event(SessionEvent::StateChanged {
+                state: SessionState::Idle,
+            })],
+            0,
+        )
+        .await;
+    let before_first_save = header_and_events(&fixture.path, &key).await;
+    // The first lasting save: held just after its commit, before anything else can run.
+    let (entered, release) = fixture.hold_next_commit();
+    let first_save = tokio::spawn(fixture.publisher.publish_commit(
+        fixture.stamp(3),
+        vec![started("turn-1")],
+        0,
+    ));
+    until_entered(entered).await;
+    let at_its_commit = header_and_events(&fixture.path, &key).await;
+    release.send(()).expect("release the writer");
+    let first_saved = first_save.await.expect("first save");
+    let hits = scoped_hits(&fixture.writer, &fixture.path, "turn-1").await;
 
     assert_eq!(
         known_to_the_hub.as_deref(),
@@ -256,9 +330,129 @@ async fn a_registration_known_before_the_first_save_is_bound_in_that_saves_own_c
     );
     assert_eq!(first_saved, DurablePublicationOutcome::Applied);
     assert_eq!(
-        (in_registered, in_other),
+        hits,
+        (1, 0),
+        "the registered workspace finds the session's words and another workspace does not"
+    );
+    fixture.stop.cancel();
+}
+
+/// Round 7 P1: a fresh publisher has found nothing yet, and the session's very first batch
+/// saves lasting facts. That save looks the registration up itself, so a crash straight after
+/// its commit, before any later lookup could run, still leaves the header bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_publishers_first_lasting_save_binds_a_registration_already_on_disk() {
+    let fixture = Fixture::new(true).await;
+    let key = fixture.key();
+    let known_to_the_hub = fixture.known_to_the_hub().await;
+
+    // No rebase and no earlier batch: the publisher's very first batch is lasting.
+    let (entered, release) = fixture.hold_next_commit();
+    let first_save = tokio::spawn(fixture.publisher.publish_commit(
+        fixture.stamp(1),
+        vec![started("turn-1")],
+        0,
+    ));
+    until_entered(entered).await;
+    let at_its_commit = header_and_events(&fixture.path, &key).await;
+    // The crash: the publication dies before its reply and its fallback, and the writer stops.
+    first_save.abort();
+    release.send(()).expect("release the writer");
+    fixture.stop.cancel();
+    let Fixture {
+        root,
+        path,
+        hub,
+        writer,
+        writer_task,
+        publisher,
+        ..
+    } = fixture;
+    writer_task.await.expect("writer stopped");
+    drop((publisher, hub, writer));
+    // A new process: the log reopened, its startup repair run, and nothing else.
+    let clock: Arc<dyn RuntimeClock> =
+        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (reopened, reopened_task) =
+        SessionLogWriter::open(&path, clock, RecordingBudget::default())
+            .await
+            .expect("reopened log");
+    let repair = reopened
+        .run_startup_recovery()
+        .await
+        .expect("startup repair");
+    let after_reopen = header_and_events(&path, &key).await;
+    let stop = CancellationToken::new();
+    tokio::spawn(reopened_task.run(stop.clone()));
+    reopened
+        .commit_events(
+            switchboard_session_log::SessionLogKey::new(key.clone()),
+            None,
+            vec![reopened.new_event(SessionLogEventPayload::TurnStarted {
+                turn_id: "turn-2".parse().expect("turn id"),
+            })],
+        )
+        .await
+        .expect("a later turn saved");
+    let hits = scoped_hits(&reopened, &path, "turn-2").await;
+
+    assert_eq!(known_to_the_hub.as_deref(), Some(REGISTERED_WORKSPACE));
+    assert_eq!(
+        at_its_commit,
+        (Some(REGISTERED_WORKSPACE.to_owned()), 1),
+        "the first save's own commit holds both its event and the header's workspace"
+    );
+    assert_eq!(repair.turns, 1, "the interrupted turn was repaired");
+    assert_eq!(
+        after_reopen,
+        (Some(REGISTERED_WORKSPACE.to_owned()), 2),
+        "the workspace survives the crash and the reopen with no owner activity"
+    );
+    assert_eq!(
+        hits,
         (1, 0),
         "the registered workspace finds the session's words and another workspace does not"
     );
     stop.cancel();
+    drop(root);
+}
+
+/// Saves that must look the registration up first still reach the log in the owner's order,
+/// even when the later batch's future is polled first.
+#[tokio::test]
+async fn saves_that_look_the_registration_up_first_keep_the_owners_order() {
+    let fixture = Fixture::new(false).await;
+    fixture
+        .publisher
+        .publish_rebase(fixture.stamp(1), baseline())
+        .await;
+    let start = fixture
+        .publisher
+        .publish_commit(fixture.stamp(2), vec![started("turn-1")], 0);
+    let end = fixture
+        .publisher
+        .publish_commit(fixture.stamp(3), vec![ended("turn-1")], 0);
+
+    let (ended_outcome, started_outcome) = tokio::join!(end, start);
+    let saved: Vec<u64> = fixture
+        .hub
+        .durable_events(&serde_json::from_value(session_json()).expect("session"))
+        .await
+        .iter()
+        .map(|event| event.event_number)
+        .collect();
+
+    assert_eq!(started_outcome, DurablePublicationOutcome::Applied);
+    assert_eq!(
+        ended_outcome,
+        DurablePublicationOutcome::Applied,
+        "the end was saved after its start, not refused as the end of a turn never opened"
+    );
+    assert_eq!(saved, [1, 2]);
+    assert_eq!(
+        header_and_events(&fixture.path, &fixture.key()).await,
+        (None, 2),
+        "a session Central never registered keeps no workspace"
+    );
+    fixture.stop.cancel();
 }

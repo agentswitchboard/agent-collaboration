@@ -15,18 +15,19 @@ use std::{
 
 use router_clock::RuntimeClock;
 use switchboard_session_log::{
-    PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord, SessionLogEventRefusal,
-    SessionLogKey, SessionLogSessionInput, SessionRegistrationBinding, StoredSessionLogEvent,
+    NewSessionLogEvent, PLAIN_JSON_ENCODING, SESSION_LOG_FORMAT_VERSION, SessionLogEventRecord,
+    SessionLogEventRefusal, SessionLogKey, SessionLogSessionInput, StoredSessionLogEvent,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::{
-    SessionLogCommitFailure, SessionLogCommitted, SessionLogWriter,
+    RegistrationLookup, SessionLogCommitFailure, SessionLogCommitted, SessionLogWriter,
     owner_inbox::{
         HubPublication, HubPublicationBaseline, HubPublicationFact, HubPublicationReceipt,
         HubPublicationRefusal, HubPublicationStamp, HubSessionInbox, InboxAppliedState,
     },
+    registration_lookup::RegistrationForSave,
     session_log_facts::lasting_log_facts,
     session_log_writer::SessionLogDurableCut,
 };
@@ -66,77 +67,82 @@ pub struct DurablePublisher {
     /// The previous batch's offer; each batch offers only after it, so the inbox sees the
     /// owner's order even though each save finishes on its own task.
     previous_offer: Mutex<Option<oneshot::Receiver<()>>>,
+    /// The latest save that waits to look up Central's registration before it is submitted;
+    /// every later save is submitted after it, so the log receives the owner's order.
+    previous_lookup_save: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
-/// Binds Central's registration to the session's log header once Central has registered it
-/// (D43); a local-only session has none and stays invisible to remote readers.
-///
-/// A registration already found rides the next save of lasting facts, so the header gets its
-/// workspace in the same commit as those events; the lookup after a batch reaches its readers
-/// binds a header whose session registered after its first save.
-pub struct RegistrationLookup {
-    hub: std::sync::Weak<crate::ProviderSessionEventHub>,
-    session: message_board::SessionRef,
-    bound: std::sync::atomic::AtomicBool,
-    /// Central's registration once a lookup has found it.
-    known: Mutex<Option<SessionRegistrationBinding>>,
+type SaveReceipt = Result<
+    oneshot::Receiver<Result<SessionLogCommitted, SessionLogCommitFailure>>,
+    SessionLogCommitFailure,
+>;
+
+/// A batch's lasting facts on their way into the log.
+enum LastingSave {
+    /// Submitted when the batch was published, with the registration it carries, if any.
+    Submitted {
+        receipt: SaveReceipt,
+        carries_registration: bool,
+    },
+    /// Waits for the earlier lookup save's submission, looks up Central's registration, then
+    /// submits with it, so even a session's first save binds a registration already on disk.
+    AfterLookup {
+        earlier: Option<oneshot::Receiver<()>>,
+        submitted: oneshot::Sender<()>,
+        writer: Arc<SessionLogWriter>,
+        session: SessionLogSessionInput,
+        events: Vec<NewSessionLogEvent>,
+    },
 }
 
-impl RegistrationLookup {
-    #[must_use]
-    pub fn new(
-        hub: std::sync::Weak<crate::ProviderSessionEventHub>,
-        session: message_board::SessionRef,
-    ) -> Self {
-        Self {
-            hub,
-            session,
-            bound: std::sync::atomic::AtomicBool::new(false),
-            known: Mutex::default(),
-        }
-    }
-
-    /// The registration a save should record on the header: known and not yet bound.
-    fn for_next_save(&self) -> Option<SessionRegistrationBinding> {
-        if self.bound.load(std::sync::atomic::Ordering::Acquire) {
-            return None;
-        }
-        self.known
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// A save that carried the registration committed: its group gave the session its header
-    /// and bound it in the same transaction.
-    fn bound_by_save(&self) {
-        self.bound.store(true, std::sync::atomic::Ordering::Release);
-    }
-
-    async fn bind_once(&self, writer: &SessionLogWriter, key: &SessionLogKey) {
-        if self.bound.load(std::sync::atomic::Ordering::Acquire) {
-            return;
-        }
-        let Some(hub) = self.hub.upgrade() else {
-            return;
+impl LastingSave {
+    /// Submits if not yet submitted, then waits for the commit.
+    async fn committed(
+        self,
+        registration: &RegistrationLookup,
+    ) -> Result<SessionLogCommitted, BatchNotSaved> {
+        let (receipt, carries_registration) = match self {
+            Self::Submitted {
+                receipt,
+                carries_registration,
+            } => (receipt, carries_registration),
+            Self::AfterLookup {
+                earlier,
+                submitted,
+                writer,
+                session,
+                events,
+            } => {
+                if let Some(earlier) = earlier {
+                    let _earlier_submitted = earlier.await;
+                }
+                let binding = registration.resolve_for_save().await;
+                let carries_registration = binding.is_some();
+                let receipt = writer.submit_events_with_registration(
+                    session.session_key.clone(),
+                    Some(session),
+                    binding,
+                    events,
+                );
+                let _next = submitted.send(());
+                (receipt, carries_registration)
+            }
         };
-        let Some((central_session_id, workspace_id)) =
-            hub.registered_workspace(&self.session).await
-        else {
-            return;
-        };
-        *self.known.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(SessionRegistrationBinding {
-                central_session_id: central_session_id.clone(),
-                workspace_id: Some(workspace_id.clone()),
-            });
-        if matches!(
-            writer
-                .bind_registration(key, &central_session_id, Some(&workspace_id))
-                .await,
-            Ok(true)
-        ) {
-            self.bound.store(true, std::sync::atomic::Ordering::Release);
+        let receipt = receipt.map_err(|failure| BatchNotSaved::Unsaved(failure.to_string()))?;
+        match receipt.await {
+            Ok(Ok(committed)) => {
+                if carries_registration {
+                    registration.bound_by_save();
+                }
+                Ok(committed)
+            }
+            Ok(Err(SessionLogCommitFailure::Refused(refusal))) => {
+                Err(BatchNotSaved::LogRefused(refusal))
+            }
+            Ok(Err(failure)) => Err(BatchNotSaved::Unsaved(failure.to_string())),
+            Err(_) => Err(BatchNotSaved::Unsaved(
+                "the session log's writer stopped".to_owned(),
+            )),
         }
     }
 }
@@ -189,6 +195,7 @@ impl DurablePublisher {
             session,
             registration: Arc::new(registration),
             previous_offer: Mutex::default(),
+            previous_lookup_save: Mutex::default(),
         }
     }
 
@@ -242,7 +249,54 @@ impl DurablePublisher {
         OfferTurn { previous, done }
     }
 
-    /// Saves the batch's lasting facts (submitted now, in the owner's order), then offers the
+    /// Starts the save of a batch's lasting facts, carrying Central's registration onto the
+    /// header in the same commit while the session is unbound (D43). Once the registration is
+    /// bound or found, and no earlier save still waits on a lookup, the save is submitted now;
+    /// otherwise it looks the registration up first, submitted after every earlier save.
+    fn save_lasting(
+        &self,
+        writer: &Arc<SessionLogWriter>,
+        events: Vec<NewSessionLogEvent>,
+    ) -> LastingSave {
+        let mut previous = self
+            .previous_lookup_save
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // An earlier lookup save that is already submitted (or was dropped) no longer orders
+        // anything.
+        let earlier = previous.take().and_then(|mut earlier_save| {
+            matches!(
+                earlier_save.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            )
+            .then_some(earlier_save)
+        });
+        if earlier.is_none()
+            && let RegistrationForSave::Ready(registration) = self.registration.for_save_now()
+        {
+            let carries_registration = registration.is_some();
+            return LastingSave::Submitted {
+                receipt: writer.submit_events_with_registration(
+                    self.session.session_key.clone(),
+                    Some(self.session.clone()),
+                    registration,
+                    events,
+                ),
+                carries_registration,
+            };
+        }
+        let (submitted, next) = oneshot::channel();
+        *previous = Some(next);
+        LastingSave::AfterLookup {
+            earlier,
+            submitted,
+            writer: Arc::clone(writer),
+            session: self.session.clone(),
+            events,
+        }
+    }
+
+    /// Saves the batch's lasting facts (submitted in the owner's order), then offers the
     /// batch to the inbox and reconciles. The returned future owns everything it needs.
     pub fn publish_commit(
         &self,
@@ -268,42 +322,19 @@ impl DurablePublisher {
                         )
                     })
                     .collect::<Vec<_>>();
-                // A registration already found is recorded on the header in this same save, so
-                // these events never commit under a header without its workspace (D43).
-                let registration = self.registration.for_next_save();
-                let carries_registration = registration.is_some();
-                writer
-                    .submit_events_with_registration(
-                        self.session.session_key.clone(),
-                        Some(self.session.clone()),
-                        registration,
-                        events,
-                    )
-                    .map(|receipt| Some((receipt, records, carries_registration)))
+                Some((self.save_lasting(writer, events), records))
             }
-            Some(_) | None => Ok(None),
+            Some(_) | None => None,
         };
         let context = self.context();
         let registration = Arc::clone(&self.registration);
         async move {
             let durable = match save {
-                Ok(None) => Ok(None),
-                Ok(Some((receipt, records, carries_registration))) => match receipt.await {
-                    Ok(Ok(committed)) => {
-                        if carries_registration {
-                            registration.bound_by_save();
-                        }
-                        Ok(Some(stored_events(&committed, records)))
-                    }
-                    Ok(Err(SessionLogCommitFailure::Refused(refusal))) => {
-                        Err(BatchNotSaved::LogRefused(refusal))
-                    }
-                    Ok(Err(failure)) => Err(BatchNotSaved::Unsaved(failure.to_string())),
-                    Err(_) => Err(BatchNotSaved::Unsaved(
-                        "the session log's writer stopped".to_owned(),
-                    )),
-                },
-                Err(failure) => Err(BatchNotSaved::Unsaved(failure.to_string())),
+                None => Ok(None),
+                Some((save, records)) => save
+                    .committed(&registration)
+                    .await
+                    .map(|committed| Some(stored_events(&committed, records))),
             };
             turn.wait().await;
             // A batch whose lasting facts were not saved reaches no reader and is never
