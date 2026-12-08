@@ -783,7 +783,7 @@ async fn v26_approval_custody_a_restart_closes_the_open_wait_and_raises_nothing_
         stack.clock.clone(),
         ApprovalSessionRecord::default(),
         session_log_2,
-        tokio_util::task::TaskTracker::new(),
+        codex_router_host::ApprovalLogEffects::default(),
     );
     let bridge_2 = core_2.link_bridge.clone();
     let mac_2 = stack

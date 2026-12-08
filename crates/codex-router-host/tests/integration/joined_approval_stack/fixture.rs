@@ -197,7 +197,7 @@ impl JoinedApprovalStack {
             clock.clone(),
             session_record,
             session_log,
-            tokio_util::task::TaskTracker::new(),
+            codex_router_host::ApprovalLogEffects::default(),
         );
 
         let dial = DialAddress::test_loopback(

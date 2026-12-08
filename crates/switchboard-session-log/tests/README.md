@@ -5,8 +5,12 @@ settings, the refusal of a stored event or history id that is not a UUIDv7
 and of a stored boolean other than 0 or 1, the event codec, the search index's
 chosen words, the draft journal's refusals and compaction (with a property
 test against an independent fold), the R32/R46 cut of a draft over the item
-limit (its first 256 KiB and last 64 KiB of encoded text, its full size saved
-with the cut, with a property test of the cut), one forced group's atomicity,
+limit (its first 256 KiB and last 64 KiB of encoded text, its full size and
+where its kept start ends saved with the cut, with property tests of the cut
+and of Appends onto a cut, whose start never moves; the Verifier's
+mixed-width Append case is checked as saved and as recovered after a
+restart), the refusal of a stored id with version 7 but not the RFC 4122
+variant, one forced group's atomicity,
 restart repair (which recovers a cut draft as cut, with its full size), and
 the approval view merger.
 

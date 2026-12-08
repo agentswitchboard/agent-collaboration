@@ -28,15 +28,50 @@ pub struct ComposedApprovalCore {
     pub owner_values: Arc<SessionOwnerApprovalValues>,
 }
 
+/// Approval custody's session-log work as the Host owns it: every force and close runs as one
+/// of its tasks, and a clean stop finishes them all before the session log stops.
+#[derive(Clone, Default)]
+pub struct ApprovalLogEffects {
+    tasks: TaskTracker,
+    custody: Arc<OnceLock<Weak<dyn ApprovalWaitForceCallbacks>>>,
+}
+
+impl ApprovalLogEffects {
+    /// Runs one force or close as a task the Host waits for; never a detached task.
+    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.tasks.spawn(task);
+    }
+
+    /// Names the custody whose kept closes a clean stop retries; set once, at composition.
+    pub(crate) fn attach_custody(&self, custody: Weak<dyn ApprovalWaitForceCallbacks>) {
+        let _attached = self.custody.set(custody);
+    }
+
+    fn custody(&self) -> Option<Weak<dyn ApprovalWaitForceCallbacks>> {
+        self.custody.get().cloned()
+    }
+
+    /// The clean stop: asks custody once more to hand the log every close it kept (a close
+    /// the log could not save waits otherwise for a custody step that may never come), then
+    /// waits for every force and close, including that retry.
+    pub async fn finish(&self) {
+        if let Some(custody) = self.custody().and_then(|custody| custody.upgrade()) {
+            custody.retry_unsaved_log_work();
+        }
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+}
+
 /// Constructs Mac approval custody, splitting builder tokens exclusively to their owners.
 /// Custody forces each wait's record into the Router's one session log before the link is
 /// offered the wait (R49). Each force and close runs as a task of `log_effects`, which the
-/// Host drains before it stops the writer.
+/// Host finishes before it stops the writer.
 pub fn compose_approval_core(
     clock: Arc<dyn RuntimeClock>,
     session_record: ApprovalSessionRecord,
     session_log: Arc<SessionLogWriter>,
-    log_effects: TaskTracker,
+    log_effects: ApprovalLogEffects,
 ) -> ComposedApprovalCore {
     let (harness_values, custody_values, owner_values) = approval_value_builders();
     let harness_values = Arc::new(harness_values);
@@ -46,7 +81,6 @@ pub fn compose_approval_core(
     let wait_log = Arc::new(SessionLogApprovalWaits {
         session_log,
         log_effects,
-        custody: OnceLock::new(),
     });
 
     let custody = Arc::new(ApprovalCustodyService::new_awaiting_authority(
@@ -61,7 +95,9 @@ pub fn compose_approval_core(
         custody.clone();
     link_bridge.attach_callbacks(Arc::downgrade(&link_callbacks));
     let force_callbacks: Arc<dyn ApprovalWaitForceCallbacks> = custody.clone();
-    let _attached = wait_log.custody.set(Arc::downgrade(&force_callbacks));
+    wait_log
+        .log_effects
+        .attach_custody(Arc::downgrade(&force_callbacks));
 
     let custody_port: Arc<dyn ApprovalCustodyPort + Send + Sync> = custody.clone();
     let acp_attachment =
@@ -78,15 +114,14 @@ pub fn compose_approval_core(
 /// Wires custody's wait-log port to the session log's writer.
 struct SessionLogApprovalWaits {
     session_log: Arc<SessionLogWriter>,
-    /// Owns every force and close in flight; never a detached task.
-    log_effects: TaskTracker,
-    custody: OnceLock<Weak<dyn ApprovalWaitForceCallbacks>>,
+    /// Owns every force and close in flight, and custody's callbacks.
+    log_effects: ApprovalLogEffects,
 }
 
 impl ApprovalWaitLogPort<SessionRef> for SessionLogApprovalWaits {
     fn force_wait_open(&self, open: WaitLogOpen<SessionRef>) {
         let session_log = Arc::clone(&self.session_log);
-        let custody = self.custody.get().cloned();
+        let custody = self.log_effects.custody();
         let board = collaboration_protocol::ProviderIdentity::session_to_board(&open.session);
         self.log_effects.spawn(async move {
             let outcome = match board {
@@ -112,7 +147,7 @@ impl ApprovalWaitLogPort<SessionRef> for SessionLogApprovalWaits {
 
     fn record_wait_closed(&self, close: WaitLogClose) {
         let session_log = Arc::clone(&self.session_log);
-        let custody = self.custody.get().cloned();
+        let custody = self.log_effects.custody();
         self.log_effects.spawn(async move {
             let record = wait_record(close.private_ref.to_string(), &close.link);
             match session_log.record_wait_closed(record).await {

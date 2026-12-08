@@ -161,7 +161,9 @@ recording and the very next Prompt is admitted, with no other session saved.
 
 `collaboration_runtime::session_log_lifecycle` (library) checks the shutdown
 order: an approval log effect still in flight when shutdown begins is saved,
-read back through a separate connection, before the writer stops.
+and a close custody kept after a failed save, with no later custody step, is
+retried by the clean stop; each is read back through a separate connection
+before the writer stops.
 
 `collaboration_runtime::message_startup_cases` (library) starts the shipping
 Host composition. It checks that an unenrolled message front and a Router with

@@ -164,6 +164,51 @@ async fn a_stored_event_or_history_id_that_is_not_a_uuidv7_is_refused_on_read() 
 }
 
 #[tokio::test]
+async fn a_stored_event_id_with_version_7_but_not_the_rfc_variant_is_refused_on_read() {
+    let (_folder, mut store, key) = store_with_session("bad-variant").await;
+    let item = assistant_message("item-1", 1, "text");
+    store
+        .commit_group(
+            &[SessionLogGroupMember::Events {
+                session_key: key.clone(),
+                events: vec![event(&store, SessionLogEventPayload::ItemOpened { item })],
+            }],
+            AT_MS,
+        )
+        .await
+        .expect("commit");
+    let head = store.head(&key).await.expect("head").expect("session");
+    let minted: String = sqlx::query_scalar("SELECT event_id FROM session_events")
+        .fetch_one(&mut store.connection)
+        .await
+        .expect("the minted id");
+    // The same id with its variant nibble set to `c` (110x, not RFC 4122): still lowercase,
+    // hyphenated and version 7, so only the variant check refuses it.
+    let mut other_variant = minted.clone();
+    other_variant.replace_range(19..20, "c");
+    let parsed = uuid::Uuid::try_parse(&other_variant).expect("still parses");
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut store.connection)
+        .await
+        .expect("foreign keys off");
+    sqlx::query("UPDATE session_events SET event_id = ?")
+        .bind(&other_variant)
+        .execute(&mut store.connection)
+        .await
+        .expect("rewrite the event id");
+
+    let read = store.events_after(&head.history_id, 0, 10).await;
+
+    assert_eq!(parsed.get_version(), Some(uuid::Version::SortRand));
+    assert_ne!(parsed.get_variant(), uuid::Variant::RFC4122);
+    assert_eq!(parsed.hyphenated().to_string(), other_variant);
+    assert!(
+        matches!(read, Err(SessionLogStoreError::InvalidRow("event_id"))),
+        "{read:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_stored_boolean_other_than_zero_or_one_is_refused_never_read_as_false() {
     let (_folder, mut store, key) = store_with_session("bad-flag").await;
     let before = store.head(&key).await.expect("head").expect("session");

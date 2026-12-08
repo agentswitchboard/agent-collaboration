@@ -196,6 +196,60 @@ fn a_close_the_log_could_not_save_is_kept_and_saved_with_custodys_next_step() {
 }
 
 #[test]
+fn a_kept_close_is_saved_by_one_retry_when_no_later_custody_step_comes() {
+    let rig = TestRig::new(77);
+    rig.wait_log.hold();
+    rig.make_ready(1);
+    let (wait, ask) = rig.make_ask(rig.binding.clone(), "Closed, then nothing more happens");
+    rig.service.admit_ask(ask);
+    rig.service.wait_ended(rig.harness_values.wait_ended(
+        wait.clone(),
+        switchboard_approval_ports::MacWaitCause::AgentAskWithdrawn,
+    ));
+    rig.wait_log.set_closes_unsaved(true);
+    rig.wait_log.answer(
+        &wait,
+        WaitForceOutcome::Forced {
+            durable_ref: "landed".to_owned(),
+        },
+    );
+    rig.wait_log.set_closes_unsaved(false);
+    let closed_before_retry = rig.wait_log.closed.lock().expect("lock").len();
+    let raises_before_retry = rig.link.raises().len();
+
+    switchboard_approval_custody::ApprovalWaitForceCallbacks::retry_unsaved_log_work(
+        rig.service.as_ref(),
+    );
+    switchboard_approval_custody::ApprovalWaitForceCallbacks::retry_unsaved_log_work(
+        rig.service.as_ref(),
+    );
+    let closed = rig.wait_log.closed.lock().expect("lock").clone();
+    let opened = rig.wait_log.opened.lock().expect("lock").clone();
+
+    assert_eq!(
+        closed_before_retry, 0,
+        "the close is kept, not saved, with no later step"
+    );
+    assert_eq!(
+        closed
+            .iter()
+            .map(|close| close.private_ref.to_string())
+            .collect::<Vec<_>>(),
+        opened
+            .iter()
+            .map(|(_, private_ref)| private_ref.clone())
+            .collect::<Vec<_>>(),
+        "one retry saves the kept close once; a second finds nothing owed"
+    );
+    assert_eq!(raises_before_retry, 0);
+    assert!(
+        rig.link.raises().is_empty(),
+        "the retry offers the link nothing"
+    );
+    assert!(rig.link.stops().is_empty());
+}
+
+#[test]
 fn a_wait_withdrawn_while_its_open_is_forced_owes_no_close_when_the_open_was_not_saved() {
     let rig = TestRig::new(75);
     rig.wait_log.hold();

@@ -329,6 +329,79 @@ fn kept_start_and_end(text: &str) -> String {
     head + &tail_reversed.chars().rev().collect::<String>()
 }
 
+/// Closes the store (waited for, as a stopped Router's file is), reopens the file, runs the
+/// restart repair and returns the reply text it closed as interrupted.
+async fn interrupted_reply_after_restart(
+    folder: &tempfile::TempDir,
+    store: SessionLogStore,
+    key: &SessionLogKey,
+) -> switchboard_session_payloads::BoundedText {
+    sqlx::Connection::close(store.connection)
+        .await
+        .expect("close");
+    let mut restarted = SessionLogStore::open(&folder.path().join(crate::SESSION_LOG_FILE_NAME))
+        .await
+        .expect("reopen");
+    restarted.repair_open_work(AT_MS).await.expect("repair");
+    let head = restarted.head(key).await.expect("head").expect("session");
+    restarted
+        .events_after(&head.history_id, 0, 10)
+        .await
+        .expect("events")
+        .into_iter()
+        .find_map(|event| match event.record.payload {
+            SessionLogEventPayload::ItemInterrupted { item } => match item.body {
+                ItemBody::Assistant {
+                    body: AssistantBody::Message { text },
+                    ..
+                } => Some(text),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the interrupted reply")
+}
+
+/// The Verifier's mixed-width case: the cut's start stops one byte short of 256 KiB because
+/// the next character takes three. An Append must not move a byte of the kept end into the
+/// start; what is saved and what a restart recovers is exactly R32's cut of the whole text.
+#[tokio::test]
+async fn an_append_to_a_cut_draft_keeps_its_start_and_rolls_only_its_end() {
+    let (folder, mut store, key) = store_with_session("cut-mixed-width").await;
+    let journal = open_item(&mut store, &key).await;
+    let first = "語".repeat(90_000) + &"x".repeat(65_536);
+    save(
+        &mut store,
+        draft(&journal, 1, 1, DraftLayout::Replace, &first),
+    )
+    .await;
+
+    save(&mut store, draft(&journal, 1, 2, DraftLayout::Append, "!!")).await;
+    let saved = store
+        .draft_texts(&key, "item-1")
+        .await
+        .expect("drafts")
+        .pop()
+        .expect("one part");
+    let recovered = interrupted_reply_after_restart(&folder, store, &key).await;
+
+    let whole = format!("{first}!!");
+    let expected = crate::draft_cut::keep_within_limit(DraftPart::Text, whole).text;
+    assert_eq!(expected.len(), 327_679);
+    assert_eq!(expected.matches('x').count(), 65_534);
+    assert_eq!(
+        saved.text, expected,
+        "the stored text is R32's cut of the whole"
+    );
+    assert_eq!(saved.full_bytes, Some(335_538));
+    assert_eq!(
+        recovered.text(),
+        expected,
+        "a restart recovers the same cut"
+    );
+    assert_eq!(recovered.full_bytes().map(DecimalCount::get), Some(335_538));
+}
+
 #[tokio::test]
 async fn a_draft_over_the_item_limit_is_saved_cut_with_its_full_size_and_restart_recovers_the_cut()
 {
@@ -352,31 +425,7 @@ async fn a_draft_over_the_item_limit_is_saved_cut_with_its_full_size_and_restart
         .expect("drafts")
         .pop()
         .expect("one part");
-    // Closed and waited for, as a stopped Router's file is, before the restart opens it.
-    sqlx::Connection::close(store.connection)
-        .await
-        .expect("close");
-    let mut restarted = SessionLogStore::open(&folder.path().join(crate::SESSION_LOG_FILE_NAME))
-        .await
-        .expect("reopen");
-    restarted.repair_open_work(AT_MS).await.expect("repair");
-    let head = restarted.head(&key).await.expect("head").expect("session");
-    let recovered = restarted
-        .events_after(&head.history_id, 0, 10)
-        .await
-        .expect("events")
-        .into_iter()
-        .find_map(|event| match event.record.payload {
-            SessionLogEventPayload::ItemInterrupted { item } => match item.body {
-                ItemBody::Assistant {
-                    body: AssistantBody::Message { text },
-                    ..
-                } => Some(text),
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("the interrupted reply");
+    let recovered = interrupted_reply_after_restart(&folder, store, &key).await;
 
     let kept_once = kept_start_and_end(&text);
     let kept_after_append = kept_start_and_end(&format!("{text}!"));

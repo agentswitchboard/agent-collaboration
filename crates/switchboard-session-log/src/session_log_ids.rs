@@ -89,11 +89,13 @@ impl SessionLogHistoryId {
     }
 }
 
-/// Checks a stored id is exactly the hyphenated UUIDv7 text this log mints.
+/// Checks a stored id is exactly the hyphenated UUIDv7 text this log mints: version 7, the
+/// RFC 4122 variant, and lowercase hyphenated spelling.
 fn stored_uuid_v7(value: String, column: &'static str) -> Result<String, SessionLogStoreError> {
     match Uuid::try_parse(&value) {
         Ok(uuid)
             if uuid.get_version() == Some(uuid::Version::SortRand)
+                && uuid.get_variant() == uuid::Variant::RFC4122
                 && uuid.hyphenated().to_string() == value =>
         {
             Ok(value)

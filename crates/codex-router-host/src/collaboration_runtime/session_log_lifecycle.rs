@@ -7,11 +7,13 @@ use std::io;
 
 use switchboard_session_events::SessionLogWriterTask;
 use tokio::task::JoinSet;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::sync::CancellationToken;
+
+use super::approval_startup::ApprovalLogEffects;
 
 pub(super) struct SessionLogLifecycle {
     /// Approval custody's open-forces and closes, each one task the Host waits for.
-    approval_log_effects: TaskTracker,
+    approval_log_effects: ApprovalLogEffects,
     /// Stops only the writer, never before the log's users have drained.
     writer_stop: CancellationToken,
     writer: JoinSet<()>,
@@ -24,14 +26,14 @@ impl SessionLogLifecycle {
         let mut writer = JoinSet::new();
         writer.spawn(writer_task.run(writer_stop.clone()));
         Self {
-            approval_log_effects: TaskTracker::new(),
+            approval_log_effects: ApprovalLogEffects::default(),
             writer_stop,
             writer,
         }
     }
 
     /// The owner every approval log effect is spawned under.
-    pub(super) fn approval_log_effects(&self) -> TaskTracker {
+    pub(super) fn approval_log_effects(&self) -> ApprovalLogEffects {
         self.approval_log_effects.clone()
     }
 
@@ -44,10 +46,10 @@ impl SessionLogLifecycle {
         }
     }
 
-    /// Waits for every approval log effect, then stops the writer and waits for it.
+    /// Retries every close custody kept, waits for every approval log effect, then stops the
+    /// writer and waits for it.
     pub(super) async fn drain_then_stop(&mut self) -> io::Result<()> {
-        self.approval_log_effects.close();
-        self.approval_log_effects.wait().await;
+        self.approval_log_effects.finish().await;
         self.writer_stop.cancel();
         let mut failure = None;
         while let Some(result) = self.writer.join_next().await {

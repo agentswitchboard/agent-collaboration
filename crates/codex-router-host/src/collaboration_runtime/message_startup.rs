@@ -45,7 +45,7 @@ pub(super) struct HostMessageInventory {
     /// The Router's one session-log writer, shared with provider startup.
     pub(super) session_log: Arc<switchboard_session_events::SessionLogWriter>,
     /// The owner of approval custody's log effects, drained before the writer stops.
-    pub(super) approval_log_effects: tokio_util::task::TaskTracker,
+    pub(super) approval_log_effects: super::approval_startup::ApprovalLogEffects,
 }
 
 /// The services `start_message_services` composes for the collaboration application.

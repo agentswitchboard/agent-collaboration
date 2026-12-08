@@ -401,6 +401,11 @@ where
     fn on_wait_close_not_saved(&self, close: WaitLogClose) {
         self.lock().closes_due.push(close);
     }
+
+    /// Hands the log every kept close and owed force; offers nothing to the link.
+    fn retry_unsaved_log_work(&self) {
+        self.run_due_log_work();
+    }
 }
 
 impl<H, L, S, M> SessionBindingCustodyPort for ApprovalCustodyService<H, L, S, M>

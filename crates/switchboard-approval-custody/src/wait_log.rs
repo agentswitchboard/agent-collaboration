@@ -58,4 +58,7 @@ pub trait ApprovalWaitForceCallbacks: Send + Sync {
     /// The log could not save this close (the file was busy, full or unavailable). Custody
     /// keeps it and asks again with its next step, so an ordinary close is never forgotten.
     fn on_wait_close_not_saved(&self, close: WaitLogClose);
+    /// Asks the log again, now, for every close custody keeps and every force it owes, without
+    /// any step of its own. The Host calls this once on a clean stop, before the log stops.
+    fn retry_unsaved_log_work(&self);
 }

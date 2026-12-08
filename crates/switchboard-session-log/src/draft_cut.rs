@@ -15,37 +15,82 @@ const TEXT_TAIL: u64 = 64 * 1024;
 /// A running tool's output keeps its latest 16 KiB (D22).
 const RUNNING_OUTPUT_KEPT: u64 = 16 * 1024;
 
-/// A part's text as the journal keeps it: whole, or cut with the full UTF-8 size.
+/// A part's text as the journal keeps it: whole, or cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct KeptDraftText {
     pub(crate) text: String,
-    /// `Some` exactly when the text was cut: the full UTF-8 size of the text it stands for.
-    pub(crate) full_bytes: Option<u64>,
+    /// `Some` exactly when the text was cut.
+    pub(crate) cut: Option<DraftCut>,
 }
 
-/// Holds `text`, which stands for a text of `full_bytes` UTF-8 bytes, within `part`'s limit.
-/// A text already cut (`full_bytes` above its own size) stays marked cut.
-pub(crate) fn keep_within_limit(part: DraftPart, text: String, full_bytes: u64) -> KeptDraftText {
-    let kept = match part {
-        DraftPart::Text if encoded_len(&text) > TEXT_LIMIT => {
-            let head = encoded_prefix(&text, TEXT_HEAD);
-            let tail = encoded_suffix(&text, TEXT_TAIL);
-            let mut kept = String::with_capacity(head.len() + tail.len());
-            kept.push_str(head);
-            kept.push_str(tail);
-            kept
-        }
-        DraftPart::ToolOutput if encoded_len(&text) > RUNNING_OUTPUT_KEPT => {
-            encoded_suffix(&text, RUNNING_OUTPUT_KEPT).to_owned()
-        }
-        DraftPart::Text | DraftPart::ToolOutput => text,
-    };
-    let kept_bytes = u64::try_from(kept.len()).unwrap_or(u64::MAX);
-    let full_bytes = full_bytes.max(kept_bytes);
+/// Where a cut text stands in the text it was cut from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct DraftCut {
+    /// The full UTF-8 size of the text it stands for.
+    pub(crate) full_bytes: u64,
+    /// How many bytes of the kept text are the true start; the rest is the true end. Once
+    /// cut, the start never changes: later text only moves the end.
+    pub(crate) head_bytes: u64,
+}
+
+/// Holds the whole `text` within `part`'s limit.
+pub(crate) fn keep_within_limit(part: DraftPart, text: String) -> KeptDraftText {
+    let (head_budget, tail_budget) = kept_budgets(part);
+    if !exceeds_limit(part, encoded_len(&text)) {
+        return KeptDraftText { text, cut: None };
+    }
+    let head = encoded_prefix(&text, head_budget);
+    let tail = encoded_suffix(&text, tail_budget);
+    let mut kept = String::with_capacity(head.len() + tail.len());
+    kept.push_str(head);
+    kept.push_str(tail);
     KeptDraftText {
-        full_bytes: (full_bytes > kept_bytes).then_some(full_bytes),
+        cut: Some(DraftCut {
+            full_bytes: byte_len(&text),
+            head_bytes: byte_len(head),
+        }),
         text: kept,
     }
+}
+
+/// Adds `appended` to a text already cut: its kept start stays exactly as it is, and only its
+/// kept end rolls on across the old end and the new text. The result is what
+/// [`keep_within_limit`] keeps of the whole text, without the whole text.
+pub(crate) fn extend_cut(
+    part: DraftPart,
+    text: &str,
+    cut: DraftCut,
+    appended: &str,
+) -> KeptDraftText {
+    let (_, tail_budget) = kept_budgets(part);
+    let split = usize::try_from(cut.head_bytes).unwrap_or(usize::MAX);
+    let (head, old_tail) = text.split_at_checked(split).unwrap_or(("", text));
+    let mut tail_source = String::with_capacity(old_tail.len() + appended.len());
+    tail_source.push_str(old_tail);
+    tail_source.push_str(appended);
+    let tail = encoded_suffix(&tail_source, tail_budget);
+    let mut kept = String::with_capacity(head.len() + tail.len());
+    kept.push_str(head);
+    kept.push_str(tail);
+    KeptDraftText {
+        cut: Some(DraftCut {
+            full_bytes: cut.full_bytes.saturating_add(byte_len(appended)),
+            head_bytes: cut.head_bytes,
+        }),
+        text: kept,
+    }
+}
+
+/// The encoded bytes a cut keeps of `part`'s true start and true end.
+const fn kept_budgets(part: DraftPart) -> (u64, u64) {
+    match part {
+        DraftPart::Text => (TEXT_HEAD, TEXT_TAIL),
+        DraftPart::ToolOutput => (0, RUNNING_OUTPUT_KEPT),
+    }
+}
+
+fn byte_len(text: &str) -> u64 {
+    u64::try_from(text.len()).unwrap_or(u64::MAX)
 }
 
 /// Whether text of this encoded size passes `part`'s limit.

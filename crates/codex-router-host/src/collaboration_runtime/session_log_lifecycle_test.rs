@@ -27,6 +27,96 @@ async fn stored_wait_state(path: &std::path::Path, private_ref: &str) -> Option<
         .expect("read the wait")
 }
 
+/// Custody as the clean stop sees it, holding one close the log could not save. Its retry hands
+/// that close to the real writer through the Host's log effects, as custody's own retry does
+/// (custody's half is `wait_log_gate_test::a_kept_close_is_saved_by_one_retry_when_no_later_custody_step_comes`).
+struct CustodyKeepingOneClose {
+    effects: super::ApprovalLogEffects,
+    writer: Arc<SessionLogWriter>,
+    kept: std::sync::Mutex<Option<ApprovalWaitRecord>>,
+}
+
+impl switchboard_approval_custody::ApprovalWaitForceCallbacks for CustodyKeepingOneClose {
+    fn on_wait_forced(
+        &self,
+        _waiting_request: &switchboard_approval_ports::WaitingRequestId,
+        _outcome: switchboard_approval_custody::WaitForceOutcome,
+    ) {
+    }
+
+    fn on_wait_close_not_saved(&self, _close: switchboard_approval_custody::WaitLogClose) {}
+
+    fn retry_unsaved_log_work(&self) {
+        let kept = self.kept.lock().expect("kept close").take();
+        if let Some(record) = kept {
+            let writer = Arc::clone(&self.writer);
+            self.effects.spawn(async move {
+                writer
+                    .record_wait_closed(record)
+                    .await
+                    .expect("the retried close saves");
+            });
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_close_kept_after_a_failed_save_is_saved_by_a_clean_stop_with_no_later_custody_step() {
+    let root = tempfile::tempdir().expect("temporary root");
+    let path = root
+        .path()
+        .join(switchboard_session_events::SESSION_LOG_FILE_NAME);
+    let clock: Arc<dyn router_clock::RuntimeClock> =
+        Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (writer, writer_task) = SessionLogWriter::open(&path, clock, RecordingBudget::default())
+        .await
+        .expect("session log");
+    writer.run_startup_recovery().await.expect("startup repair");
+    let mut lifecycle = SessionLogLifecycle::start(writer_task);
+    let session: message_board::SessionRef = serde_json::from_value(serde_json::json!({
+        "endpoint": {"serviceId": fixed_v7(1), "endpointId": "claude-local"},
+        "sessionId": fixed_v7(2),
+    }))
+    .expect("session");
+    let private_ref = fixed_v7(3).to_string();
+    let record = ApprovalWaitRecord {
+        private_ref: private_ref.clone(),
+        turn_id: None,
+        item_id: None,
+    };
+    writer
+        .force_wait_open(
+            session_log_input(&session),
+            record.clone(),
+            fixed_v7(4).to_string(),
+        )
+        .await
+        .expect("the wait's open is saved");
+    // Its close failed to save earlier, so custody keeps it; nothing else happens before the
+    // Host stops.
+    let effects = lifecycle.approval_log_effects();
+    let custody = Arc::new(CustodyKeepingOneClose {
+        effects: effects.clone(),
+        writer: Arc::clone(&writer),
+        kept: std::sync::Mutex::new(Some(record)),
+    });
+    let callbacks: Arc<dyn switchboard_approval_custody::ApprovalWaitForceCallbacks> =
+        custody.clone();
+    effects.attach_custody(Arc::downgrade(&callbacks));
+    let before_stop = stored_wait_state(&path, &private_ref).await;
+
+    let stopped = lifecycle.drain_then_stop().await;
+    let after_stop = stored_wait_state(&path, &private_ref).await;
+
+    assert_eq!(before_stop.as_deref(), Some("open"));
+    assert!(stopped.is_ok(), "the writer stopped cleanly");
+    assert_eq!(
+        after_stop.as_deref(),
+        Some("closed"),
+        "the kept close was retried and saved before the writer stopped"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn an_approval_log_effect_in_flight_at_shutdown_is_saved_before_the_writer_stops() {
     let root = tempfile::tempdir().expect("temporary root");
