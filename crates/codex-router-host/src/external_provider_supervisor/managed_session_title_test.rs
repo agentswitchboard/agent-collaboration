@@ -1,20 +1,22 @@
 //! `sessions/DEL-22` R57/V21 through the live provider supervisor: a provider
 //! harness's own session title reaches Central over the real work link and a
-//! signed-in person reads it; after the supervisor restarts (the Mac's work
-//! link stays up), the new supervisor's first title, numbered from 1 again, is
-//! refused as stale, reissued past Central's number, and replaces the title
-//! the person reads; and when the session ends, its title lane ends with its
-//! registration.
+//! signed-in person reads it. Each title's lane leaves once Central has
+//! settled it, so an idle session holds no task; the next title opens a fresh
+//! lane numbered from 1, which Central refuses as stale and the lane reissues
+//! past Central's number. The same holds after the supervisor restarts (the
+//! Mac's work link stays up). When the session moves to another enrolled Mac
+//! while this one stays enrolled, this Router holds no title task for it.
 //!
 //! Waits are bounded by attempts, never by wall-clock time: every attempt is
-//! a real store read or Person link call, and running out fails the test.
+//! a real store read, Person link call or scheduler turn, and running out
+//! fails the test.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use central_link_protocol::person_link_rpc::{
     WorkspaceMembershipReply, WorkspaceMembershipRequest,
 };
-use central_link_protocol::session_lifecycle_rpc::EndFleetSessionRpc;
+use central_link_protocol::{DataFrame, LinkFrame};
 use central_person_link_client::{
     PersonLinkClient,
     memberships::WorkspaceMembershipOutcome,
@@ -22,6 +24,11 @@ use central_person_link_client::{
 };
 use central_storage::{SqlValue, Statement};
 use collaboration_central_conformance::{
+    approval_link_scenarios::receive_frame,
+    portable_session_scenarios::{
+        MACHINE_B, call_person_reattach_auth, owner_with_fresh_2fa, reattach_raw,
+        unwrap_auth_reply, uuid_key,
+    },
     session_link_scenarios::SESSION_WORKSPACE,
     signin_fixtures::{
         ORGANIZATION, OWNER, OWNER_SUBJECT, POLICY, Person, SESSION as SIGNIN_SESSION,
@@ -37,24 +44,30 @@ use collaboration_protocol::{
     ProviderRequestedSettings, RouterAccess, SessionRef,
 };
 use fleet_identity_protocol::{
-    AttachmentGeneration, EndFleetSession, EndFleetSessionReply, EndSessionTarget, RouterEndCause,
-    SessionTitle,
+    AttachmentGeneration, AuthorizeSessionReattachment, AuthorizeSessionReattachmentReply,
+    ReattachSessionReply, SessionTitle,
 };
+use reqwest_websocket::{RequestBuilderExt, WebSocket};
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::{Value, json};
 use switchboard_message_system::{
-    CentralWorkOutcome, CloseReport,
+    CloseReport,
     test_support::{EPOCH, EnrolledFixtureMac, KnownRecipient},
 };
-use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
+use switchboard_session_registration::{
+    OperatorWorkspaceSelection, ProviderStartAuthority, SessionTitleProducer,
+};
 use switchboard_session_store::ProviderRegistrationState;
-use workspace_ids::CentralSessionId;
+use workspace_ids::{CentralSessionId, MachineId};
 
 use super::tests::{HostConversationFixture, fixture_session_key_custody};
 use crate::external_provider_runtime::acp_scripted_fixture::AcpFixtureScript;
 
 const SESSION: &str = "titled-provider-session";
+/// The session's agent session id on the Mac it moves to.
+const MOVED_SESSION: &str = "titled-session-on-b";
 const FIRST_TITLE: &str = "Title from the harness";
+const SECOND_TITLE: &str = "Title after the session sat idle";
 const RESTARTED_TITLE: &str = "Title after the Router restarted";
 
 /// Store reads before a restarted supervisor must serve the session again.
@@ -65,8 +78,7 @@ const PERSON_READ_ATTEMPTS: usize = 1_000;
 const LANE_EXIT_ATTEMPTS: usize = 10_000;
 
 #[tokio::test]
-async fn a_harness_title_reaches_central_across_a_supervisor_restart_and_its_lane_ends_with_the_session()
- {
+async fn harness_titles_reach_central_and_no_title_task_outlives_its_title_or_a_move() {
     // Arrange: real Tokio Central, an enrolled Mac on its work link, and the
     // Owner signed in on a Person link as a member of the session workspace.
     let clock = Arc::new(ManualClock::new(EPOCH.parse().unwrap()));
@@ -114,7 +126,7 @@ async fn a_harness_title_reaches_central_across_a_supervisor_restart_and_its_lan
     let custody = fixture_session_key_custody(enrolled.root());
 
     // Act 1: the first supervisor creates the session and the harness names
-    // it during a turn.
+    // it during a turn; no title follows for a while.
     let host = HostConversationFixture::start_with_launch(
         host_root.path(),
         &mac.system,
@@ -134,17 +146,31 @@ async fn a_harness_title_reaches_central_across_a_supervisor_restart_and_its_lan
     run_turn(&host, &target, host_root.path(), "title-fixture-error").await;
     let central_session_id = registered_session(&host, &target).await;
 
-    // Assert 1: Central stores the harness title at the first number, and the
-    // person reads it.
+    // Assert 1: Central stores the harness title at the first number, the
+    // person reads it, and the settled lane leaves: no task, no entry.
     until_listed(&mut person, &central_session_id, FIRST_TITLE).await;
     assert_eq!(
         stored_title(&central, &central_session_id).await,
         stored(FIRST_TITLE, 1)
     );
+    until_no_title_lane(title_producer(&host), &target).await;
+
+    // Act 2: the harness renames the idle session; a fresh lane numbers the
+    // title 1 again.
+    run_turn(&host, &target, host_root.path(), "title-fixture-error").await;
+
+    // Assert 2: Central refused 1 as stale, the lane reissued at 2, and then
+    // it left.
+    until_listed(&mut person, &central_session_id, SECOND_TITLE).await;
+    assert_eq!(
+        stored_title(&central, &central_session_id).await,
+        stored(SECOND_TITLE, 2)
+    );
+    until_no_title_lane(title_producer(&host), &target).await;
     host.supervisor.shutdown().await.unwrap();
     drop(host);
 
-    // Act 2: a new supervisor on the same root restores the session; its
+    // Act 3: a new supervisor on the same root restores the session; its
     // fresh projection numbers the harness's next title 1.
     let host = HostConversationFixture::start_with_launch(
         host_root.path(),
@@ -161,28 +187,35 @@ async fn a_harness_title_reaches_central_across_a_supervisor_restart_and_its_lan
     load_session(&host, &target, host_root.path()).await;
     run_turn(&host, &target, host_root.path(), "restart-fixture-error").await;
 
-    // Assert 2: Central refused 1 as stale and stored the reissue at 2.
+    // Assert 3: Central refused 1 as stale and stored the reissue at 3; the
+    // restarted supervisor's lane left too.
     until_listed(&mut person, &central_session_id, RESTARTED_TITLE).await;
     assert_eq!(
         stored_title(&central, &central_session_id).await,
-        stored(RESTARTED_TITLE, 2)
+        stored(RESTARTED_TITLE, 3)
     );
+    until_no_title_lane(title_producer(&host), &target).await;
 
-    // Act 3: the session ends at Central and the Host's next reconciliation
-    // sweep settles its registration; no further title arrives.
-    let producer = host.supervisor.inner.title_producer.get().unwrap().clone();
-    let running = producer.running_title_lanes();
-    assert!(producer.has_title_lane(&target));
-    assert_eq!(*running.borrow(), 1, "the session's lane waits for a title");
-    end_at_central(&mac.system, &central_session_id, &clock).await;
-    let next_sweep = clock.monotonic_now().after(Duration::from_secs(30));
-    clock.not_due_check_now(next_sweep).await;
-    clock.advance(Duration::from_secs(30)).unwrap();
+    // Act 4: the Owner moves the active session to a second enrolled Mac.
+    // This Mac stays enrolled and linked, and no later title arrives.
+    let moved_generation = move_to_second_mac(&central, &clock, &central_session_id).await;
 
-    // Assert 3: the registration's end retires the lane: its task returns and
-    // its entry is gone, without another title or a supervisor shutdown.
-    until_no_title_lanes(&running).await;
-    assert!(!producer.has_title_lane(&target));
+    // Assert 4: the session now lives on the second Mac, this Router still
+    // holds its registration (nothing ended), and it holds no title task.
+    assert_eq!(
+        moved_generation,
+        AttachmentGeneration::try_from(2_u64).unwrap()
+    );
+    let listed = person.list_sessions(None).await.unwrap();
+    let moved = listed
+        .iter()
+        .find(|listed| listed.central_session_id == central_session_id)
+        .unwrap();
+    assert_eq!(
+        moved.read_address.machine_id,
+        MACHINE_B.parse::<MachineId>().unwrap()
+    );
+    assert_eq!(moved.attachment_generation, moved_generation);
     assert!(matches!(
         host.store
             .lock()
@@ -190,8 +223,11 @@ async fn a_harness_title_reaches_central_across_a_supervisor_restart_and_its_lan
             .provider_registration_state(&target)
             .await
             .unwrap(),
-        Some(ProviderRegistrationState::Ended { .. })
+        Some(ProviderRegistrationState::Registered { .. })
     ));
+    let producer = title_producer(&host);
+    assert!(!producer.has_title_lane(&target));
+    assert_eq!(*producer.running_title_lanes().borrow(), 0);
 
     host.supervisor.shutdown().await.unwrap();
     drop(host);
@@ -211,10 +247,11 @@ fn initialized(script: AcpFixtureScript) -> AcpFixtureScript {
         )
 }
 
-/// One turn in which the harness names the session `title`.
-fn titled_turn(script: AcpFixtureScript, title: &str) -> AcpFixtureScript {
+/// One turn, answering the prompt request named `prompt`, in which the
+/// harness names the session `title`.
+fn titled_turn(script: AcpFixtureScript, prompt: &str, title: &str) -> AcpFixtureScript {
     script
-        .expect_terminal_request("prompt", "session/prompt", json!({"sessionId":SESSION}))
+        .expect_terminal_request(prompt, "session/prompt", json!({"sessionId":SESSION}))
         .send(session_update(
             &json!({"sessionUpdate":"session_info_update","title":title}),
         ))
@@ -222,7 +259,7 @@ fn titled_turn(script: AcpFixtureScript, title: &str) -> AcpFixtureScript {
             &json!({"sessionUpdate":"agent_message_chunk",
             "content":{"type":"text","text":"Titled reply"}}),
         ))
-        .respond("prompt", json!({"stopReason":"end_turn"}))
+        .respond(prompt, json!({"stopReason":"end_turn"}))
 }
 
 /// The agent's one setting: its mode, currently `current`.
@@ -245,16 +282,20 @@ fn first_process_agent(root: &std::path::Path) -> crate::ExternalProviderLaunch 
             json!({"sessionId":SESSION,"configId":"mode","value":"plan"}),
         )
         .respond("mode", mode_options("plan"));
-    titled_turn(script, FIRST_TITLE)
-        .record_diagnostics(root.join("title-fixture-error"))
-        .launch()
+    titled_turn(
+        titled_turn(script, "first-prompt", FIRST_TITLE),
+        "second-prompt",
+        SECOND_TITLE,
+    )
+    .record_diagnostics(root.join("title-fixture-error"))
+    .launch()
 }
 
 fn restarted_process_agent(root: &std::path::Path) -> crate::ExternalProviderLaunch {
     let script = initialized(AcpFixtureScript::new())
         .expect_request("load", "session/load", json!({"sessionId":SESSION}))
         .respond("load", mode_options("plan"));
-    titled_turn(script, RESTARTED_TITLE)
+    titled_turn(script, "restarted-prompt", RESTARTED_TITLE)
         .record_diagnostics(root.join("restart-fixture-error"))
         .launch()
 }
@@ -443,46 +484,122 @@ async fn until_startup_validated(host: &HostConversationFixture, target: &Sessio
     );
 }
 
-/// The person ends the session at Central over the Mac's registered work link.
-async fn end_at_central(
-    mac: &switchboard_message_system::MessageSystem,
-    session: &CentralSessionId,
-    clock: &ManualClock,
-) {
-    let calls = mac.central_calls();
-    let link = calls.registered_link().unwrap();
-    let organization_id = link.enrollment().organization_id.clone();
-    let ended = calls
-        .call_on::<EndFleetSessionRpc>(
-            &link,
-            organization_id,
-            EndFleetSession {
-                target: EndSessionTarget::CentralId {
-                    session_id: session.clone(),
-                    attachment_generation: AttachmentGeneration::INITIAL,
-                },
-                cause: RouterEndCause::EndedForGood {},
-            },
-            clock.monotonic_now().after(Duration::from_secs(5)),
-        )
-        .await;
-    let CentralWorkOutcome::Answered(EndFleetSessionReply::Settled { .. }) = ended else {
-        panic!("Central must settle the titled session");
-    };
+fn title_producer(host: &HostConversationFixture) -> &SessionTitleProducer {
+    host.supervisor.inner.title_producer.get().unwrap()
 }
 
-/// Waits, bounded by scheduler turns, until no title lane task is running.
-async fn until_no_title_lanes(running: &tokio::sync::watch::Receiver<usize>) {
+/// Waits, bounded by scheduler turns, until the settled title's lane has
+/// left: no lane task runs and `target` has no lane entry. Nothing else is
+/// sent, and the supervisor keeps running.
+async fn until_no_title_lane(producer: &SessionTitleProducer, target: &SessionRef) {
+    let running = producer.running_title_lanes();
     for _ in 0..LANE_EXIT_ATTEMPTS {
-        if *running.borrow() == 0 {
+        if *running.borrow() == 0 && !producer.has_title_lane(target) {
             return;
         }
         tokio::task::yield_now().await;
     }
     panic!(
-        "the ended session's title lane still runs after {LANE_EXIT_ATTEMPTS} scheduler turns ({} running)",
-        *running.borrow()
+        "the settled title's lane still runs after {LANE_EXIT_ATTEMPTS} scheduler turns ({} running, entry kept: {})",
+        *running.borrow(),
+        producer.has_title_lane(target)
     );
+}
+
+/// The Owner authorizes moving the session to a second enrolled Mac, and
+/// that Mac claims it over its own work link. The first Mac is not told to
+/// do anything. Returns the session's new attachment generation.
+async fn move_to_second_mac(
+    central: &MachineLinkFixture,
+    clock: &ManualClock,
+    session: &CentralSessionId,
+) -> AttachmentGeneration {
+    let organization = &central.organization_id;
+    let (enrollment, bearer) = central
+        .grant_machine(MACHINE_B, &uuid_key(0xd22f1))
+        .await
+        .unwrap();
+    central.allow_session_workspace(MACHINE_B).await.unwrap();
+    let mut owner = connect_owner(central, clock).await;
+    let mut second_mac = connect_machine(central, &bearer).await;
+    let request = AuthorizeSessionReattachment {
+        operation_id: uuid_key(0xd22f2).parse().unwrap(),
+        central_session_id: session.clone(),
+        target_machine_id: MACHINE_B.parse().unwrap(),
+        target_enrollment_id: enrollment.try_into().unwrap(),
+        target_agent_session_id: MOVED_SESSION.parse().unwrap(),
+        expected_attachment_generation: AttachmentGeneration::INITIAL,
+    };
+    let authorized = call_person_reattach_auth(&mut owner, organization, request, 0xd22f3)
+        .await
+        .unwrap();
+    let AuthorizeSessionReattachmentReply::Authorized {
+        authorization_id, ..
+    } = unwrap_auth_reply(authorized, organization).unwrap()
+    else {
+        panic!("the Owner must be able to authorize the move");
+    };
+    let reattached = reattach_raw(
+        &mut second_mac,
+        organization,
+        authorization_id,
+        MOVED_SESSION,
+        0xd22f4,
+    )
+    .await
+    .unwrap();
+    let ReattachSessionReply::Reattached {
+        attachment_generation,
+        ..
+    } = reattached
+    else {
+        panic!("the second Mac must claim the session: {reattached:?}");
+    };
+    attachment_generation
+}
+
+/// The Owner's own Person link, with a fresh second factor.
+async fn connect_owner(central: &MachineLinkFixture, clock: &ManualClock) -> WebSocket {
+    let now = clock.utc_now().timestamp();
+    let owner = owner_with_fresh_2fa(&central.organization_id, now).unwrap();
+    let bearer = client_link_bearer(&owner, LinkRoute::Cli, now, 300, 600).unwrap();
+    central
+        .client()
+        .unwrap()
+        .get(format!(
+            "{}/v1/organizations/{}/ws/cli",
+            central.origin(),
+            central.organization_id.as_str()
+        ))
+        .upgrade()
+        .protocols(["switchboard.v1".to_owned(), format!("bearer.{bearer}")])
+        .send()
+        .await
+        .unwrap()
+        .into_websocket()
+        .await
+        .unwrap()
+}
+
+/// A second Mac's work link, after Central's welcome.
+async fn connect_machine(central: &MachineLinkFixture, bearer: &str) -> WebSocket {
+    let mut socket = central
+        .client()
+        .unwrap()
+        .get(central.url(central.organization_id.as_str()))
+        .bearer_auth(bearer)
+        .upgrade()
+        .send()
+        .await
+        .unwrap()
+        .into_websocket()
+        .await
+        .unwrap();
+    assert!(matches!(
+        receive_frame(&mut socket).await.unwrap(),
+        LinkFrame::Data(DataFrame::Welcome { .. })
+    ));
+    socket
 }
 
 /// The Owner, signed in with a fresh second factor and the Owner's

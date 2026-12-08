@@ -2,20 +2,23 @@
 //! title a provider harness gives one of its registered sessions reaches
 //! Central, in order, across lost answers, link changes and Router restarts.
 //!
-//! Each session has one lane: a task holding the session's
+//! A session has at most one lane: a task holding the session's
 //! [`SessionTitleProjection`] that sends one update at a time through
 //! [`ProviderSessionRegistration::send_title_update`]. Observing a title only
 //! replaces the lane's newest title, so it never waits, and a lane that is
 //! waiting on Central sends only the newest title it has seen.
 //!
 //! A lane ends, and its entry in the registration's lane table goes with it,
+//! as soon as Central has settled the newest title it was given; so does it
 //! when the session's registration ends (the registration retires the lane),
 //! when Central accepts no more titles for the session's attachment, when the
 //! session is not a provider registration this Router holds, when the
 //! enrollment's work link is gone for good, or when the producer stops. A
-//! later title opens a new lane, which ends at once if none of that changed.
+//! later title opens a new lane, numbered from 1; Central answers a number it
+//! has passed with its own, and the lane reissues past it.
 
 use super::{CALL_BUDGET, LIVE_REGISTRATION_RETRY, ProviderSessionRegistration};
+use crate::session_title_lanes::LaneId;
 use crate::session_title_projection::{SessionTitleProjection, TitleUpdateSettlement};
 use collaboration_protocol::SessionRef;
 use fleet_identity_protocol::{AttachmentGeneration, SessionTitle, SessionTitleError};
@@ -121,7 +124,7 @@ impl SessionTitleProducer {
         let registration = self.registration.clone();
         let target = target.clone();
         self.tasks.spawn(async move {
-            project_titles(&registration, &target, lane.titles, &lane.retired).await;
+            project_titles(&registration, &target, lane.id, lane.titles, &lane.retired).await;
             registration.title_lanes.finish(&target, lane.id);
         });
         Ok(())
@@ -143,13 +146,15 @@ impl SessionTitleProducer {
 }
 
 /// One session's lane: number each newest title, send it, and settle
-/// Central's answer. Returns when the session's titles can no longer be
+/// Central's answer. Returns once Central has settled the newest title and no
+/// newer one is waiting, or when the session's titles can no longer be
 /// projected: the lane was retired (its registration ended, or the producer
 /// stopped), Central stopped accepting them, the session is not a provider
 /// registration this Router holds, or the work link is gone for good.
 async fn project_titles(
     registration: &ProviderSessionRegistration,
     target: &SessionRef,
+    lane: LaneId,
     mut titles: watch::Receiver<SessionTitle>,
     stopped: &CancellationToken,
 ) {
@@ -168,10 +173,12 @@ async fn project_titles(
             pending = Some(newer);
         }
         let Some(update) = pending.take() else {
-            tokio::select! {
-                biased;
-                () = stopped.cancelled() => return,
-                changed = titles.changed() => if changed.is_err() { return },
+            // Caught up: leave, unless a newer title arrived meanwhile.
+            if registration
+                .title_lanes
+                .finish_if_caught_up(target, lane, &titles)
+            {
+                return;
             }
             continue;
         };
