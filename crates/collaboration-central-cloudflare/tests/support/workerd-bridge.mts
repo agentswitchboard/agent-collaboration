@@ -48,13 +48,17 @@ if (persistenceIndex !== -1) {
   if (persistenceDirectory === undefined) throw new Error("persistence directory is required");
   arguments_.splice(persistenceIndex, 2);
 }
+// Negative control only: start the central bundle without WebCrypto ML-DSA.
+const flagOffIndex = arguments_.indexOf("--without-webcrypto-modern-algorithms");
+const withoutModernWebCrypto = flagOffIndex !== -1;
+if (withoutModernWebCrypto) arguments_.splice(flagOffIndex, 1);
 const [option, planPath] = arguments_;
 if (
   arguments_.length !== 0 &&
   (arguments_.length !== 2 || option !== "--signin-plan" || planPath === undefined)
 )
   throw new Error(
-    "usage: workerd-bridge.mts [--signin-plan <fixture-plan.json>] [--launcher-time-ms <milliseconds>] [--c2-witness]",
+    "usage: workerd-bridge.mts [--signin-plan <fixture-plan.json>] [--launcher-time-ms <milliseconds>] [--c2-witness] [--without-webcrypto-modern-algorithms]",
   );
 const plan =
   planPath === undefined
@@ -81,6 +85,7 @@ const host = await WorkerdStorage.start(
     ...bundle,
     textBindings: { ...bundle.textBindings, ...plan?.textBindings },
     durableObjects: { ...bundle.durableObjects, CENTRAL: "CentralObject" },
+    ...(withoutModernWebCrypto ? { compatibilityFlags: [] } : {}),
     ...(witness === undefined ? {} : { c2Witness: witness }),
     ...(ordinaryProbe ? { c2OrdinaryAcceptProbe: true } : {}),
     ...(crashCut === undefined ? {} : { approvalCrashCut: crashCut.handler }),

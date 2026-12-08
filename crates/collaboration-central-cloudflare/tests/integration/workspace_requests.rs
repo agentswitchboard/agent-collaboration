@@ -7,6 +7,7 @@ use std::sync::{
 use workerd_host::WorkerdHost;
 use workspace_model as m;
 
+mod runtime_crypto_ports;
 mod support;
 mod workerd_host;
 use support::*;

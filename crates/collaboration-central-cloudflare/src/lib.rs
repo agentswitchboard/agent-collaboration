@@ -16,6 +16,16 @@ mod object_migrations;
 mod organization_signin_link;
 #[cfg(feature = "test-support")]
 mod receipt_witness;
+#[cfg_attr(
+    not(feature = "test-support"),
+    expect(
+        dead_code,
+        reason = "Central ticket-key custody wires these adapters in pq/DEL-01 steps 8-10"
+    )
+)]
+mod runtime_crypto;
+#[cfg(feature = "test-support")]
+mod runtime_crypto_cases;
 mod sign_in_crypto;
 mod sign_in_trust;
 mod signin_observation;
@@ -56,6 +66,11 @@ pub async fn main(
     if let Some(response) = workspace_link_entry::front_door_probe::unmarked(&request, &env).await {
         return response;
     }
+    #[cfg(feature = "test-support")]
+    let request = match runtime_crypto_cases::route(request).await? {
+        Ok(response) => return Ok(response),
+        Err(request) => request,
+    };
     #[cfg(feature = "test-support")]
     let request = match storage_cases::route(request, &env).await? {
         Ok(response) => return Ok(response),

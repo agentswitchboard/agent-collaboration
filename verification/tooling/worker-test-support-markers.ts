@@ -36,6 +36,10 @@ export const testSupportMarkers: readonly string[] = [
   "/test/object-clock-ids",
   "/test-support/call-store/",
   "/test-support/driver/",
+  // pq/DEL-01 runtime crypto known answers and Worker custody checks. Their case
+  // ids, not their route paths: the compiled route match keeps no path string.
+  "worker-custody.",
+  "seed-key-wrap.fixed-nonce-seal",
   "DriverScenarioObject",
   "StorageCaseObject",
   "x-case-migrator",

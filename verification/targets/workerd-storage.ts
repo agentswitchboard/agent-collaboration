@@ -30,6 +30,8 @@ export interface WorkerdBundle {
   /** The command that builds the bundle, named when it is missing. */
   readonly buildCommand: string;
   readonly compatibilityDate: string;
+  /** Passed unchanged to workerd; the central bundles need `webcrypto_modern_algorithms`. */
+  readonly compatibilityFlags?: readonly string[];
   /** Binding name to exported Durable Object class; each is SQLite-backed. */
   readonly durableObjects: Readonly<Record<string, string>>;
   readonly textBindings: Readonly<Record<string, string>>;
@@ -202,6 +204,8 @@ export function centralTestBundle(): WorkerdBundle {
     buildCommand:
       "worker-build crates/collaboration-central-cloudflare --dev --no-opt --out-dir build-test-support -- --features test-support",
     compatibilityDate: "2026-08-21",
+    // ML-DSA-65 raw-seed import and getPublicKey, as in cloudflare.config.ts.
+    compatibilityFlags: ["webcrypto_modern_algorithms"],
     durableObjects: {
       WORKSPACE_STORE: "WorkspaceStoreObject",
       STORAGE_CASES: "StorageCaseObject",
@@ -235,6 +239,7 @@ function workerOptions(bundle: WorkerdBundle): V4WorkerOptions {
     durableObjects[binding] = { className, useSQLite: true };
   return {
     compatibilityDate: bundle.compatibilityDate,
+    compatibilityFlags: [...(bundle.compatibilityFlags ?? [])],
     modulesRoot: bundle.bundleDirectory,
     modules: [
       ...(bundle.c2Witness === undefined

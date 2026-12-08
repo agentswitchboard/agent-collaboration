@@ -24,7 +24,7 @@ pub struct CryptoCaseOutcome {
 }
 
 impl CryptoCaseOutcome {
-    fn checked(case: &str, failure: Option<String>) -> Self {
+    pub fn checked(case: &str, failure: Option<String>) -> Self {
         Self {
             case: case.to_owned(),
             failure,
@@ -77,6 +77,36 @@ pub const SEED_KEY_WRAP_CASES: &[&str] = &[
     REFUSES_ANOTHER_KEK,
     PRODUCTION_NONCES_ARE_FRESH,
 ];
+
+/// Worker-only custody cases (Track 1 §4.5, disposition F3), run by the
+/// compiled Worker on its production-style handle.
+pub const WORKER_CUSTODY_CASES: &[&str] = &[
+    WORKER_SEED_KEY_IS_NON_EXTRACTABLE,
+    WORKER_PRIVATE_EXPORT_IS_REFUSED,
+    WORKER_GET_PUBLIC_KEY_DERIVES_PINNED_KEY,
+    WORKER_SAME_HANDLE_SIGNS,
+    WORKER_SYNTHETIC_KEY_EXPORTS_PINNED_FORMS,
+];
+pub const WORKER_SEED_KEY_IS_NON_EXTRACTABLE: &str = "worker-custody.seed-key-is-non-extractable";
+pub const WORKER_PRIVATE_EXPORT_IS_REFUSED: &str =
+    "worker-custody.private-export-of-the-handle-is-refused";
+pub const WORKER_GET_PUBLIC_KEY_DERIVES_PINNED_KEY: &str =
+    "worker-custody.get-public-key-derives-the-pinned-key";
+pub const WORKER_SAME_HANDLE_SIGNS: &str =
+    "worker-custody.the-same-handle-signs-a-verifiable-signature";
+pub const WORKER_SYNTHETIC_KEY_EXPORTS_PINNED_FORMS: &str =
+    "worker-custody.synthetic-extractable-key-exports-pinned-spki-and-pkcs8";
+
+/// What the compiled Worker reports from one known-answer run.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct WorkerKnownAnswerReport {
+    /// `navigator.userAgent` inside the Worker.
+    pub runtime: String,
+    pub ml_dsa_65: Vec<CryptoCaseOutcome>,
+    pub hmac_sha512: Vec<CryptoCaseOutcome>,
+    pub seed_key_wrap: Vec<CryptoCaseOutcome>,
+    pub worker_custody: Vec<CryptoCaseOutcome>,
+}
 
 /// Fails when the outcomes are not exactly `expected`, each once and each
 /// without failure.

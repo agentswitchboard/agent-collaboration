@@ -6,6 +6,8 @@ export default {
     name: "replace-worker-name",
     entrypoint: "build/index.js",
     compatibilityDate: "2026-08-21",
+    // ML-DSA-65 raw-seed import and crypto.subtle.getPublicKey for ticket-key custody.
+    compatibilityFlags: ["webcrypto_modern_algorithms"],
     workersDev: false,
     previewUrls: false,
     env: {

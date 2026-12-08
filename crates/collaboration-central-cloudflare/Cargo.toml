@@ -15,7 +15,7 @@ crate-type = ["cdylib"]
 [features]
 link = []
 # The storage boundary's workerd cases (Verification O1); never in a production bundle.
-test-support = ["central-link-call-composition/test-support", "fleet-engine/test-support", "fleet-runtime/test-support", "fleet-storage-schema/test-support", "collaboration-central-core/test-support", "central-link-protocol/test-support", "sqlx-durable-object/test-support", "dep:sqlx", "dep:fleet-actor-identity", "dep:fleet-approvals", "dep:fleet-machine-login", "fleet-machine-login/test-support", "dep:central-engine-model", "dep:approval-request-protocol", "dep:fleet-wakes"]
+test-support = ["central-link-call-composition/test-support", "fleet-engine/test-support", "fleet-runtime/test-support", "fleet-storage-schema/test-support", "collaboration-central-core/test-support", "central-link-protocol/test-support", "sqlx-durable-object/test-support", "dep:sqlx", "dep:fleet-actor-identity", "dep:fleet-approvals", "dep:fleet-machine-login", "fleet-machine-login/test-support", "dep:central-engine-model", "dep:approval-request-protocol", "dep:fleet-wakes", "dep:collaboration-central-conformance", "collaboration-central-conformance/crypto-port-vectors", "fleet-runtime-ports/test-support"]
 
 [dependencies]
 central-link-call-composition.workspace = true
@@ -26,6 +26,8 @@ fleet-wakes = { workspace = true, optional = true }
 fleet-lent-transaction.workspace = true
 fleet-approvals = { workspace = true, features = ["test-support"], optional = true }
 approval-request-protocol = { workspace = true, optional = true }
+# The pq/DEL-01 crypto known answers the test bundle runs inside workerd.
+collaboration-central-conformance = { path = "../collaboration-central-conformance", version = "0.1.150", optional = true }
 fleet-signin.workspace = true
 fleet-mail.workspace = true
 fleet-rpc.workspace = true
@@ -64,6 +66,7 @@ thiserror = "2.0.18"
 uuid = { version = "=1.26.0", features = ["v7", "js"] }
 web-sys = { version = "=0.3.106", features = ["WorkerGlobalScope", "Crypto", "SubtleCrypto", "CryptoKey"] }
 js-sys = "=0.3.106"
+zeroize.workspace = true
 
 [dev-dependencies]
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

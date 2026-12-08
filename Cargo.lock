@@ -1710,6 +1710,7 @@ dependencies = [
  "worker-sys",
  "workspace-ids",
  "workspace-model",
+ "zeroize",
 ]
 
 [[package]]
