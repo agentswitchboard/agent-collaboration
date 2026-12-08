@@ -474,6 +474,8 @@ mod session_read_and_revoke_service;
 mod session_reattach_service;
 #[path = "session_register_service.rs"]
 mod session_register_service;
+#[path = "session_title_service.rs"]
+mod session_title_service;
 #[path = "session_workspace_resolution.rs"]
 mod session_workspace_resolution;
 

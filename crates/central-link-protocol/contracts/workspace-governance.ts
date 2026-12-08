@@ -575,7 +575,10 @@ export type WorkspaceRole =
  *  collaborations, and everything an operator can do.
  */
 "workspaceManager" |
-/**  Works in the workspace: sessions on its machines, approvals, board and bots. */
+/**
+ *  Works in the workspace: reads and drives sessions on its machines,
+ *  approvals, board and bots.
+ */
 "workspaceOperator" |
 /**
  *  Reserved (D123): board and Workspace Bot access without machines.

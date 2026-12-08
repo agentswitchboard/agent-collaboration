@@ -39,6 +39,9 @@ pub enum PausePoint {
     BeforeMachineLinkWelcome,
     AfterMachineLinkWelcome,
     BeforeSessionTransaction,
+    /// A machine link's typed Central call left the central turn: answered,
+    /// or a session mutation refused because its socket was replaced.
+    AfterCentralCallDispatch,
     BeforeApprovalCommit,
     ApprovalEndingNeverReached,
     ApprovalEndingAnswerApplied,

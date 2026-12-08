@@ -355,6 +355,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::EndedSessionsSince(_)
                 | CentralCall::ReattachSession(_)
+                | CentralCall::UpdateSessionTitle(_)
         ) {
             self.execution
                 .pause_points()
@@ -389,6 +390,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             CentralCall::RegisterFleetSession(_)
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::ReattachSession(_)
+                | CentralCall::UpdateSessionTitle(_)
         );
         let apply_turn = if session_mutation
             || matches!(
@@ -403,6 +405,12 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             None
         };
         if session_mutation && !current_socket() {
+            drop(apply_turn);
+            #[cfg(feature = "test-support")]
+            self.execution
+                .pause_points()
+                .reached_central(fleet_runtime::PausePoint::AfterCentralCallDispatch)
+                .await;
             return Ok(TypedCentralCallDispatch::RetiredCarrier);
         }
         let CentralCallWork {
@@ -412,6 +420,11 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
             mail_backlog_ready,
         } = dispatcher.dispatch(&machine, request, carrier).await?;
         drop(apply_turn);
+        #[cfg(feature = "test-support")]
+        self.execution
+            .pause_points()
+            .reached_central(fleet_runtime::PausePoint::AfterCentralCallDispatch)
+            .await;
         if let Some(backlog) = mail_backlog_ready {
             if let Some(previous_machine_id) = backlog.previous_machine_id.clone() {
                 (self.mail_claim_retired)(fleet_contracts::MailClaimRetired {

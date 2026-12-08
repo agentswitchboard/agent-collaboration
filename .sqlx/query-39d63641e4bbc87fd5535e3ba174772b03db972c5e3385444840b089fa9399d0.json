@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE actor_machine_sessions SET title=?, title_seq=?, updated_at=?\nWHERE central_session_id=? AND current_machine_id=? AND current_enrollment_id=? AND attachment_generation=? AND session_state='active' AND title_seq<?\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "39d63641e4bbc87fd5535e3ba174772b03db972c5e3385444840b089fa9399d0"
+}

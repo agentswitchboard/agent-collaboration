@@ -20,12 +20,14 @@ use collaboration_central_conformance::{
         owner_membership_fencing::run_owner_membership_fencing,
         parent_approval_move::run_parent_approval_three_route_move,
         person_create_fencing::run_person_create_session_fencing,
+        person_session_list::run_person_session_list_parity_and_revocation,
         post_issuance_standing::run_post_issuance_standing_changes,
         removed_manager_refusals::run_removed_manager_write_refusals,
         starting_schedule_and_backlog::{
             run_large_backlog_reattach_on_already_connected_b,
             run_starting_schedule_recovery_fencing,
         },
+        title_socket_replacement::run_title_update_across_same_enrollment_replacement,
     },
     session_link_scenarios::{SESSION_WORKSPACE, session_workspace_allowance_batch},
     signin_fixtures::{
@@ -52,6 +54,7 @@ fn map_pause_point(name: &'static str) -> Result<PausePoint> {
         "beforeApprovalNoticeWrite" => Ok(PausePoint::BeforeApprovalNoticeWrite),
         "beforeScheduleStartWrite" => Ok(PausePoint::BeforeScheduleStartWrite),
         "beforeSessionTransaction" => Ok(PausePoint::BeforeSessionTransaction),
+        "afterCentralCallDispatch" => Ok(PausePoint::AfterCentralCallDispatch),
         "beforeSessionReattachReply" => Ok(PausePoint::BeforeSessionReattachReply),
         "beforeParentApprovalTransaction" => Ok(PausePoint::BeforeParentApprovalTransaction),
         other => Err(format!("unsupported Tokio portable pause point: {other}").into()),
@@ -384,6 +387,25 @@ async fn tokio_person_create_session_fencing() -> Result<()> {
 async fn tokio_portable_session_post_issuance_standing_changes() -> Result<()> {
     let mut fixture = TokioPortableFixture::start().await?;
     let outcome = run_post_issuance_standing_changes(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+/// `sessions/DEL-22` V21 on Tokio.
+#[tokio::test]
+async fn tokio_person_session_list_parity_and_revocation() -> Result<()> {
+    let mut fixture = TokioPortableFixture::start().await?;
+    let outcome = run_person_session_list_parity_and_revocation(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+/// `sessions/DEL-22` R57 title race across a same-enrollment socket
+/// replacement on Tokio.
+#[tokio::test]
+async fn tokio_title_update_across_same_enrollment_replacement() -> Result<()> {
+    let mut fixture = TokioPortableFixture::start().await?;
+    let outcome = run_title_update_across_same_enrollment_replacement(&mut fixture).await;
     fixture.close().await?;
     outcome
 }

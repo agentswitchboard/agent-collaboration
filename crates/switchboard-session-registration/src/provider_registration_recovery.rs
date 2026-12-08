@@ -185,7 +185,7 @@ impl ProviderSessionRegistration {
             }
             self.read_custody.checked(target);
             if matches!(retired, Ok(true)) {
-                self.local_records.remove(target);
+                self.forget_registration(target);
                 close_local(target.clone()).await;
             }
             return None;
@@ -436,7 +436,7 @@ impl ProviderSessionRegistration {
                         .settle_provider_registration(target, attachment, &ending, self.now_ms())
                         .await;
                     if matches!(settled, Ok(true)) {
-                        self.local_records.remove(target);
+                        self.forget_registration(target);
                         close_local(target.clone()).await;
                     }
                     candidates.remove(&session.central_session_id);
@@ -509,7 +509,7 @@ impl ProviderSessionRegistration {
                 .settle_provider_registration(&target, &attachment, &ending, self.now_ms())
                 .await;
             if matches!(settled, Ok(true)) {
-                self.local_records.remove(&target);
+                self.forget_registration(&target);
                 close_local(target).await;
             }
         }

@@ -18,7 +18,7 @@ use fleet_contracts::{ClientId, MachineConnectionAttachment};
 use fleet_identity_protocol::{
     EndFleetSession, EndFleetSessionReply, EndedSessionsPage, EndedSessionsSince, EnrollmentId,
     OrganizationId, PresentedSessionSecret, RegisterFleetSession, RegisterFleetSessionReply,
-    SessionSecret, UnixSeconds,
+    SessionSecret, UnixSeconds, UpdateSessionTitle, UpdateSessionTitleReply,
 };
 use fleet_lent_transaction::{CentralTransaction, OrganizationTransaction};
 use fleet_machine_login::link_authority::{ValidatedMachineConnection, restore_fixture_link};
@@ -97,6 +97,7 @@ pub enum Operation {
     Register(RegisterFleetSession),
     End(EndFleetSession),
     EndedSince(EndedSessionsSince),
+    UpdateTitle(UpdateSessionTitle),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -104,6 +105,7 @@ pub enum Receipt {
     Register(SessionCallOutcome<RegisterFleetSessionReply>),
     End(SessionCallOutcome<EndFleetSessionReply>),
     EndedSince(SessionCallOutcome<EndedSessionsPage>),
+    UpdateTitle(SessionCallOutcome<UpdateSessionTitleReply>),
 }
 
 pub struct SessionStoreFixture {
@@ -324,6 +326,9 @@ impl SessionStoreFixture {
                         Operation::EndedSince(_) => {
                             Receipt::EndedSince(SessionCallOutcome::Revoked)
                         }
+                        Operation::UpdateTitle(_) => {
+                            Receipt::UpdateTitle(SessionCallOutcome::Revoked)
+                        }
                     }));
                 };
                 let mut service = SessionService::in_transaction(&mut lent);
@@ -344,6 +349,10 @@ impl SessionStoreFixture {
                         .ended_sessions_since(&admitted, request, self.page_budget)
                         .await
                         .map(Receipt::EndedSince),
+                    Operation::UpdateTitle(request) => service
+                        .update_title(&admitted, request, time(at))
+                        .await
+                        .map(Receipt::UpdateTitle),
                 };
                 Ok(match result {
                     Ok(receipt) => ControlFlow::Continue(receipt),

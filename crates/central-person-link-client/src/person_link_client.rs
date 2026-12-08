@@ -36,6 +36,7 @@ mod machine_calls;
 mod membership_calls;
 mod owner_decision_calls;
 mod session_create_calls;
+mod session_list_calls;
 
 pub use bot_calls::WorkspaceBotOutcome;
 pub use collaboration_calls::WorkspaceCollaborationOutcome;

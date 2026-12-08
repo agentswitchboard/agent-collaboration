@@ -203,7 +203,7 @@ impl ProviderSessionRegistration {
                 .await
                 .is_ok();
             if ok {
-                self.local_records.remove(target);
+                self.forget_registration(target);
             }
             return ok;
         }

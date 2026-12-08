@@ -240,6 +240,7 @@ async fn registration_reply(
                 grant: execute.grant.clone(),
             },
             mode: RegisterMode::Initial {},
+            title: None,
         },
     });
     let work = dispatcher

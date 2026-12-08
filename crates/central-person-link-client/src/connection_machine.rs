@@ -9,8 +9,9 @@ use central_link_protocol::{
         CreateOrganizationWorkspaceRpc, DecidePersonApproval, DecidePersonApprovalRpc,
         ListOrganizationMachines, ListOrganizationMachinesRpc, ListOrganizationWorkspaces,
         ListOrganizationWorkspacesRpc, ListPersonApprovals, ListPersonApprovalsRpc,
-        OrganizationMachinePage, OrganizationWorkspacePage, ReadPersonApproval,
-        ReadPersonApprovalRpc, SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
+        ListPersonSessions, ListPersonSessionsRpc, OrganizationMachinePage,
+        OrganizationWorkspacePage, PersonSessionPage, ReadPersonApproval, ReadPersonApprovalRpc,
+        SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult,
         SetMachineWorkspaceAllowanceRpc, WorkspaceBotOperation, WorkspaceBotResult,
         WorkspaceBotRpc, WorkspaceCollaborationOperation, WorkspaceCollaborationResult,
         WorkspaceCollaborationRpc, WorkspaceMembershipReply, WorkspaceMembershipRequest,
@@ -37,6 +38,7 @@ pub(crate) enum PersonCall {
     DecideApproval(DecidePersonApproval),
     ListMachines(ListOrganizationMachines),
     SetMachineWorkspaceAllowance(SetMachineWorkspaceAllowance),
+    ListSessions(ListPersonSessions),
     WorkspaceCollaboration(WorkspaceCollaborationOperation),
     WorkspaceBot(WorkspaceBotOperation),
     WorkspaceMembership(WorkspaceMembershipRequest),
@@ -53,6 +55,7 @@ pub(crate) enum PersonReply {
     Decision(ApprovalDecideReply),
     Machines(OrganizationMachinePage),
     MachineAllowance(SetMachineWorkspaceAllowanceResult),
+    Sessions(PersonSessionPage),
     WorkspaceCollaboration(Box<WorkspaceCollaborationResult>),
     WorkspaceBot(Box<WorkspaceBotResult>),
     WorkspaceMembership(Box<WorkspaceMembershipReply>),
@@ -80,6 +83,7 @@ impl PersonCall {
             Self::SetMachineWorkspaceAllowance(body) => {
                 SetMachineWorkspaceAllowanceRpc::request(Envelope { target, body })
             }
+            Self::ListSessions(body) => ListPersonSessionsRpc::request(Envelope { target, body }),
             Self::WorkspaceCollaboration(body) => {
                 WorkspaceCollaborationRpc::request(Envelope { target, body })
             }
@@ -128,6 +132,10 @@ impl PersonCall {
             Self::SetMachineWorkspaceAllowance(_) => {
                 take_organization_reply::<SetMachineWorkspaceAllowanceRpc>(target, reply)
                     .map(PersonReply::MachineAllowance)
+            }
+            Self::ListSessions(_) => {
+                take_organization_reply::<ListPersonSessionsRpc>(target, reply)
+                    .map(PersonReply::Sessions)
             }
             Self::WorkspaceCollaboration(_) => {
                 take_organization_reply::<WorkspaceCollaborationRpc>(target, reply)

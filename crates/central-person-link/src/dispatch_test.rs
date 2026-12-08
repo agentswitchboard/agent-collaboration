@@ -76,6 +76,63 @@ fn both_client_routes_carry_approval_and_admin_frames_on_every_frame() {
     }
 }
 
+/// R57: a person's session list reaches Central from either client route;
+/// another organization's list is refused before any read, and a Router's
+/// title update sent on a person socket is a wrong target.
+#[test]
+fn person_session_list_dispatches_on_both_routes_and_title_updates_do_not() {
+    use central_link_protocol::{DataFrame, LinkCallRefusal, LinkFrame, TypedCallResult};
+    let other_organization = json!({"kind":"callCentral","correlationId":"019f0000-0000-7000-8000-0000000000a2",
+        "request":{"call":"listPersonSessions","envelope":{"target":"019f0000-0000-7000-8000-00000000f0ff","body":{}}}})
+    .to_string();
+    let title_update = call(
+        3,
+        "updateSessionTitle",
+        json!({"sessionId":"019f0000-0000-7000-8000-00000000f007","attachmentGeneration":1,"titleSeq":1,"title":"t"}),
+    );
+    let refused = |frame: PersonFrame, expected: LinkCallRefusal| {
+        matches!(
+            frame,
+            PersonFrame::Reply(ref frames)
+                if matches!(
+                    frames.as_slice(),
+                    [LinkFrame::Data(DataFrame::CentralCallReply { result, .. })]
+                        if matches!(result.as_ref(), TypedCallResult::Refused { reason } if *reason == expected)
+                )
+        )
+    };
+    for client in [PersonClientType::Web, PersonClientType::Cli] {
+        let connection = attachment(client);
+        let listed = dispatch(
+            &connection,
+            &call(
+                1,
+                "listPersonSessions",
+                json!({"titleContains":"ship","limit":5}),
+            ),
+        );
+        assert!(
+            matches!(listed, PersonFrame::ListSessions { ref request, .. }
+                if request.body.limit.get() == 5),
+            "{client:?}"
+        );
+        assert!(
+            refused(
+                dispatch(&connection, &other_organization),
+                LinkCallRefusal::WrongTarget
+            ),
+            "{client:?}"
+        );
+        assert!(
+            refused(
+                dispatch(&connection, &title_update),
+                LinkCallRefusal::WrongTarget
+            ),
+            "{client:?}"
+        );
+    }
+}
+
 #[test]
 fn workspace_collaboration_call_dispatches_on_both_client_routes() {
     use central_link_protocol::{

@@ -124,6 +124,12 @@ export type RegisterFleetSession_Deserialize = {
 	sessionKind: SessionKind,
 	creator: SessionCreator,
 	mode: RegisterMode,
+	/**
+	 *  The title the Router knows when it registers, stored with a new
+	 *  session at title sequence 0 (R57). Omitted or `null` when it knows
+	 *  none; a crash-recovery register leaves the stored title as it is.
+	 */
+	title?: SessionTitle | null,
 };
 
 export type RegisterFleetSession_Serialize = {
@@ -141,6 +147,12 @@ export type RegisterFleetSession_Serialize = {
 	sessionKind: SessionKind,
 	creator: SessionCreator,
 	mode: RegisterMode,
+	/**
+	 *  The title the Router knows when it registers, stored with a new
+	 *  session at title sequence 0 (R57). Omitted or `null` when it knows
+	 *  none; a crash-recovery register leaves the stored title as it is.
+	 */
+	title?: SessionTitle,
 };
 
 /**
@@ -218,6 +230,54 @@ export type SessionSettlement = { state: "ended"; cause: EndedSessionCause; time
 
 /**  A central timestamp in the same fixed-width UTC millisecond form used for stored times. */
 export type SessionTime = string;
+
+/**
+ *  A session title: 1 to [`SESSION_TITLE_MAX_BYTES`] UTF-8 bytes without NUL.
+ *  An oversized title is refused with [`SessionTitleError::TooLong`], never
+ *  shortened.
+ */
+export type SessionTitle = string;
+
+/**
+ *  The order of one session's title updates within one attachment: a
+ *  non-negative exact JSON integer (0..=2^53-1).
+ */
+export type TitleSequence = number;
+
+/**
+ *  A Router's update of one of its sessions' titles. The machine and
+ *  enrollment come from the authenticated link; the session must be
+ *  attached to them at `attachment_generation`.
+ */
+export type UpdateSessionTitle = {
+	sessionId: CentralSessionId,
+	attachmentGeneration: AttachmentGeneration,
+	titleSeq: TitleSequence,
+	title: SessionTitle,
+};
+
+export type UpdateSessionTitleReply =
+/**  Central stored the title at `title_seq`. */
+{ result: "applied"; titleSeq: TitleSequence } |
+/**
+ *  Central already holds a title numbered `current_title_seq` or
+ *  later, and changed nothing. A Router whose rejected title is still
+ *  its newest sends it again numbered after `current_title_seq`; one
+ *  that has a newer title already discards the rejected one.
+ */
+{ result: "staleTitleSeq"; currentTitleSeq: TitleSequence } |
+/**
+ *  The session is attached to this machine under another enrollment
+ *  or attachment generation; nothing changed.
+ */
+{ result: "attachmentSuperseded" } |
+/**  The session has ended or its enrollment ended; nothing changed. */
+{ result: "sessionEnded" } |
+/**
+ *  This machine holds no such session, including one that moved to
+ *  another machine; nothing changed.
+ */
+{ result: "noSuchSession" };
 
 /**  One workspace in central's directory. */
 export type WorkspaceId = string;

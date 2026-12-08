@@ -137,6 +137,7 @@ fn admitted_register(chat: &str, approval: &SessionApprovalId) -> Result<Registe
             approval_id: approval.clone(),
         },
         mode: RegisterMode::Initial {},
+        title: None,
     })
 }
 
