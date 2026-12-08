@@ -584,25 +584,55 @@ async fn a_follows_pending_or_queued_ending_after_an_advance_is_refused() {
             (ahead, cut_off)
         }
     };
-    let (mut ahead_a, mut cut_off_a) = follows(&in_a).await;
-    let (mut ahead_b, mut cut_off_b) = follows(&in_b).await;
+    let (mut ahead_a, cut_off_a) = follows(&in_a).await;
+    let (mut ahead_b, cut_off_b) = follows(&in_b).await;
     rig.save(&in_a, finished("a2", 2, "too big for one byte"))
         .await;
     rig.save(&in_b, finished("b2", 2, "too big for one byte"))
         .await;
-    // Each pump takes its saved event and queues the cut-off ending before the advance.
-    for _ in 0..PROMPT_TURNS {
+
+    // With A and B both still authorized, each cut-off follow takes its queued ending and
+    // offers it for release. A one-byte follow joined at its head has no replay and no open
+    // text, so the first thing either can offer is that cut-off end frame.
+    let held = rig.gate.release_hold().hold().await;
+    let cut_off_a = spawn_next_frame(cut_off_a);
+    let cut_off_b = spawn_next_frame(cut_off_b);
+    // Both addressed cut-offs are held at the barrier before A's advance. A consumer that
+    // answered without waiting there bypassed the release check: fail, do not hang.
+    loop {
+        let waiting = rig.gate.release_hold().waiting();
+        let answered = [&cut_off_a, &cut_off_b]
+            .into_iter()
+            .filter(|consumer| consumer.is_finished())
+            .count();
+        if waiting + answered >= 2 {
+            assert_eq!(
+                (waiting, answered),
+                (2, 0),
+                "both queued cut-off endings wait at the release barrier before the advance"
+            );
+            break;
+        }
         tokio::task::yield_now().await;
     }
     rig.gate.advance_workspace_auth_epoch(&person(2), &a, 2);
+    drop(held);
 
-    for (what, follow) in [("pending", &mut ahead_a), ("queued", &mut cut_off_a)] {
-        let end = follow.next_frame().await;
-        assert!(
-            refused_end(end.as_ref()),
-            "A's {what} ending, taken after A's advance, is the one refusal: {end:?}"
-        );
-    }
+    let (end, mut cut_off_a) = cut_off_a.await.expect("consumer");
+    assert!(
+        refused_end(end.as_ref()),
+        "A's queued cut-off, held at release across A's advance, is the one refusal: {end:?}"
+    );
+    assert_eq!(
+        cut_off_a.next_frame().await,
+        None,
+        "A's addressed cut-off never comes after its end"
+    );
+    let end = ahead_a.next_frame().await;
+    assert!(
+        refused_end(end.as_ref()),
+        "A's pending ending, taken after A's advance, is the one refusal: {end:?}"
+    );
     let end = ahead_b.next_frame().await;
     assert!(
         matches!(
@@ -620,7 +650,7 @@ async fn a_follows_pending_or_queued_ending_after_an_advance_is_refused() {
         ),
         "B's pending ending is sent: {end:?}"
     );
-    let end = cut_off_b.next_frame().await;
+    let (end, _cut_off_b) = cut_off_b.await.expect("consumer");
     assert!(
         matches!(
             &end,
@@ -632,7 +662,7 @@ async fn a_follows_pending_or_queued_ending_after_an_advance_is_refused() {
                 ..
             })
         ),
-        "B's queued cut-off ending is sent: {end:?}"
+        "B's queued cut-off, held at the same barrier, is sent: {end:?}"
     );
 }
 
