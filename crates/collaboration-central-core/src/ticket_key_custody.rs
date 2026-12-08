@@ -34,6 +34,7 @@ pub use lifecycle::{
 pub use lifecycle::{
     activate_ticket_signing_key_with_fault, retire_ticket_signing_key_with_fault,
     revoke_ticket_signing_key_with_fault, stage_ticket_signing_key_with_fault,
+    stage_ticket_signing_key_with_seed,
 };
 
 /// Exact minimum staging interval before a staged key may be activated: 10 minutes.

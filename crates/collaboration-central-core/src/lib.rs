@@ -16,6 +16,8 @@ pub mod identity_contract;
 pub mod signin_test_observation;
 #[cfg(feature = "test-support")]
 pub mod storage_conformance;
+#[cfg(feature = "test-support")]
+pub mod storage_secret_scanner;
 
 pub use fleet_machine_login::link_authority::{
     ValidatedMachineConnection, recheck_lent_link_authority,

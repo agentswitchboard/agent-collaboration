@@ -22,7 +22,9 @@ use central_storage::{
     StatementBatch,
 };
 use fleet_identity_protocol::OrganizationId;
-use fleet_runtime_ports::{Aes256GcmKeyWrap, Clock, IdSource, MlDsa65Signing, MlDsa65SigningKey};
+use fleet_runtime_ports::{
+    Aes256GcmKeyWrap, Clock, IdSource, MlDsa65Seed, MlDsa65Signing, MlDsa65SigningKey,
+};
 
 #[expect(
     clippy::too_many_arguments,
@@ -55,6 +57,7 @@ where
         organization_id,
         clock,
         ids,
+        None,
         false,
     )
     .await
@@ -93,7 +96,47 @@ where
         organization_id,
         clock,
         ids,
+        None,
         inject_log_append_fault,
+    )
+    .await
+}
+
+#[cfg(feature = "test-support")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit runtime ports plus deterministic V5 scan seed"
+)]
+pub async fn stage_ticket_signing_key_with_seed<St, L, Sig, W, C, I>(
+    org_store: &St,
+    ledger: &L,
+    signing: &Sig,
+    key_wrap: &W,
+    keks: &KekDocument,
+    organization_id: &OrganizationId,
+    clock: &C,
+    ids: &I,
+    seed: MlDsa65Seed,
+) -> Result<StagedKeyReceipt, TicketKeyCustodyError>
+where
+    St: StatementStore,
+    L: KekLedgerPort,
+    Sig: MlDsa65Signing,
+    W: Aes256GcmKeyWrap,
+    C: Clock,
+    I: IdSource,
+{
+    stage_ticket_signing_key_inner(
+        org_store,
+        ledger,
+        signing,
+        key_wrap,
+        keks,
+        organization_id,
+        clock,
+        ids,
+        Some(seed),
+        false,
     )
     .await
 }
@@ -111,6 +154,7 @@ async fn stage_ticket_signing_key_inner<St, L, Sig, W, C, I>(
     organization_id: &OrganizationId,
     clock: &C,
     ids: &I,
+    provided_seed: Option<MlDsa65Seed>,
     inject_log_append_fault: bool,
 ) -> Result<StagedKeyReceipt, TicketKeyCustodyError>
 where
@@ -122,12 +166,15 @@ where
     I: IdSource,
 {
     let reservation = ledger.reserve(keks.write_generation()).await?;
-    let seed = signing
-        .generate_ml_dsa_65_seed()
-        .map_err(|_| TicketKeyCustodyError::Custody {
-            kid: String::new(),
-            error: EnvelopeCustodyError::CryptoFailure,
-        })?;
+    let seed = match provided_seed {
+        Some(seed) => seed,
+        None => signing
+            .generate_ml_dsa_65_seed()
+            .map_err(|_| TicketKeyCustodyError::Custody {
+                kid: String::new(),
+                error: EnvelopeCustodyError::CryptoFailure,
+            })?,
+    };
     let kid = ids.new_id().hyphenated().to_string();
     let sealed = seal_signing_seed(signing, key_wrap, keks, organization_id, &kid, &seed)
         .await

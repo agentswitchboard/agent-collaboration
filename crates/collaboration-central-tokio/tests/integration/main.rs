@@ -21,6 +21,9 @@ mod request_pause_seam;
 mod runtime_crypto_ports;
 #[cfg(test)]
 #[cfg(feature = "test-support")]
+mod sealed_storage_v5;
+#[cfg(test)]
+#[cfg(feature = "test-support")]
 mod storage_support;
 #[cfg(test)]
 #[cfg(feature = "test-support")]

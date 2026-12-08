@@ -190,6 +190,23 @@ impl fleet_runtime_ports::Aes256GcmKeyWrapFixedNonce for NativeSeedKeyWrap {
     }
 }
 
+/// Test-only helper deriving the FIPS 204 4,032-byte expanded ML-DSA-65 private
+/// key from a synthetic `PqdsaKeyPair` (never from a product signing handle),
+/// so V5 storage scanners on both Tokio and workerd scan for all three secret
+/// forms (raw seed, expanded private key, seed-form PKCS#8).
+#[cfg(feature = "test-support")]
+pub fn synthetic_expanded_ml_dsa_65_private_key(
+    seed: &[u8; ML_DSA_65_SEED_BYTES],
+) -> Result<Vec<u8>, MlDsa65SigningFailure> {
+    use aws_lc_rs::encoding::AsRawBytes as _;
+    let pair = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, seed)
+        .map_err(|_| MlDsa65SigningFailure::UnsupportedKey)?;
+    pair.private_key()
+        .as_raw_bytes()
+        .map(|raw| raw.as_ref().to_vec())
+        .map_err(|_| MlDsa65SigningFailure::Crypto)
+}
+
 /// HMAC-SHA512 on aws-lc-rs.
 #[derive(Clone, Default)]
 pub struct NativeHmacSha512;

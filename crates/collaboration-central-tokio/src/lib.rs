@@ -14,6 +14,8 @@ mod organization_signin_link;
 #[cfg(unix)]
 pub use organization_signin_link::{OrganizationSignInLink, OrganizationSignInLinkError};
 mod runtime_crypto;
+#[cfg(feature = "test-support")]
+pub use runtime_crypto::synthetic_expanded_ml_dsa_65_private_key;
 pub use runtime_crypto::{
     NativeHmacSha512, NativeHmacSha512Key, NativeKek, NativeMlDsa65, NativeMlDsa65SigningKey,
     NativeSeedKeyWrap,

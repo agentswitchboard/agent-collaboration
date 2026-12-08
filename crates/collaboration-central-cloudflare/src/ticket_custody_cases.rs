@@ -32,6 +32,8 @@ use worker::{Env, Headers, Method, Request, RequestInit, Response, Result, js_sy
 pub(crate) const TICKET_CUSTODY_PREFIX: &str = "/test-support/ticket-custody/";
 pub(crate) const CENTRAL_TICKET_CUSTODY_PREFIX: &str = "/test/ticket-custody/";
 
+#[path = "ticket_custody_v5_cases.rs"]
+mod v5_cases;
 #[path = "ticket_custody_v7_cases.rs"]
 mod v7_cases;
 
@@ -506,6 +508,11 @@ pub(crate) async fn handle_central(
             Response::from_json(&outcome)
         }
         other => {
+            let request =
+                match v5_cases::handle_v5_op(central, &organization, other, request).await? {
+                    Ok(response) => return Ok(response),
+                    Err(request) => request,
+                };
             if let Some(response) =
                 v7_cases::handle_v7_op(central, &organization, other, request).await?
             {
