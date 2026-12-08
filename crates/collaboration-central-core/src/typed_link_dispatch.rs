@@ -355,6 +355,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 | CentralCall::EndFleetSession(_)
                 | CentralCall::EndedSessionsSince(_)
                 | CentralCall::ReattachSession(_)
+                | CentralCall::UpdateSessionTitle(_)
         ) {
             self.execution
                 .pause_points()

@@ -16,7 +16,8 @@
 //!    names an unreadable session's title answers exactly like one naming
 //!    nothing.
 //! 4. Paging: 100 sessions with the longest escaping ids and titles split by
-//!    bytes; every reply frame fits the link; a withdrawn allowance or a
+//!    bytes, walked in exactly the stored order across mixed registration
+//!    times; every reply frame fits the link; a withdrawn allowance or a
 //!    removed membership between pages leaves nothing of it on page 2.
 use central_link_protocol::{
     CentralLinkRpc, DataFrame, FrameDirection, LINK_MAX_EGRESS_TEXT_BYTES, LinkFrame,
@@ -27,7 +28,9 @@ use central_link_protocol::{
     },
     session_lifecycle_rpc::{RegisterFleetSessionRpc, UpdateSessionTitleRpc},
 };
-use central_storage::{AlarmUpdate, GuardedStatement, RowExpectation, Statement, StatementBatch};
+use central_storage::{
+    AlarmUpdate, GuardedStatement, RowExpectation, SqlValue, Statement, StatementBatch,
+};
 use fleet_identity_protocol::{
     AttachmentGeneration, HarnessKind, OrganizationId, RegisterFleetSession,
     RegisterFleetSessionReply, RegisterMode, SessionCreator, SessionKind, SessionTitle,
@@ -51,6 +54,8 @@ use crate::{
 
 /// Sessions registered for the paging walk.
 const PAGED_SESSIONS: u32 = 100;
+/// Paged sessions registered at one fixture second.
+const PAGED_PER_GROUP: u32 = 25;
 
 pub async fn run_person_session_list_parity_and_revocation(
     fixture: &mut impl PortableSessionFixture,
@@ -233,9 +238,13 @@ pub async fn run_person_session_list_parity_and_revocation(
         }
     }
 
-    // 4. Paging by whole reply frames.
+    // 4. Paging by whole reply frames, in four registration groups a second
+    //    apart.
     let mut paged = Vec::new();
     for n in 0..PAGED_SESSIONS {
+        if n % PAGED_PER_GROUP == 0 {
+            fixture.advance(1).await?;
+        }
         let agent = format!("{}{n:06}", "\"".repeat(4090));
         let title = format!("{}{n:06}", "\u{1}".repeat(1018));
         paged.push(
@@ -251,6 +260,7 @@ pub async fn run_person_session_list_parity_and_revocation(
             .await?,
         );
     }
+    let expected = mix_registration_times(fixture, &paged, &alpha).await?;
     let mut walked: Vec<CentralSessionId> = Vec::new();
     let mut after = None;
     let mut pages = 0;
@@ -271,17 +281,12 @@ pub async fn run_person_session_list_parity_and_revocation(
             None => break,
         }
     }
-    let mut expected: Vec<_> = paged
-        .iter()
-        .map(|s| s.central_session_id.clone())
-        .chain([alpha.central_session_id.clone()])
-        .collect();
-    expected.sort();
-    let mut visited = walked.clone();
-    visited.sort();
-    if pages < 2 || visited != expected || walked.len() != expected.len() {
+    // The walk is compared as returned: exactly the stored order, newest
+    // registration first and ties by id, highest first.
+    if pages < 2 || walked != expected {
         return Err(format!(
-            "paging visited {} of {} sessions in {pages} pages",
+            "paging walked {} sessions in {pages} pages, not the stored order of {}: \
+             walked {walked:?}, expected {expected:?}",
             walked.len(),
             expected.len()
         )
@@ -315,7 +320,7 @@ pub async fn run_person_session_list_parity_and_revocation(
     Ok(())
 }
 
-async fn register_titled(
+pub(super) async fn register_titled(
     socket: &mut WebSocket,
     organization: &OrganizationId,
     workspace: &WorkspaceId,
@@ -360,19 +365,19 @@ async fn register_titled(
     })
 }
 
-fn applied(seq: u64) -> Result<UpdateSessionTitleReply> {
+pub(super) fn applied(seq: u64) -> Result<UpdateSessionTitleReply> {
     Ok(UpdateSessionTitleReply::Applied {
         title_seq: TitleSequence::try_from(seq)?,
     })
 }
 
-fn stale(current: u64) -> Result<UpdateSessionTitleReply> {
+pub(super) fn stale(current: u64) -> Result<UpdateSessionTitleReply> {
     Ok(UpdateSessionTitleReply::StaleTitleSeq {
         current_title_seq: TitleSequence::try_from(current)?,
     })
 }
 
-async fn expect_title(
+pub(super) async fn expect_title(
     socket: &mut WebSocket,
     organization: &OrganizationId,
     session: &BoundSession,
@@ -408,7 +413,7 @@ async fn expect_title(
 }
 
 /// One answered list call; its whole reply frame must fit the link.
-async fn list(
+pub(super) async fn list(
     socket: &mut WebSocket,
     organization: &OrganizationId,
     title_contains: Option<&str>,
@@ -456,6 +461,99 @@ async fn list(
         return Err("session list answered another organization".into());
     }
     Ok(envelope.body)
+}
+
+/// Mixes the paged sessions' registration times so the walk order is neither
+/// registration order nor id order: every odd row of a group takes the time
+/// of the mirrored group (first with last), which ties it with rows minted at
+/// another second. Returns the order V21 names for every listed session,
+/// `alpha` included: newest `registered_at` first, ties by id, highest first.
+async fn mix_registration_times(
+    fixture: &impl PortableSessionFixture,
+    paged: &[BoundSession],
+    alpha: &BoundSession,
+) -> Result<Vec<CentralSessionId>> {
+    let per_group = usize::try_from(PAGED_PER_GROUP)?;
+    let mut group_times = Vec::new();
+    for group in paged.chunks(per_group) {
+        let first = group.first().ok_or("an empty registration group")?;
+        group_times.push(registered_at(fixture, &first.central_session_id).await?);
+    }
+    if !group_times
+        .windows(2)
+        .all(|pair| matches!(pair, [earlier, later] if earlier < later))
+    {
+        return Err(format!("registration groups share a time: {group_times:?}").into());
+    }
+    let mut moves = Vec::new();
+    let mut listed = Vec::new();
+    for (group, (sessions, own_time)) in paged.chunks(per_group).zip(&group_times).enumerate() {
+        let mirrored = group_times
+            .iter()
+            .rev()
+            .nth(group)
+            .ok_or("no mirrored registration group")?;
+        for (index, session) in sessions.iter().enumerate() {
+            let time = if index % 2 == 1 { mirrored } else { own_time };
+            moves.push(GuardedStatement {
+                statement: Statement {
+                    sql: "UPDATE actor_machine_sessions SET registered_at = ?1 \
+                          WHERE central_session_id = ?2",
+                    args: vec![text(time), text(session.central_session_id.as_str())],
+                },
+                expect: RowExpectation::Exactly(1),
+            });
+            listed.push((time.clone(), session.central_session_id.clone()));
+        }
+    }
+    fixture
+        .write(StatementBatch {
+            statements: moves,
+            alarm: AlarmUpdate::Unchanged,
+        })
+        .await?;
+    listed.push((
+        registered_at(fixture, &alpha.central_session_id).await?,
+        alpha.central_session_id.clone(),
+    ));
+    listed.sort_by(|left, right| right.cmp(left));
+    let expected: Vec<CentralSessionId> = listed.into_iter().map(|(_, id)| id).collect();
+    // The mix must separate the stored order from id order and from
+    // registration order, or an ORDER BY on either alone would pass.
+    let mut by_id = expected.clone();
+    by_id.sort_by(|left, right| right.cmp(left));
+    let newest_registered_first: Vec<_> = paged
+        .iter()
+        .rev()
+        .map(|s| s.central_session_id.clone())
+        .chain([alpha.central_session_id.clone()])
+        .collect();
+    if expected == by_id || expected == newest_registered_first {
+        return Err(
+            "mixed registration times left the walk order equal to id or registration order".into(),
+        );
+    }
+    Ok(expected)
+}
+
+async fn registered_at(
+    fixture: &impl PortableSessionFixture,
+    session: &CentralSessionId,
+) -> Result<String> {
+    let rows = fixture
+        .read(Statement {
+            sql: "SELECT registered_at FROM actor_machine_sessions WHERE central_session_id = ?1",
+            args: vec![text(session.as_str())],
+        })
+        .await?
+        .rows;
+    match rows.as_slice() {
+        [row] => match row.as_slice() {
+            [SqlValue::Text(at)] => Ok(at.clone()),
+            other => Err(format!("unexpected registered_at row {other:?}").into()),
+        },
+        other => Err(format!("expected one registered_at row, got {other:?}").into()),
+    }
 }
 
 /// A person moved `machine`'s allowance into `workspace` to `state`.

@@ -27,6 +27,7 @@ use collaboration_central_conformance::{
             run_large_backlog_reattach_on_already_connected_b,
             run_starting_schedule_recovery_fencing,
         },
+        title_socket_replacement::run_title_update_across_same_enrollment_replacement,
     },
     session_link_scenarios::{SESSION_WORKSPACE, session_workspace_allowance_batch},
     signin_fixtures::{
@@ -394,6 +395,16 @@ async fn tokio_portable_session_post_issuance_standing_changes() -> Result<()> {
 async fn tokio_person_session_list_parity_and_revocation() -> Result<()> {
     let mut fixture = TokioPortableFixture::start().await?;
     let outcome = run_person_session_list_parity_and_revocation(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+/// `sessions/DEL-22` R57 title race across a same-enrollment socket
+/// replacement on Tokio.
+#[tokio::test]
+async fn tokio_title_update_across_same_enrollment_replacement() -> Result<()> {
+    let mut fixture = TokioPortableFixture::start().await?;
+    let outcome = run_title_update_across_same_enrollment_replacement(&mut fixture).await;
     fixture.close().await?;
     outcome
 }

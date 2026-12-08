@@ -172,6 +172,49 @@ fn a_moved_session_takes_the_new_routers_titles_and_refuses_the_old_routers() {
 struct RouterProcess {
     projection: SessionTitleProjection,
     in_flight: Vec<PendingTitleUpdate>,
+    /// A restarted process's first update, numbered from 1, until answered.
+    restart_first: Option<PendingTitleUpdate>,
+    /// The update a `Reissue` answer to `restart_first` sent, until answered.
+    restart_reissue: Option<PendingTitleUpdate>,
+}
+
+impl RouterProcess {
+    fn started(generation: AttachmentGeneration) -> Self {
+        Self {
+            projection: SessionTitleProjection::after_registration(session_id(), generation, None),
+            in_flight: Vec::new(),
+            restart_first: None,
+            restart_reissue: None,
+        }
+    }
+
+    /// Settles one answered update. `restart_reissued` is witnessed only
+    /// after both halves happened: the restarted process's first update was
+    /// settled as `Reissue`, and that reissued update then applied its title
+    /// at Central.
+    fn settle(
+        &mut self,
+        update: &PendingTitleUpdate,
+        reply: &UpdateSessionTitleReply,
+        central: &CentralTitle,
+        reach: &mut ReachTracker,
+    ) -> TitleUpdateSettlement {
+        let settlement = self.projection.settle(update, reply);
+        if self.restart_first.as_ref() == Some(update) {
+            self.restart_first = None;
+            if let TitleUpdateSettlement::Reissue(again) = &settlement {
+                self.restart_reissue = Some(again.clone());
+            }
+        } else if self.restart_reissue.as_ref() == Some(update) {
+            self.restart_reissue = None;
+            if settlement == TitleUpdateSettlement::Applied
+                && central.title.as_ref() == Some(&update.request().title)
+            {
+                reach.mark("restart_reissued");
+            }
+        }
+        settlement
+    }
 }
 
 const TITLE_CASES: u64 = 300;
@@ -206,14 +249,7 @@ fn hegel_title_projection_converges_to_the_newest_title() {
                 .unwrap()
         };
         let mut central = CentralTitle::registered(None);
-        let mut router = RouterProcess {
-            projection: SessionTitleProjection::after_registration(
-                session_id(),
-                generation(1),
-                None,
-            ),
-            in_flight: Vec::new(),
-        };
+        let mut router = RouterProcess::started(generation(1));
         let mut moved_away: Vec<PendingTitleUpdate> = Vec::new();
         let mut delivered: Vec<PendingTitleUpdate> = Vec::new();
         let mut stored_order = 0_u64;
@@ -245,7 +281,7 @@ fn hegel_title_projection_converges_to_the_newest_title() {
                     let update = router.in_flight.remove(at);
                     let reply = deliver(&mut central, &update, &mut stored_order);
                     delivered.push(update.clone());
-                    match router.projection.settle(&update, &reply) {
+                    match router.settle(&update, &reply, &central, &mut reach) {
                         TitleUpdateSettlement::Applied => reach.mark("applied"),
                         TitleUpdateSettlement::Superseded => reach.mark("superseded_discarded"),
                         TitleUpdateSettlement::Reissue(again) => router.in_flight.push(again),
@@ -278,14 +314,10 @@ fn hegel_title_projection_converges_to_the_newest_title() {
                         }
                     }
                     let newest = router.projection.newest_title().cloned();
-                    let generation = central.generation;
-                    router.projection =
-                        SessionTitleProjection::after_registration(session_id(), generation, None);
+                    router = RouterProcess::started(central.generation);
                     if let Some(newest) = newest {
                         let update = router.projection.observe(newest).unwrap();
-                        if update.request().title_seq <= central.title_seq {
-                            reach.mark("restart_reissued");
-                        }
+                        router.restart_first = Some(update.clone());
                         router.in_flight.push(update);
                     }
                 }
@@ -294,11 +326,7 @@ fn hegel_title_projection_converges_to_the_newest_title() {
                     moved_away.append(&mut router.in_flight);
                     let newest = router.projection.newest_title().cloned();
                     central.reattach();
-                    router.projection = SessionTitleProjection::after_registration(
-                        session_id(),
-                        central.generation,
-                        None,
-                    );
+                    router = RouterProcess::started(central.generation);
                     if let Some(newest) = newest {
                         router.in_flight.extend(router.projection.observe(newest));
                     }
@@ -316,7 +344,8 @@ fn hegel_title_projection_converges_to_the_newest_title() {
         // Quiescence: answer everything still in flight.
         while let Some(update) = router.in_flight.pop() {
             let reply = deliver(&mut central, &update, &mut stored_order);
-            if let TitleUpdateSettlement::Reissue(again) = router.projection.settle(&update, &reply)
+            if let TitleUpdateSettlement::Reissue(again) =
+                router.settle(&update, &reply, &central, &mut reach)
             {
                 router.in_flight.push(again);
             }

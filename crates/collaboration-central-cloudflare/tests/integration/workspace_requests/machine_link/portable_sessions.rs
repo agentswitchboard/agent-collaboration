@@ -21,6 +21,7 @@ use collaboration_central_conformance::{
             run_large_backlog_reattach_on_already_connected_b,
             run_starting_schedule_recovery_fencing,
         },
+        title_socket_replacement::run_title_update_across_same_enrollment_replacement,
     },
     session_link_scenarios::{SESSION_WORKSPACE, session_workspace_allowance_batch},
     signin_fixtures::{
@@ -433,6 +434,16 @@ async fn workerd_portable_session_post_issuance_standing_changes() -> Result<()>
 async fn workerd_person_session_list_parity_and_revocation() -> Result<()> {
     let mut fixture = WorkerdPortableFixture::start().await?;
     let outcome = run_person_session_list_parity_and_revocation(&mut fixture).await;
+    fixture.close().await?;
+    outcome
+}
+
+/// `sessions/DEL-22` R57 title race across a same-enrollment socket
+/// replacement on Cloudflare workerd.
+#[tokio::test]
+async fn workerd_title_update_across_same_enrollment_replacement() -> Result<()> {
+    let mut fixture = WorkerdPortableFixture::start().await?;
+    let outcome = run_title_update_across_same_enrollment_replacement(&mut fixture).await;
     fixture.close().await?;
     outcome
 }
