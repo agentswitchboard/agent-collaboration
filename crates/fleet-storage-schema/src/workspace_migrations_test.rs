@@ -1,7 +1,7 @@
 use super::central_migrator;
 
 /// A non-test-support build returns `migrations/central` unchanged, so that
-/// directory must hold exactly 0001–0028. test-support appends only the probe
+/// directory must hold exactly 0001–0029. test-support appends only the probe
 /// fixture after it, so no probe migration can ship.
 #[test]
 fn production_history_matches_the_approved_catalog_and_test_support_appends_the_probe() {
@@ -14,7 +14,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        (1..=28).collect::<Vec<_>>(),
+        (1..=29).collect::<Vec<_>>(),
         "{production:?}"
     );
     assert_eq!(production[0].1, "workspace requests");
@@ -53,6 +53,10 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production[27].1,
         "workspace members and durable action approvals"
     );
+    assert_eq!(
+        production[28].1,
+        "keep warm model overrides and session toggles"
+    );
     assert!(
         production
             .iter()
@@ -70,7 +74,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(29, "engine probe fixture".to_owned())])
+            .chain([(30, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]

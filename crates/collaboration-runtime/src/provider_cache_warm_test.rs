@@ -22,6 +22,7 @@ impl WarmPromptSubmitter for RecordingSubmitter {
         _run: WarmRun,
         input_id: InputId,
         fence: CancellationToken,
+        _model: WarmModelFence,
     ) -> WarmPromptFuture<'_> {
         self.attempts.fetch_add(1, Ordering::SeqCst);
         let refused = fence.is_cancelled()
@@ -84,6 +85,7 @@ fn harness_with(refusals: usize) -> Harness {
         endpoint(),
         clock.clone(),
         submitter.clone(),
+        Arc::default(),
     );
     Harness {
         clock,

@@ -60,7 +60,12 @@ use collaboration_runtime::provider_cache_warm::{
     WarmHarness, WarmPolicyLookup, WarmPolicyResolveFuture, WarmPromptFuture, WarmPromptRefused,
     WarmSessionScope,
 };
-use provider_session_machines::cache_warm_policy::PolicyWarmCadence;
+use provider_session_machines::{
+    cache_warm_policy::PolicyWarmCadence, session_setting_machine::SettingValueId,
+};
+
+#[path = "central_policy_resolver_test/confirmed_model.rs"]
+mod confirmed_model;
 
 const LOCAL_SESSION: &str = "central-d99-claude-session";
 const UNREGISTERED_SESSION: &str = "unregistered-local-session";
@@ -77,6 +82,7 @@ impl WarmPromptSubmitter for RecordingSubmitter {
         _run: WarmRun,
         input_id: InputId,
         fence: CancellationToken,
+        _model: collaboration_runtime::provider_cache_warm::WarmModelFence,
     ) -> WarmPromptFuture<'_> {
         self.attempts.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
@@ -99,9 +105,13 @@ impl WarmPolicyResolver for ObservedResolver {
         &'a self,
         target: SessionRef,
         harness: WarmHarness,
+        confirmed_model: Option<SettingValueId>,
     ) -> WarmPolicyResolveFuture<'a> {
         Box::pin(async move {
-            let outcome = self.inner.resolve_policy(target, harness).await;
+            let outcome = self
+                .inner
+                .resolve_policy(target, harness, confirmed_model)
+                .await;
             let cadence = match &outcome {
                 WarmPolicyLookup::Resolved(policy) => Some(policy.cadence),
                 WarmPolicyLookup::Unavailable { .. } => None,
@@ -371,6 +381,7 @@ impl LiveKeepWarmFixture {
             endpoint.clone(),
             clock.clone(),
             submitter.clone(),
+            Arc::new(crate::provider_cache_warm::SessionModelLedger::default()),
         )
         .unwrap();
         let warm_weak = Arc::downgrade(&warm);
@@ -464,7 +475,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     };
     assert_eq!(
         real_resolver
-            .resolve_policy(unregistered, WarmHarness::Claude)
+            .resolve_policy(unregistered, WarmHarness::Claude, None)
             .await,
         WarmPolicyLookup::Unavailable { scope: None }
     );
@@ -474,7 +485,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     assert!(
         matches!(
             real_resolver
-                .resolve_policy(target.clone(), WarmHarness::Cursor)
+                .resolve_policy(target.clone(), WarmHarness::Cursor, None)
                 .await,
             WarmPolicyLookup::Unavailable { .. }
         ),
@@ -483,7 +494,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     assert!(
         matches!(
             wrong_ws_resolver
-                .resolve_policy(wrong_ws_target, WarmHarness::Claude)
+                .resolve_policy(wrong_ws_target, WarmHarness::Claude, None)
                 .await,
             WarmPolicyLookup::Unavailable { .. }
         ),
@@ -492,12 +503,12 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     drop(wrong_ws_resolver);
     drop(wrong_ws_store);
     let WarmPolicyLookup::Resolved(resolved_default) = real_resolver
-        .resolve_policy(target.clone(), WarmHarness::Claude)
+        .resolve_policy(target.clone(), WarmHarness::Claude, None)
         .await
     else {
         panic!("registered Claude session must resolve compiled default");
     };
-    assert_eq!(resolved_default.cadence, Some(cadence(55, 8)));
+    assert_eq!(resolved_default.cadence, Some(cadence(55, 4)));
     assert_eq!(
         resolved_default
             .scope
@@ -529,7 +540,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
     );
     assert_eq!(
         resolved_rx.recv().await.unwrap(),
-        Some(Some(cadence(55, 8)))
+        Some(Some(cadence(55, 4)))
     );
     let initial_poll = clock
         .monotonic_now()
@@ -546,6 +557,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
                     id: central_session_id.clone(),
                 },
                 harness: HarnessKind::Claude,
+                model: None,
                 policy: KeepWarmPolicyWire::Enabled {
                     every_minutes: 4,
                     for_hours: 2,
@@ -603,6 +615,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
                     id: central_session_id.clone(),
                 },
                 harness: HarnessKind::Claude,
+                model: None,
                 policy: KeepWarmPolicyWire::Disabled {},
             },
         )
@@ -672,6 +685,7 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
                     id: central_session_id.clone(),
                 },
                 harness: HarnessKind::Claude,
+                model: None,
                 policy: KeepWarmPolicyWire::Enabled {
                     every_minutes: 4,
                     for_hours: 2,
@@ -742,6 +756,7 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
                 id: central_session_id,
             },
             harness: HarnessKind::Claude,
+            model: None,
             policy: KeepWarmPolicyWire::Disabled {},
         },
     );
@@ -753,7 +768,7 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
     loop {
         if matches!(
             real_resolver
-                .resolve_policy(target.clone(), WarmHarness::Claude)
+                .resolve_policy(target.clone(), WarmHarness::Claude, None)
                 .await,
             WarmPolicyLookup::Resolved(resolved) if resolved.cadence.is_none()
         ) {
@@ -913,7 +928,7 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
     //    before releasing `store`. Prove the resolver retries through the verified metadata-only
     //    path instead of returning `scope: None`!
     let hold_store = store.lock().await;
-    let mut mid_drop_fut = real_resolver.resolve_policy(target.clone(), WarmHarness::Claude);
+    let mut mid_drop_fut = real_resolver.resolve_policy(target.clone(), WarmHarness::Claude, None);
     let first_poll_pending = futures_util::future::poll_fn(|cx| {
         std::task::Poll::Ready(mid_drop_fut.as_mut().poll(cx).is_pending())
     })
@@ -957,7 +972,7 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
 
     assert_eq!(
         real_resolver
-            .resolve_policy(target, WarmHarness::Claude)
+            .resolve_policy(target, WarmHarness::Claude, None)
             .await,
         WarmPolicyLookup::Unavailable {
             scope: Some(expected_scope),
@@ -966,7 +981,7 @@ async fn resolver_preserves_verified_scope_when_live_work_link_is_down() {
     );
     assert_eq!(
         real_resolver
-            .resolve_policy(foreign_target, WarmHarness::Claude)
+            .resolve_policy(foreign_target, WarmHarness::Claude, None)
             .await,
         WarmPolicyLookup::Unavailable { scope: None },
         "offline resolver must reject foreign-enrollment scope rows"

@@ -1,12 +1,13 @@
-//! Central's keep-warm overrides, applied inside the organization's lent
-//! transaction on either host. Ids and times come from the caller's injected
-//! context; the organization comes from the transaction itself.
+//! Central's keep-warm overrides and session toggles, applied inside the
+//! organization's lent transaction on either host. Ids and times come from the
+//! caller's injected context; the organization comes from the transaction itself.
 use crate::keep_warm::{
     EffectiveKeepWarm, KeepWarmOverride, KeepWarmOverrideId, KeepWarmPolicy, KeepWarmScope,
-    KeepWarmSubject, resolve_keep_warm,
+    KeepWarmSessionToggle, KeepWarmSubject, resolve_keep_warm,
 };
-use crate::keep_warm_store::KeepWarmRepository;
-use central_engine_model::{Context, supported_time};
+use crate::keep_warm_model::KeepWarmModelKey;
+use crate::keep_warm_store::{KeepWarmKey, KeepWarmRepository};
+use central_engine_model::{Context, EngineTime, supported_time};
 use central_storage::StoreFailure;
 use fleet_identity_protocol::HarnessKind;
 use fleet_lent_transaction::OrganizationTransaction;
@@ -15,15 +16,17 @@ use sqlx_core::{
     arguments::IntoArguments, column::ColumnIndex, database::Database, decode::Decode,
     encode::Encode, types::Type,
 };
+use workspace_ids::CentralSessionId;
 
 /// The most overrides one list page returns.
 pub const KEEP_WARM_PAGE_MAX: u16 = 100;
 
-/// Set the policy for one scope and harness.
+/// Set the policy for one scope and harness, for every model or for one.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeepWarmChange {
     pub scope: KeepWarmScope,
     pub harness: HarnessKind,
+    pub model: Option<KeepWarmModelKey>,
     pub policy: KeepWarmPolicy,
 }
 
@@ -33,11 +36,12 @@ pub enum KeepWarmCleared {
     NotFound,
 }
 
-/// Where a list page starts: just after this scope and harness.
+/// Where a list page starts: just after this scope, harness and model.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeepWarmOverrideKey {
     pub scope: KeepWarmScope,
     pub harness: HarnessKind,
+    pub model: Option<KeepWarmModelKey>,
 }
 
 /// A page size from 1 to [`KEEP_WARM_PAGE_MAX`].
@@ -72,6 +76,9 @@ pub enum KeepWarmServiceError {
     InvalidPageSize,
     /// The injected clock reads outside the range Central can store and schedule.
     TimeOutOfRange,
+    /// A model-specific override names a session scope; model overrides
+    /// exist only at the organization, a workspace or a machine.
+    ModelOverrideAtSessionScope,
 }
 
 impl From<StoreFailure> for KeepWarmServiceError {
@@ -105,18 +112,23 @@ where
         }
     }
 
-    /// Sets the override for one scope and harness. A new override gets a
-    /// fresh UUIDv7; an existing one keeps its id and creation time.
+    /// Sets the override for one scope, harness and model. A new override
+    /// gets a fresh UUIDv7; an existing one keeps its id and creation time.
     pub async fn set_override(
         &mut self,
         change: KeepWarmChange,
         context: &mut Context<'_>,
     ) -> Result<KeepWarmOverride, KeepWarmServiceError> {
-        self.require_own_scope(&change.scope)?;
+        self.require_overridable(&change.scope, change.model.as_ref())?;
         if !supported_time(context.now) {
             return Err(KeepWarmServiceError::TimeOutOfRange);
         }
-        if let Some(prior) = self.repository.find(&change.scope, &change.harness).await? {
+        let key = KeepWarmKey {
+            scope: &change.scope,
+            harness: &change.harness,
+            model: change.model.as_ref(),
+        };
+        if let Some(prior) = self.repository.find(key).await? {
             // A wall clock that steps back never moves the row's history backward.
             let updated_at = context.now.max(prior.updated_at).max(prior.created_at);
             self.repository
@@ -134,6 +146,7 @@ where
             override_id,
             scope: change.scope,
             harness: change.harness,
+            model: change.model,
             policy: change.policy,
             created_at: context.now,
             updated_at: context.now,
@@ -142,21 +155,60 @@ where
         Ok(row)
     }
 
-    /// Removes the override for one scope and harness, if there is one.
+    /// Removes the override for one scope, harness and model, if there is one.
     pub async fn clear_override(
         &mut self,
         scope: &KeepWarmScope,
         harness: &HarnessKind,
+        model: Option<&KeepWarmModelKey>,
     ) -> Result<KeepWarmCleared, KeepWarmServiceError> {
-        self.require_own_scope(scope)?;
-        Ok(match self.repository.delete(scope, harness).await? {
+        self.require_overridable(scope, model)?;
+        let key = KeepWarmKey {
+            scope,
+            harness,
+            model,
+        };
+        Ok(match self.repository.delete(key).await? {
             0 => KeepWarmCleared::NotFound,
             _ => KeepWarmCleared::Cleared,
         })
     }
 
-    /// The policy that applies to the subject now, from at most four keyed
-    /// reads, and where it came from.
+    /// Turns the session's own keep-warm on or off. The inherited policy and
+    /// every override stay as they are; the first toggle creates the row and
+    /// later ones keep its creation time. `now` is the caller's injected clock.
+    pub async fn set_session_toggle(
+        &mut self,
+        session: &CentralSessionId,
+        enabled: bool,
+        now: EngineTime,
+    ) -> Result<KeepWarmSessionToggle, KeepWarmServiceError> {
+        if !supported_time(now) {
+            return Err(KeepWarmServiceError::TimeOutOfRange);
+        }
+        if let Some(prior) = self.repository.find_toggle(session).await? {
+            let updated_at = now.max(prior.updated_at).max(prior.created_at);
+            self.repository
+                .replace_toggle(&prior, enabled, updated_at)
+                .await?;
+            return Ok(KeepWarmSessionToggle {
+                enabled,
+                updated_at,
+                ..prior
+            });
+        }
+        let row = KeepWarmSessionToggle {
+            session: session.clone(),
+            enabled,
+            created_at: now,
+            updated_at: now,
+        };
+        self.repository.insert_toggle(&row).await?;
+        Ok(row)
+    }
+
+    /// The policy that applies to the subject now, from at most seven keyed
+    /// override reads and the session's toggle, and where it came from.
     pub async fn resolve_effective(
         &mut self,
         subject: &KeepWarmSubject,
@@ -165,11 +217,23 @@ where
             return Err(KeepWarmServiceError::WrongOrganization);
         }
         let candidates = self.repository.covering(subject).await?;
-        resolve_keep_warm(subject, &candidates)
-            .map_err(|_| corrupt("keep_warm_overrides.scope_id").into())
+        let toggle_enabled = self
+            .repository
+            .find_toggle(&subject.session)
+            .await?
+            .is_none_or(|toggle| toggle.enabled);
+        resolve_keep_warm(subject, &candidates, toggle_enabled).map_err(|conflict| {
+            let table = if conflict.model_specific {
+                "keep_warm_model_overrides.scope_id"
+            } else {
+                "keep_warm_overrides.scope_id"
+            };
+            corrupt(table).into()
+        })
     }
 
-    /// Overrides in scope-kind, scope-id and harness order, one page at a time.
+    /// Overrides of both kinds in scope-kind, scope-id, harness and model
+    /// order (harness-wide first), one page at a time.
     pub async fn list_overrides(
         &mut self,
         after: Option<&KeepWarmOverrideKey>,
@@ -178,7 +242,7 @@ where
         let mut overrides = self
             .repository
             .page(
-                after.map(|key| (&key.scope, &key.harness)),
+                after.map(|key| (&key.scope, &key.harness, key.model.as_ref())),
                 i64::from(size.0) + 1,
             )
             .await?;
@@ -187,6 +251,7 @@ where
             overrides.last().map(|last| KeepWarmOverrideKey {
                 scope: last.scope.clone(),
                 harness: last.harness.clone(),
+                model: last.model.clone(),
             })
         } else {
             None
@@ -194,14 +259,24 @@ where
         Ok(KeepWarmOverridePage { overrides, next })
     }
 
-    fn require_own_scope(&self, scope: &KeepWarmScope) -> Result<(), KeepWarmServiceError> {
+    fn require_overridable(
+        &self,
+        scope: &KeepWarmScope,
+        model: Option<&KeepWarmModelKey>,
+    ) -> Result<(), KeepWarmServiceError> {
         match scope {
             KeepWarmScope::Organization(organization)
                 if organization != self.repository.tx.organization_id() =>
             {
                 Err(KeepWarmServiceError::WrongOrganization)
             }
-            _ => Ok(()),
+            KeepWarmScope::Session(_) if model.is_some() => {
+                Err(KeepWarmServiceError::ModelOverrideAtSessionScope)
+            }
+            KeepWarmScope::Organization(_)
+            | KeepWarmScope::Workspace(_)
+            | KeepWarmScope::Machine(_)
+            | KeepWarmScope::Session(_) => Ok(()),
         }
     }
 }

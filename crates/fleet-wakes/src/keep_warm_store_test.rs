@@ -1,4 +1,5 @@
 use super::*;
+use central_engine_test_support::reach::ReachTracker;
 use hegel::generators as gs;
 
 const VALID_ID: &str = "019f0000-0000-7000-8000-000000000042";
@@ -24,8 +25,8 @@ fn a_stored_row_decodes_exactly_when_every_column_is_valid(case: hegel::TestCase
     let (scope_id, scope_id_ok) = pick(&case, &[VALID_ID], &["not-an-id", ""]);
     let (harness_kind, harness_ok) = pick(
         &case,
-        &["codex", "claude", "cursor"],
-        &["antigravity", "Claude", ""],
+        &["codex", "claude", "cursor", "antigravity"],
+        &["Antigravity", "Claude", ""],
     );
     let (override_id, override_ok) = pick(
         &case,
@@ -104,6 +105,7 @@ fn a_stored_row_decodes_exactly_when_every_column_is_valid(case: hegel::TestCase
             assert_eq!(scope_kind_tag(&decoded.scope), row.scope_kind);
             assert_eq!(decoded.scope.id_text(), row.scope_id);
             assert_eq!(harness_tag(&decoded.harness), row.harness_kind);
+            assert_eq!(decoded.model, None, "a harness-wide row has no model");
             assert_eq!(
                 policy_columns(decoded.policy),
                 (row.enabled, row.every_minutes, row.for_hours)
@@ -114,5 +116,93 @@ fn a_stored_row_decodes_exactly_when_every_column_is_valid(case: hegel::TestCase
         }
         Err(StoreFailure::Corrupt { .. }) => assert!(!valid, "refused a valid row: {row:?}"),
         Err(other) => panic!("a decode failure must be corrupt, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_stored_model_row_decodes_only_at_a_broader_scope_with_a_normalized_key() {
+    let mut reach = ReachTracker::new(&[
+        "accepted at a broader scope with a normalized key",
+        "refused at session scope",
+        "refused with an unknown scope tag",
+        "refused with an unnormalized key",
+    ]);
+    hegel::Hegel::new(|case| stored_model_row_decodes(&case, &mut reach))
+        .settings(hegel::Settings::new().test_cases(400))
+        .run();
+    eprintln!("keep-warm stored model row reach: {reach:?}");
+    reach.assert_all_reached();
+}
+
+fn stored_model_row_decodes(case: &hegel::TestCase, reach: &mut ReachTracker) {
+    // Arrange: scope kind and model key drawn valid or invalid; the shared
+    // columns are valid so the two new rules are what decides.
+    let (scope_kind, kind_ok) = pick(
+        case,
+        &["org", "workspace", "machine"],
+        &["session", "Org", ""],
+    );
+    let (model_key, model_ok) = pick(
+        case,
+        &["claude-opus-4.5", "gpt-5", "composer-1"],
+        &["", "GPT-5", " gpt-5", "gpt 5"],
+    );
+    let enabled = case.draw(gs::booleans());
+    let row = model_rows::StoredKeepWarmModelRow {
+        override_id: VALID_ID.to_owned(),
+        scope_kind: scope_kind.to_owned(),
+        scope_id: VALID_ID.to_owned(),
+        harness_kind: "cursor".to_owned(),
+        model_key: model_key.to_owned(),
+        enabled: i64::from(enabled),
+        every_minutes: enabled.then_some(20),
+        for_hours: enabled.then_some(2),
+        created_at: TIME.to_owned(),
+        updated_at: TIME.to_owned(),
+    };
+
+    // Act
+    let decoded = row.clone().decode();
+
+    // Assert
+    match decoded {
+        Ok(decoded) => {
+            assert!(kind_ok && model_ok, "accepted a corrupt model row: {row:?}");
+            assert_eq!(scope_kind_tag(&decoded.scope), row.scope_kind);
+            assert_eq!(
+                decoded.model.as_ref().map(KeepWarmModelKey::as_str),
+                Some(model_key)
+            );
+            reach.mark("accepted at a broader scope with a normalized key");
+        }
+        Err(StoreFailure::Corrupt { .. }) => {
+            assert!(!(kind_ok && model_ok), "refused a valid model row: {row:?}");
+            if scope_kind == "session" {
+                reach.mark("refused at session scope");
+            } else if !kind_ok {
+                reach.mark("refused with an unknown scope tag");
+            }
+            if !model_ok {
+                reach.mark("refused with an unnormalized key");
+            }
+        }
+        Err(other) => panic!("a decode failure must be corrupt, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_stored_toggle_is_on_or_off_and_nothing_else() {
+    for (enabled, expected) in [(0, Some(false)), (1, Some(true)), (2, None), (-1, None)] {
+        let row = toggle_rows::StoredKeepWarmToggleRow {
+            session_id: VALID_ID.to_owned(),
+            enabled,
+            created_at: TIME.to_owned(),
+            updated_at: TIME.to_owned(),
+        };
+        match (row.decode(), expected) {
+            (Ok(toggle), Some(expected)) => assert_eq!(toggle.enabled, expected),
+            (Err(StoreFailure::Corrupt { .. }), None) => {}
+            (outcome, expected) => panic!("enabled={enabled}: {outcome:?} vs {expected:?}"),
+        }
     }
 }

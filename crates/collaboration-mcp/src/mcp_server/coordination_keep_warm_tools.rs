@@ -10,10 +10,12 @@ use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use switchboard_coordination_ports::keep_warm_tools::{
     KEEP_WARM_CLEAR_DESCRIPTION, KEEP_WARM_EFFECTIVE_DESCRIPTION, KEEP_WARM_LIST_DESCRIPTION,
-    KEEP_WARM_SET_DESCRIPTION, KeepWarmClearArguments, KeepWarmClearOutput,
-    KeepWarmEffectiveArguments, KeepWarmEffectiveOutput, KeepWarmListArguments, KeepWarmListOutput,
-    KeepWarmSetArguments, KeepWarmSetOutput, KeepWarmToolRefusal, KeepWarmToolResult,
+    KEEP_WARM_SET_DESCRIPTION, KEEP_WARM_TOGGLE_DESCRIPTION, KeepWarmClearArguments,
+    KeepWarmClearOutput, KeepWarmEffectiveArguments, KeepWarmEffectiveOutput,
+    KeepWarmListArguments, KeepWarmListOutput, KeepWarmSetArguments, KeepWarmSetOutput,
+    KeepWarmToggleArguments, KeepWarmToggleOutput, KeepWarmToolRefusal, KeepWarmToolResult,
     keep_warm_clear_text, keep_warm_effective_text, keep_warm_list_text, keep_warm_set_text,
+    keep_warm_toggle_text,
 };
 
 #[tool_router(router = keep_warm_tool_router, vis = "pub(super)")]
@@ -100,6 +102,27 @@ impl CollaborationMcpServer {
         .await
         .into();
         keep_warm_result(&result, keep_warm_effective_text(&result))
+    }
+
+    /// A live session turns its own keep-warm on or off. Not owner-socket-only:
+    /// the caller is bound by Hop 1 like every coordination tool, and Central
+    /// applies the toggle to the session whose proof the Router presents.
+    #[tool(name = "keep_warm_toggle", description = KEEP_WARM_TOGGLE_DESCRIPTION, output_schema = schema_for_type::<McpToolOutput<KeepWarmToolResult<KeepWarmToggleOutput>>>())]
+    async fn keep_warm_toggle(
+        &self,
+        Parameters(input): Parameters<DecodedKeepWarmInput<KeepWarmToggleArguments>>,
+    ) -> CallToolResult {
+        let result = async {
+            let arguments = input.0?;
+            let operations = self.application.keep_warm();
+            let caller = operations
+                .admit_caller(Some(arguments.caller_session_id.clone()))
+                .await?;
+            operations.toggle(&caller, arguments).await
+        }
+        .await
+        .into();
+        keep_warm_result(&result, keep_warm_toggle_text(&result))
     }
 }
 

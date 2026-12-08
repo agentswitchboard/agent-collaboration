@@ -8,7 +8,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use switchboard_coordination_ports::keep_warm_tools::{
     KeepWarmClearArguments, KeepWarmClearOutput, KeepWarmEffectiveArguments,
     KeepWarmEffectiveOutput, KeepWarmListArguments, KeepWarmListOutput, KeepWarmSetArguments,
-    KeepWarmSetOutput, KeepWarmToolResult,
+    KeepWarmSetOutput, KeepWarmToggleArguments, KeepWarmToggleOutput, KeepWarmToolResult,
 };
 
 impl CollaborationClient {
@@ -38,6 +38,13 @@ impl CollaborationClient {
         arguments: KeepWarmEffectiveArguments,
     ) -> Result<KeepWarmToolResult<KeepWarmEffectiveOutput>, ClientError> {
         self.call_keep_warm("keep_warm_effective", &arguments).await
+    }
+
+    pub async fn keep_warm_toggle(
+        &self,
+        arguments: KeepWarmToggleArguments,
+    ) -> Result<KeepWarmToolResult<KeepWarmToggleOutput>, ClientError> {
+        self.call_keep_warm("keep_warm_toggle", &arguments).await
     }
 
     async fn call_keep_warm<A: Serialize, O: DeserializeOwned>(
