@@ -5,21 +5,25 @@
 //! workspace had no hit, and leaves another workspace's untouched: its event held at the same
 //! barrier is sent. A ticket-wide person or organization advance
 //! cuts every workspace read under the old ticket. A ticket renewed concurrently reads on. An
-//! advance between a follow's admission and the start of its stream still ends it at once.
+//! advance between a follow's admission and the start of its stream still ends it at once. An
+//! addressed ending prepared before an advance (a gone pin, an item too large, a moved
+//! attachment, a deadline, a follow's pending or queued end) is the one refusal after it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use switchboard_session_calls::{
-    FollowEnd, FollowFrame, FollowStart, ReadContractVersion, SearchRequest, SearchResponse,
-    SearchSelector, SessionCallResponse, SessionPosition, SessionReadEnding,
+    AuthorizedSessionEnding, FollowEnd, FollowFrame, FollowStart, InspectRequest, PageRequest,
+    PageResponse, PageSelector, ReadContractVersion, SearchRequest, SearchResponse, SearchSelector,
+    SessionCallResponse, SessionPosition, SessionReadEnding, SessionTargetError, StartAgainReason,
 };
-use switchboard_session_payloads::SessionEventPayload;
+use switchboard_session_payloads::{ItemOrder, SessionEventPayload};
 use switchboard_session_ports::{
     FollowFrames, SessionReadPort, TicketAuthorityFloors, VerifiedReadPrincipal,
     test_support::{read_grant, workspace_ticket_reader},
 };
 use switchboard_session_read_service::{ReadConnection, ReadFollow};
-use workspace_ids::{MachineId, WorkspaceId};
+use workspace_ids::{MachineId, PinId, SessionReadAddress, WorkspaceId};
 
 use crate::support::{
     FLOORS, Rig, TestSession, body_of, finished, limit, newest_page, next_within_turns, person,
@@ -335,6 +339,301 @@ async fn a_person_revision_advance_cuts_every_workspace_on_the_old_ticket() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_organization_revision_advance_cuts_every_workspace_on_the_old_ticket() {
     release_barrier_matrix(Advance::OrganizationRevision).await;
+}
+
+/// One workspace's sessions whose next read ends with an addressed ending: an item too large
+/// for a small page, a pin never issued, and an attachment that moved.
+struct EndingSessions {
+    large: TestSession,
+    moved_from: SessionReadAddress,
+}
+
+impl EndingSessions {
+    async fn prepare(rig: &Rig, workspace_id: &WorkspaceId, tag: &str) -> Self {
+        let large = rig
+            .add_session(&format!("large-{tag}"), Some(workspace_id), true)
+            .await;
+        rig.save(&large, finished("big", 1, &"y".repeat(4_000)))
+            .await;
+        let moved = rig
+            .add_session(&format!("moved-{tag}"), Some(workspace_id), true)
+            .await;
+        rig.save(&moved, finished("one", 1, "one")).await;
+        rig.directory.move_attachment(&moved.address.session_id);
+        Self {
+            large,
+            moved_from: moved.address,
+        }
+    }
+
+    /// Each read admitted and its addressed ending prepared, waiting at the release barrier.
+    fn spawn(
+        &self,
+        connection: &Arc<ReadConnection>,
+        reader: &VerifiedReadPrincipal,
+    ) -> Vec<(&'static str, tokio::task::JoinHandle<PageResponse>)> {
+        let never_issued: PinId = "01a22cde-9655-7901-9dfd-3bd58f3b8888"
+            .parse()
+            .expect("pin id");
+        [
+            (
+                "pin gone",
+                self.large.address.clone(),
+                PageSelector::OlderThan {
+                    pin_id: never_issued,
+                    before: ItemOrder::from(10),
+                },
+            ),
+            (
+                "item too large",
+                self.large.address.clone(),
+                PageSelector::Newest,
+            ),
+            (
+                "attachment moved",
+                self.moved_from.clone(),
+                PageSelector::Newest,
+            ),
+        ]
+        .into_iter()
+        .map(|(what, address, selector)| {
+            let (connection, reader) = (Arc::clone(connection), reader.clone());
+            let request = PageRequest {
+                address,
+                selector,
+                limit: limit(5),
+                max_bytes: limit(1_000),
+                read_version: ReadContractVersion::FIRST,
+            };
+            (
+                what,
+                tokio::spawn(async move { connection.page(&reader, request).await }),
+            )
+        })
+        .collect()
+    }
+}
+
+/// Which addressed ending a reply is, by the names `EndingSessions::spawn` uses.
+fn ending_named(reply: &PageResponse) -> &'static str {
+    match reply {
+        SessionCallResponse::Ending {
+            ending: SessionReadEnding::Refused,
+        } => "refused",
+        SessionCallResponse::Ending {
+            ending:
+                SessionReadEnding::Authorized {
+                    ending: AuthorizedSessionEnding::StartAgain { reason, .. },
+                },
+        } => match reason {
+            StartAgainReason::PinExpired => "pin gone",
+            StartAgainReason::AttachmentChanged => "attachment moved",
+            _ => "another start again",
+        },
+        SessionCallResponse::TargetError {
+            error: SessionTargetError::ItemTooLarge { .. },
+            ..
+        } => "item too large",
+        _ => "something else",
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prepared_addressed_endings_are_refused_after_an_advance_and_sent_otherwise() {
+    let rig = Rig::open().await;
+    let (a, b) = (workspace(1), workspace(2));
+    let reader = ticket_reader(person(2), &[&a, &b]);
+    let in_a = EndingSessions::prepare(&rig, &a, "a").await;
+    let in_b = EndingSessions::prepare(&rig, &b, "b").await;
+    let connection = Arc::new(rig.connect());
+
+    let held = rig.gate.release_hold().hold().await;
+    let a_replies = in_a.spawn(&connection, &reader);
+    let b_replies = in_b.spawn(&connection, &reader);
+    // Wait until each reply is either held at the barrier or already answered: one answered
+    // without waiting there bypassed the release check.
+    loop {
+        let waiting = rig.gate.release_hold().waiting();
+        let answered = a_replies
+            .iter()
+            .chain(&b_replies)
+            .filter(|(_, reply)| reply.is_finished())
+            .count();
+        if waiting + answered >= 6 {
+            assert_eq!(
+                (waiting, answered),
+                (6, 0),
+                "every prepared ending waits at the release barrier"
+            );
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    rig.gate.advance_workspace_auth_epoch(&person(2), &a, 2);
+    drop(held);
+
+    for (what, reply) in a_replies {
+        assert_eq!(
+            reply.await.expect("task"),
+            refused(),
+            "A's prepared \"{what}\" ending, released after A's advance, is the one refusal"
+        );
+    }
+    for (what, reply) in b_replies {
+        let reply = reply.await.expect("task");
+        assert_eq!(
+            ending_named(&reply),
+            what,
+            "B's prepared ending is sent as it was: {reply:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_addressed_deadline_ending_after_an_advance_is_refused() {
+    let rig = Rig::open().await;
+    let (a, b) = (workspace(1), workspace(2));
+    let reader = ticket_reader(person(2), &[&a, &b]);
+    let in_a = rig.add_session("in-a", Some(&a), true).await;
+    let in_b = rig.add_session("in-b", Some(&b), true).await;
+    let connection = Arc::new(rig.connect());
+    let inspect = |session: &TestSession| {
+        let (connection, reader, address) = (
+            Arc::clone(&connection),
+            reader.clone(),
+            session.address.clone(),
+        );
+        tokio::spawn(async move {
+            connection
+                .inspect(
+                    &reader,
+                    InspectRequest {
+                        address,
+                        read_version: ReadContractVersion::FIRST,
+                    },
+                )
+                .await
+        })
+    };
+
+    // Both calls are admitted and held at release; A's authority advances; then both run out
+    // of time.
+    let held = rig.gate.release_hold().hold().await;
+    let (reply_a, reply_b) = (inspect(&in_a), inspect(&in_b));
+    rig.gate.release_hold().until_waiting(2).await;
+    rig.gate.advance_workspace_auth_epoch(&person(2), &a, 2);
+    rig.clock.advance(Duration::from_secs(11)).expect("advance");
+
+    assert_eq!(
+        reply_a.await.expect("task"),
+        refused(),
+        "A's deadline ending is not sent under the advanced authority"
+    );
+    assert_eq!(
+        reply_b.await.expect("task"),
+        SessionCallResponse::Ending {
+            ending: SessionReadEnding::Authorized {
+                ending: AuthorizedSessionEnding::CancelledOrTimedOut {
+                    address: in_b.address.clone(),
+                },
+            },
+        },
+        "B's deadline ending is sent"
+    );
+    drop(held);
+}
+
+#[tokio::test]
+async fn a_follows_pending_or_queued_ending_after_an_advance_is_refused() {
+    let rig = Rig::open().await;
+    let (a, b) = (workspace(1), workspace(2));
+    let reader = ticket_reader(person(2), &[&a, &b]);
+    let in_a = rig.add_session("in-a", Some(&a), true).await;
+    let in_b = rig.add_session("in-b", Some(&b), true).await;
+    rig.save(&in_a, finished("a1", 1, "one")).await;
+    rig.save(&in_b, finished("b1", 1, "one")).await;
+    let connection = rig.connect();
+    let follows = |session: &TestSession| {
+        let (connection, reader, session) = (&connection, &reader, session.clone());
+        async move {
+            let page = body_of(newest_page(connection, reader, &session, 1).await);
+            // A position past the head: ended before the stream starts, pending.
+            let ahead = follow_from(
+                connection,
+                reader,
+                &session,
+                FollowStart::AfterPage {
+                    history_id: page.history_id.clone(),
+                    as_of: 99_u64.into(),
+                },
+                1 << 22,
+            )
+            .await;
+            // A one-byte budget: the next saved event cuts the reader off, queued.
+            let cut_off = follow_from(
+                connection,
+                reader,
+                &session,
+                FollowStart::AfterPage {
+                    history_id: page.history_id,
+                    as_of: page.as_of,
+                },
+                1,
+            )
+            .await;
+            (ahead, cut_off)
+        }
+    };
+    let (mut ahead_a, mut cut_off_a) = follows(&in_a).await;
+    let (mut ahead_b, mut cut_off_b) = follows(&in_b).await;
+    rig.save(&in_a, finished("a2", 2, "too big for one byte"))
+        .await;
+    rig.save(&in_b, finished("b2", 2, "too big for one byte"))
+        .await;
+    // Each pump takes its saved event and queues the cut-off ending before the advance.
+    for _ in 0..PROMPT_TURNS {
+        tokio::task::yield_now().await;
+    }
+    rig.gate.advance_workspace_auth_epoch(&person(2), &a, 2);
+
+    for (what, follow) in [("pending", &mut ahead_a), ("queued", &mut cut_off_a)] {
+        let end = follow.next_frame().await;
+        assert!(
+            refused_end(end.as_ref()),
+            "A's {what} ending, taken after A's advance, is the one refusal: {end:?}"
+        );
+    }
+    let end = ahead_b.next_frame().await;
+    assert!(
+        matches!(
+            &end,
+            Some(FollowFrame::End {
+                end: FollowEnd::Ended {
+                    ending: AuthorizedSessionEnding::StartAgain {
+                        reason: StartAgainReason::PositionUnknown,
+                        ..
+                    },
+                    ..
+                },
+                ..
+            })
+        ),
+        "B's pending ending is sent: {end:?}"
+    );
+    let end = cut_off_b.next_frame().await;
+    assert!(
+        matches!(
+            &end,
+            Some(FollowFrame::End {
+                end: FollowEnd::Ended {
+                    ending: AuthorizedSessionEnding::CancelledOrTimedOut { .. },
+                    ..
+                },
+                ..
+            })
+        ),
+        "B's queued cut-off ending is sent: {end:?}"
+    );
 }
 
 #[tokio::test]

@@ -56,10 +56,15 @@ pub(crate) struct AdmittedFollow {
     pub(crate) limits: ReadLimits,
 }
 
+/// The authority a follow was admitted under: every frame, its end frame included, is
+/// released only while it holds.
+pub(crate) struct FollowRelease {
+    pub(crate) gate: Arc<RevocationGate>,
+    pub(crate) fence: ReleaseFence,
+}
+
 struct FollowRun {
     writer: Arc<SessionLogWriter>,
-    gate: Arc<RevocationGate>,
-    fence: ReleaseFence,
     history_id: SessionLogHistoryId,
     wire_history: HistoryId,
     staged: VecDeque<FrameBody>,
@@ -74,6 +79,8 @@ struct FollowRun {
 /// One follow call's frames, numbered from 1, the last always an end frame.
 pub struct ReadFollow {
     address: SessionReadAddress,
+    /// `None` only for a follow that ended before its caller was authorized.
+    release: Option<FollowRelease>,
     run: Option<Box<FollowRun>>,
     /// The ending of a follow refused or ended before it started.
     pending_end: Option<StreamEnding>,
@@ -82,10 +89,16 @@ pub struct ReadFollow {
 }
 
 impl ReadFollow {
-    /// A follow that ends at once.
-    pub(crate) fn ended(address: SessionReadAddress, ending: StreamEnding) -> Self {
+    /// A follow that ends at once. An ending after authorization carries the authority it is
+    /// released under.
+    pub(crate) fn ended(
+        address: SessionReadAddress,
+        ending: StreamEnding,
+        release: Option<FollowRelease>,
+    ) -> Self {
         Self {
             address,
+            release,
             run: None,
             pending_end: Some(ending),
             next_ordinal: Some(FrameOrdinal::FIRST),
@@ -148,8 +161,6 @@ impl ReadFollow {
             .collect();
         let run = FollowRun {
             writer,
-            gate,
-            fence,
             history_id,
             wire_history,
             staged,
@@ -162,6 +173,7 @@ impl ReadFollow {
         };
         Self {
             address,
+            release: Some(FollowRelease { gate, fence }),
             run: Some(Box::new(run)),
             pending_end: None,
             next_ordinal: Some(FrameOrdinal::FIRST),
@@ -211,18 +223,34 @@ impl ReadFollow {
         }
     }
 
+    /// An end frame is released like any other: once the follow's authority advanced, the
+    /// follow ends refused, whatever it was about to say.
+    async fn released_end(&mut self, ending: StreamEnding) -> Option<FollowFrame> {
+        let ending = match &self.release {
+            Some(release) if release.gate.release(&release.fence, ()).await.is_err() => {
+                StreamEnding::Refused
+            }
+            _ => ending,
+        };
+        self.end_frame(ending)
+    }
+
     async fn next(&mut self) -> Option<FollowFrame> {
         if let Some(ending) = self.pending_end.take() {
-            return self.end_frame(ending);
+            return self.released_end(ending).await;
         }
         let run = self.run.as_mut()?;
         let body = run.next_body().await;
         let body = match body {
-            FrameBody::End(ending) => return self.end_frame(ending),
+            FrameBody::End(ending) => return self.released_end(ending).await,
             body => body,
         };
-        let released = run.gate.release(&run.fence, body).await;
-        let Ok(body) = released else {
+        let released = match &self.release {
+            Some(release) => release.gate.release(&release.fence, body).await.ok(),
+            // A running follow was always admitted; without an authority nothing is released.
+            None => None,
+        };
+        let Some(body) = released else {
             return self.end_frame(StreamEnding::Refused);
         };
         if self

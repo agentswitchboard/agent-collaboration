@@ -2,27 +2,27 @@
 //! every reply is released through the revocation gate. None starts or loads a session.
 
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use switchboard_session_calls::{
     AuthorizedSessionEnding, FollowRequest, FollowStart, InspectBody, InspectRequest,
     InspectResponse, MachineReadEnding, PageRequest, PageResponse, PageSelector, SearchRequest,
-    SearchResponse, SearchSelector, SessionCallResponse, SessionPosition, SessionReadEnding,
-    SessionReadiness, SessionTargetError, StartAgainReason, UnavailableReason,
-    WaitingApprovalsRequest, WaitingApprovalsResponse,
+    SearchResponse, SearchSelector, SessionCallResponse, SessionPosition, SessionReadiness,
+    SessionTargetError, StartAgainReason, UnavailableReason, WaitingApprovalsRequest,
+    WaitingApprovalsResponse,
 };
-use switchboard_session_log::SessionLogHistoryId;
+use switchboard_session_log::{SessionLogHistoryId, SessionLogKey};
 use switchboard_session_ports::{SessionReadPort, VerifiedReadPrincipal};
 use workspace_ids::{HistoryId, PinId, SessionReadAddress};
 
 use crate::approval_history::WaitsCut;
 use crate::follow_queue::StreamEnding;
-use crate::follow_stream::{AdmittedFollow, FollowFrom, ReadFollow};
+use crate::follow_stream::{AdmittedFollow, FollowFrom, FollowRelease, ReadFollow};
 use crate::page_reader::{PageCut, PageOutcome, PageSlice};
-use crate::pin_table::{ConnectionId, PinLookup, PinnedCut};
+use crate::pin_table::{ConnectionId, PinLookup, PinReservation, PinnedCut};
 use crate::read_authorization::authorize_search;
 use crate::read_core::{
-    AdmittedSession, Ended, ReadCore, serves, store_unavailable, unavailable_reason,
+    AdmittedAuthority, AdmittedSession, AuthorizedEnd, Ended, ReadCore, authorized_ending, refused,
+    serves, store_unavailable, unavailable_reason,
 };
 use crate::search_reader::wire_hits;
 
@@ -38,16 +38,15 @@ impl Drop for ReadConnection {
     }
 }
 
-/// The one refusal: the same bytes for every reason.
-fn refused<Body>() -> SessionCallResponse<Body> {
-    SessionCallResponse::Ending {
-        ending: SessionReadEnding::Refused,
-    }
-}
-
-fn authorized_ending<Body>(ending: AuthorizedSessionEnding) -> SessionCallResponse<Body> {
-    SessionCallResponse::Ending {
-        ending: SessionReadEnding::Authorized { ending },
+/// A fresh page's pin stays with the reader only when the page itself was answered.
+fn keep_pin_if_answered<Body>(
+    reservation: Option<PinReservation<'_>>,
+    response: &SessionCallResponse<Body>,
+) {
+    if let Some(reservation) = reservation
+        && matches!(response, SessionCallResponse::Ok { .. })
+    {
+        reservation.delivered();
     }
 }
 
@@ -80,17 +79,18 @@ impl ReadConnection {
             .ok()
     }
 
-    fn take_pin(
+    /// A fresh page's pin, given back unless the page is delivered.
+    fn reserve_pin(
         &self,
         principal: &VerifiedReadPrincipal,
         address: &SessionReadAddress,
         admitted: &AdmittedSession,
         pin_id: PinId,
-    ) -> Option<PinId> {
+    ) -> Option<PinReservation<'_>> {
         let now = self.core.now();
         self.core
             .pins
-            .take(
+            .reserve(
                 pin_id,
                 PinnedCut {
                     connection: self.id,
@@ -128,18 +128,22 @@ impl ReadConnection {
             address,
             self.core.now(),
         ) {
-            PinLookup::Missing | PinLookup::Expired => {
-                Err(Ended::Authorized(AuthorizedSessionEnding::StartAgain {
+            PinLookup::Missing | PinLookup::Expired => Err(Ended::authorized(
+                AuthorizedSessionEnding::StartAgain {
                     address: address.clone(),
                     reason: StartAgainReason::PinExpired,
-                }))
-            }
+                },
+                admitted.fence.clone(),
+            )),
             PinLookup::Found(cut) if !self.core.gate.holds(&cut.fence) => Err(Ended::Refused),
             PinLookup::Found(cut) if cut.history_id != admitted.head.history_id => {
-                Err(Ended::Authorized(AuthorizedSessionEnding::StartAgain {
-                    address: address.clone(),
-                    reason: StartAgainReason::HistoryReplaced,
-                }))
+                Err(Ended::authorized(
+                    AuthorizedSessionEnding::StartAgain {
+                        address: address.clone(),
+                        reason: StartAgainReason::HistoryReplaced,
+                    },
+                    admitted.fence.clone(),
+                ))
             }
             PinLookup::Found(cut) => Ok(FoundPin {
                 pin_id: pin_id.clone(),
@@ -153,16 +157,16 @@ impl ReadConnection {
         &self,
         principal: &VerifiedReadPrincipal,
         request: InspectRequest,
-        authorized: &AtomicBool,
+        admitted_under: &AdmittedAuthority,
     ) -> InspectResponse {
         let address = &request.address;
         let admitted = match self
             .core
-            .admit(principal, address, request.read_version, authorized)
+            .admit(principal, address, request.read_version, admitted_under)
             .await
         {
             Ok(admitted) => admitted,
-            Err(ended) => return ended.into_response(&self.core.machine_id),
+            Err(ended) => return self.core.ending_reply(ended).await,
         };
         let saved_head = admitted.head.newest_event_number.into();
         let history_id = admitted.wire_history.clone();
@@ -186,42 +190,46 @@ impl ReadConnection {
         &self,
         principal: &VerifiedReadPrincipal,
         request: PageRequest,
-        authorized: &AtomicBool,
+        admitted_under: &AdmittedAuthority,
     ) -> PageResponse {
         let address = &request.address;
         let admitted = match self
             .core
-            .admit(principal, address, request.read_version, authorized)
+            .admit(principal, address, request.read_version, admitted_under)
             .await
         {
             Ok(admitted) => admitted,
-            Err(ended) => return ended.into_response(&self.core.machine_id),
+            Err(ended) => return self.core.ending_reply(ended).await,
         };
+        // A fresh page's pin counts against the caps while the page is read, and is given back
+        // unless the page is delivered.
+        let mut reservation = None;
         let (found, slice) = match &request.selector {
             PageSelector::Newest => {
-                let Some(pin_id) = self
+                let Some(reserved) = self
                     .mint()
-                    .and_then(|pin_id| self.take_pin(principal, address, &admitted, pin_id))
+                    .and_then(|pin_id| self.reserve_pin(principal, address, &admitted, pin_id))
                 else {
                     return refused();
                 };
                 let found = FoundPin {
-                    pin_id,
+                    pin_id: reserved.pin_id().clone(),
                     history_id: admitted.head.history_id.clone(),
                     as_of: admitted.head.newest_event_number,
                 };
+                reservation = Some(reserved);
                 (found, PageSlice::Newest)
             }
             PageSelector::OlderThan { pin_id, before } => {
                 match self.continue_pin(principal, address, &admitted, pin_id) {
                     Ok(found) => (found, PageSlice::OlderThan(*before)),
-                    Err(ended) => return ended.into_response(&self.core.machine_id),
+                    Err(ended) => return self.core.ending_reply(ended).await,
                 }
             }
             PageSelector::NewerThan { pin_id, after } => {
                 match self.continue_pin(principal, address, &admitted, pin_id) {
                     Ok(found) => (found, PageSlice::NewerThan(*after)),
-                    Err(ended) => return ended.into_response(&self.core.machine_id),
+                    Err(ended) => return self.core.ending_reply(ended).await,
                 }
             }
             PageSelector::Around { target } => {
@@ -240,20 +248,17 @@ impl ReadConnection {
             )
             .read(&self.core.writer, slice)
             .await;
-        match outcome {
-            Ok(PageOutcome::Page(body)) => self.release(&admitted, ok(address, body)).await,
-            Ok(PageOutcome::TooLarge { needed_bytes }) => {
-                self.release(
-                    &admitted,
-                    SessionCallResponse::TargetError {
-                        address: address.clone(),
-                        error: SessionTargetError::ItemTooLarge { needed_bytes },
-                    },
-                )
-                .await
-            }
+        let response = match outcome {
+            Ok(PageOutcome::Page(body)) => ok(address, body),
+            Ok(PageOutcome::TooLarge { needed_bytes }) => SessionCallResponse::TargetError {
+                address: address.clone(),
+                error: SessionTargetError::ItemTooLarge { needed_bytes },
+            },
             Err(_) => authorized_ending(store_unavailable(address)),
-        }
+        };
+        let response = self.release(&admitted, response).await;
+        keep_pin_if_answered(reservation, &response);
+        response
     }
 
     fn page_cut<'cut>(
@@ -298,45 +303,47 @@ impl ReadConnection {
             .page_cut(request, admitted, &pin_id, &admitted.head.history_id, as_of)
             .around(&self.core.writer, target)
             .await;
-        let response = match outcome {
-            Ok(None) => hit_expired(),
-            Ok(Some(PageOutcome::TooLarge { needed_bytes })) => SessionCallResponse::TargetError {
-                address: address.clone(),
-                error: SessionTargetError::ItemTooLarge { needed_bytes },
-            },
-            // The fresh pin is held only once the page is answered.
+        let (response, reservation) = match outcome {
+            Ok(None) => (hit_expired(), None),
+            Ok(Some(PageOutcome::TooLarge { needed_bytes })) => (
+                SessionCallResponse::TargetError {
+                    address: address.clone(),
+                    error: SessionTargetError::ItemTooLarge { needed_bytes },
+                },
+                None,
+            ),
+            // The fresh pin is taken only for a page, and kept only once it is delivered.
             Ok(Some(PageOutcome::Page(body))) => {
-                if self
-                    .take_pin(principal, address, admitted, pin_id)
-                    .is_none()
-                {
+                let Some(reserved) = self.reserve_pin(principal, address, admitted, pin_id) else {
                     return refused();
-                }
-                ok(address, body)
+                };
+                (ok(address, body), Some(reserved))
             }
-            Err(_) => return authorized_ending(store_unavailable(address)),
+            Err(_) => (authorized_ending(store_unavailable(address)), None),
         };
-        self.release(admitted, response).await
+        let response = self.release(admitted, response).await;
+        keep_pin_if_answered(reservation, &response);
+        response
     }
 
     async fn waiting_now(
         &self,
         principal: &VerifiedReadPrincipal,
         request: WaitingApprovalsRequest,
-        authorized: &AtomicBool,
+        admitted_under: &AdmittedAuthority,
     ) -> WaitingApprovalsResponse {
         let address = &request.address;
         let admitted = match self
             .core
-            .admit(principal, address, request.read_version, authorized)
+            .admit(principal, address, request.read_version, admitted_under)
             .await
         {
             Ok(admitted) => admitted,
-            Err(ended) => return ended.into_response(&self.core.machine_id),
+            Err(ended) => return self.core.ending_reply(ended).await,
         };
         let found = match self.continue_pin(principal, address, &admitted, &request.pin_id) {
             Ok(found) => found,
-            Err(ended) => return ended.into_response(&self.core.machine_id),
+            Err(ended) => return self.core.ending_reply(ended).await,
         };
         let cut = WaitsCut {
             pin_id: &found.pin_id,
@@ -350,7 +357,10 @@ impl ReadConnection {
             .await
         {
             Ok(body) => self.release(&admitted, ok(address, body)).await,
-            Err(_) => authorized_ending(store_unavailable(address)),
+            Err(_) => {
+                self.release(&admitted, authorized_ending(store_unavailable(address)))
+                    .await
+            }
         }
     }
 
@@ -455,14 +465,22 @@ impl ReadConnection {
         request: FollowRequest,
     ) -> ReadFollow {
         let address = request.address.clone();
-        let authorized = AtomicBool::new(false);
+        let admitted_under = AdmittedAuthority::new();
         let admitted = match self
             .core
-            .admit(principal, &address, request.read_version, &authorized)
+            .admit(principal, &address, request.read_version, &admitted_under)
             .await
         {
             Ok(admitted) => admitted,
-            Err(ended) => return ReadFollow::ended(address, stream_ending(ended)),
+            Err(ended) => {
+                let (ending, release) = self.stream_ending(ended);
+                return ReadFollow::ended(address, ending, release);
+            }
+        };
+        // Every ending from here on tells about the session: it is released under the
+        // authority the follow was admitted under.
+        let ended = |ending| {
+            ReadFollow::ended(address.clone(), ending, Some(self.release_under(&admitted)))
         };
         let cut = match self
             .core
@@ -471,26 +489,25 @@ impl ReadConnection {
             .await
         {
             Ok(Some(cut)) => cut,
-            Ok(None) => return ReadFollow::ended(address, StreamEnding::Refused),
-            Err(error) => {
-                return ReadFollow::ended(
-                    address,
-                    StreamEnding::Unavailable(unavailable_reason(error)),
-                );
-            }
+            Ok(None) => return ended(StreamEnding::Refused),
+            Err(error) => return ended(StreamEnding::Unavailable(unavailable_reason(error))),
         };
         let Ok(wire_history) = cut.history_id.as_str().parse::<HistoryId>() else {
-            return ReadFollow::ended(
-                address,
-                StreamEnding::Unavailable(UnavailableReason::StoreUnavailable),
-            );
+            return ended(StreamEnding::Unavailable(
+                UnavailableReason::StoreUnavailable,
+            ));
         };
         let from = match self
-            .follow_from(&request.start, &wire_history, cut.durable_head)
+            .follow_from(
+                &admitted.entry.log_key,
+                &request.start,
+                &wire_history,
+                cut.durable_head,
+            )
             .await
         {
             Ok(from) => from,
-            Err(ending) => return ReadFollow::ended(address, ending),
+            Err(ending) => return ended(ending),
         };
         #[cfg(feature = "test-support")]
         drop(self.core.gate.follow_join_hold().pass().await);
@@ -508,9 +525,45 @@ impl ReadConnection {
         })
     }
 
-    /// Where a follow starts, checked against the join's history and head.
+    fn release_under(&self, admitted: &AdmittedSession) -> FollowRelease {
+        FollowRelease {
+            gate: Arc::clone(&self.core.gate),
+            fence: admitted.fence.clone(),
+        }
+    }
+
+    /// A follow that ended at admission: an ending after authorization keeps its authority.
+    fn stream_ending(&self, ended: Ended) -> (StreamEnding, Option<FollowRelease>) {
+        match ended {
+            Ended::Refused => (StreamEnding::Refused, None),
+            Ended::BeforeLookup(reason) => (StreamEnding::Unavailable(reason), None),
+            Ended::Authorized(end) => {
+                let AuthorizedEnd { ending, fence } = *end;
+                let ending = match ending {
+                    AuthorizedSessionEnding::StartAgain { reason, .. } => {
+                        StreamEnding::StartAgain(reason)
+                    }
+                    AuthorizedSessionEnding::Unavailable { reason, .. } => {
+                        StreamEnding::Unavailable(reason)
+                    }
+                    AuthorizedSessionEnding::Success { .. }
+                    | AuthorizedSessionEnding::CancelledOrTimedOut { .. } => {
+                        StreamEnding::CancelledOrTimedOut
+                    }
+                };
+                let release = FollowRelease {
+                    gate: Arc::clone(&self.core.gate),
+                    fence,
+                };
+                (ending, Some(release))
+            }
+        }
+    }
+
+    /// Where a follow of `session` starts, checked against the join's history and head.
     async fn follow_from(
         &self,
+        session: &SessionLogKey,
         start: &FollowStart,
         current: &HistoryId,
         head: u64,
@@ -526,7 +579,7 @@ impl ReadConnection {
                     },
             } => {
                 if history_id != current {
-                    return Err(self.other_history(history_id).await);
+                    return Err(self.other_history(session, history_id).await);
                 }
                 if as_of.get() > head {
                     return Err(position_unknown);
@@ -556,36 +609,20 @@ impl ReadConnection {
         }
     }
 
-    /// A reader named a history other than the session's current one: replaced, or never
-    /// issued by this Router.
-    async fn other_history(&self, named: &HistoryId) -> StreamEnding {
+    /// A reader named a history other than the session's current one: one of this session's
+    /// replaced histories, or unknown. Another session's history, replaced or not, reads as
+    /// unknown, so a follow learns nothing about a session it does not follow.
+    async fn other_history(&self, session: &SessionLogKey, named: &HistoryId) -> StreamEnding {
         let Some(named) = SessionLogHistoryId::from_wire(named.as_str()) else {
             return StreamEnding::StartAgain(StartAgainReason::PositionUnknown);
         };
-        match self.core.writer.history_standing(&named).await {
+        match self.core.writer.history_standing(session, &named).await {
             Ok(Some(standing)) if standing.replaced => {
                 StreamEnding::StartAgain(StartAgainReason::HistoryReplaced)
             }
             Ok(_) => StreamEnding::StartAgain(StartAgainReason::PositionUnknown),
             Err(error) => StreamEnding::Unavailable(unavailable_reason(error)),
         }
-    }
-}
-
-fn stream_ending(ended: Ended) -> StreamEnding {
-    match ended {
-        Ended::Refused => StreamEnding::Refused,
-        Ended::BeforeLookup(reason) => StreamEnding::Unavailable(reason),
-        Ended::Authorized(ending) => match ending {
-            AuthorizedSessionEnding::StartAgain { reason, .. } => StreamEnding::StartAgain(reason),
-            AuthorizedSessionEnding::Unavailable { reason, .. } => {
-                StreamEnding::Unavailable(reason)
-            }
-            AuthorizedSessionEnding::Success { .. }
-            | AuthorizedSessionEnding::CancelledOrTimedOut { .. } => {
-                StreamEnding::CancelledOrTimedOut
-            }
-        },
     }
 }
 
@@ -598,13 +635,13 @@ impl SessionReadPort for ReadConnection {
         request: InspectRequest,
     ) -> impl Future<Output = InspectResponse> + Send {
         Box::pin(async move {
-            let authorized = AtomicBool::new(false);
+            let admitted_under = AdmittedAuthority::new();
             let address = request.address.clone();
             self.core
                 .within_deadline(
                     &address,
-                    self.inspect_now(principal, request, &authorized),
-                    &authorized,
+                    self.inspect_now(principal, request, &admitted_under),
+                    &admitted_under,
                 )
                 .await
         })
@@ -616,13 +653,13 @@ impl SessionReadPort for ReadConnection {
         request: PageRequest,
     ) -> impl Future<Output = PageResponse> + Send {
         Box::pin(async move {
-            let authorized = AtomicBool::new(false);
+            let admitted_under = AdmittedAuthority::new();
             let address = request.address.clone();
             self.core
                 .within_deadline(
                     &address,
-                    self.page_now(principal, request, &authorized),
-                    &authorized,
+                    self.page_now(principal, request, &admitted_under),
+                    &admitted_under,
                 )
                 .await
         })
@@ -661,13 +698,13 @@ impl SessionReadPort for ReadConnection {
         request: WaitingApprovalsRequest,
     ) -> impl Future<Output = WaitingApprovalsResponse> + Send {
         Box::pin(async move {
-            let authorized = AtomicBool::new(false);
+            let admitted_under = AdmittedAuthority::new();
             let address = request.address.clone();
             self.core
                 .within_deadline(
                     &address,
-                    self.waiting_now(principal, request, &authorized),
-                    &authorized,
+                    self.waiting_now(principal, request, &admitted_under),
+                    &admitted_under,
                 )
                 .await
         })

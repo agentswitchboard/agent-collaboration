@@ -114,6 +114,21 @@ impl RevocationGate {
     ) -> Result<Payload, Revoked> {
         #[cfg(feature = "test-support")]
         let _held = self.release_hold.pass().await;
+        self.release_now(fence, payload)
+    }
+
+    /// Hands over `payload`, decided at this instant, only while `fence` still holds: the same
+    /// check as [`Self::release`], for a reply no test holds at the barrier, such as a call's
+    /// deadline ending.
+    ///
+    /// # Errors
+    ///
+    /// [`Revoked`] when any value the read was admitted under has advanced.
+    pub fn release_now<Payload>(
+        &self,
+        fence: &ReleaseFence,
+        payload: Payload,
+    ) -> Result<Payload, Revoked> {
         let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
         if current.holds(fence) {
             Ok(payload)

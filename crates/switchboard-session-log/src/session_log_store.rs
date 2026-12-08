@@ -442,12 +442,14 @@ impl SessionLogStore {
         .await
     }
 
-    /// Whether `history_id` exists, its newest number, and whether it was replaced.
+    /// Whether `history_id` is one of `session_key`'s histories, its newest number, and whether
+    /// it was replaced. Another session's history reads as unknown.
     pub async fn history_standing(
         &mut self,
+        session_key: &SessionLogKey,
         history_id: &SessionLogHistoryId,
     ) -> Result<Option<HistoryStanding>, SessionLogStoreError> {
-        pinned_reads::history_standing(&mut self.connection, history_id).await
+        pinned_reads::history_standing(&mut self.connection, session_key, history_id).await
     }
 
     /// The session an approval wait was opened in, if the log keeps it.

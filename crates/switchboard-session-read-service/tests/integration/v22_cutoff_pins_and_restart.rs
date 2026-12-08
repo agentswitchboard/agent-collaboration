@@ -1,7 +1,8 @@
 //! V22 (R39, R52, A16, A17, R38): a slow reader is cut off while the writer and a second
 //! reader carry on; pins keep their fixed expiry and caps; a restart honours a saved position
-//! and refuses an in-memory one; a replaced history starts readers again; a page never cuts an
-//! item.
+//! and refuses an in-memory one; a replaced history starts readers again, and another session's
+//! replaced history reads as unknown; a page never cuts an item, and a failed fresh page holds
+//! no pin.
 
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use switchboard_session_calls::{
 use switchboard_session_payloads::ItemOrder;
 use switchboard_session_ports::{FollowFrames, SessionReadPort, VerifiedReadPrincipal};
 use switchboard_session_read_service::{ReadConnection, ReadLimits};
-use workspace_ids::{PinId, RouterRunId};
+use workspace_ids::{HistoryId, PinId, RouterRunId};
 
 use crate::support::{
     RUN, Rig, TestSession, body_of, drain, finished, limit, newest_page, person, ticket_reader,
@@ -331,6 +332,147 @@ async fn a_history_replaced_at_the_same_number_starts_pages_and_follows_again() 
             },
         }
     ));
+}
+
+#[tokio::test]
+async fn another_sessions_replaced_history_reads_as_unknown_not_replaced() {
+    let rig = Rig::open().await;
+    let a = workspace(1);
+    let reader = ticket_reader(person(2), &[&a]);
+    let followed = rig.add_session("followed", Some(&a), true).await;
+    let other = rig.add_session("other", Some(&a), true).await;
+    rig.save(&followed, finished("one", 1, "one")).await;
+    rig.save(&other, finished("one", 1, "one")).await;
+    let connection = rig.connect();
+    let other_page = body_of(newest_page(&connection, &reader, &other, 5).await);
+    rig.writer
+        .replace_history(&other.key, false)
+        .await
+        .expect("replace the other session's history");
+    let followed_page = body_of(newest_page(&connection, &reader, &followed, 5).await);
+    rig.writer
+        .replace_history(&followed.key, false)
+        .await
+        .expect("replace the followed session's history");
+    let first_end = |history_id: HistoryId| {
+        let (connection, reader, followed) = (&connection, &reader, &followed);
+        async move {
+            follow_from(
+                connection,
+                reader,
+                followed,
+                FollowStart::AfterPage {
+                    history_id,
+                    as_of: 1_u64.into(),
+                },
+                1 << 22,
+            )
+            .await
+            .next_frame()
+            .await
+        }
+    };
+
+    let never_issued: HistoryId = "01a22cde-9655-7901-9dfd-3bd58f3b9999"
+        .parse()
+        .expect("history id");
+    let unknown = first_end(never_issued).await;
+    assert!(
+        matches!(
+            &unknown,
+            Some(FollowFrame::End {
+                end: FollowEnd::Ended {
+                    ending: AuthorizedSessionEnding::StartAgain {
+                        reason: StartAgainReason::PositionUnknown,
+                        ..
+                    },
+                    ..
+                },
+                ..
+            })
+        ),
+        "{unknown:?}"
+    );
+    assert_eq!(
+        first_end(other_page.history_id).await,
+        unknown,
+        "another session's replaced history says no more than a history never issued"
+    );
+    let own = first_end(followed_page.history_id).await;
+    assert!(
+        matches!(
+            &own,
+            Some(FollowFrame::End {
+                end: FollowEnd::Ended {
+                    ending: AuthorizedSessionEnding::StartAgain {
+                        reason: StartAgainReason::HistoryReplaced,
+                        ..
+                    },
+                    ..
+                },
+                ..
+            })
+        ),
+        "the followed session's own replaced history still says so: {own:?}"
+    );
+}
+
+#[tokio::test]
+async fn failed_fresh_pages_hold_no_pin_and_the_negotiated_retry_gets_a_working_one() {
+    let rig = Rig::open().await;
+    let a = workspace(1);
+    let reader = ticket_reader(person(2), &[&a]);
+    let session = rig.add_session("large", Some(&a), true).await;
+    rig.save(&session, finished("big", 1, &"y".repeat(4_000)))
+        .await;
+    let connection = rig.connect();
+    let request = |max_bytes| PageRequest {
+        address: session.address.clone(),
+        selector: PageSelector::Newest,
+        limit: limit(5),
+        max_bytes: limit(max_bytes),
+        read_version: ReadContractVersion::FIRST,
+    };
+    let per_connection = ReadLimits::default().pins_per_connection;
+
+    let mut needed = None;
+    for attempt in 1..=per_connection + 3 {
+        let reply = connection.page(&reader, request(1_000)).await;
+        let SessionCallResponse::TargetError {
+            error: SessionTargetError::ItemTooLarge { needed_bytes },
+            ..
+        } = reply
+        else {
+            panic!(
+                "attempt {attempt} of a page too small for its item still says how much it \
+                 needs, not a full pin table: {reply:?}"
+            );
+        };
+        needed = Some(needed_bytes.get());
+    }
+    let page = body_of(
+        connection
+            .page(&reader, request(needed.expect("asked at least once")))
+            .await,
+    );
+    assert_eq!(page.items.len(), 1);
+    assert!(
+        matches!(
+            older_than(&connection, &reader, &session, &page.pin_id).await,
+            SessionCallResponse::Ok { .. }
+        ),
+        "the retry's pin is held and works"
+    );
+    for _ in 1..per_connection {
+        body_of(newest_page(&connection, &reader, &session, 1).await);
+    }
+    assert_eq!(
+        newest_page(&connection, &reader, &session, 1).await,
+        SessionCallResponse::Ending {
+            ending: SessionReadEnding::Refused
+        },
+        "only delivered pages hold pins: the cap is reached after {per_connection} of them"
+    );
 }
 
 #[tokio::test]

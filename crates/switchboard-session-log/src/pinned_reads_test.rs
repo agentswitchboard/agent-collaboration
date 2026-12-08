@@ -1,6 +1,6 @@
 use crate::{
     HistoryStanding, PlaceWindow, SessionLogEventPayload, SessionLogGroupMember, SessionLogKey,
-    SessionLogStore,
+    SessionLogSessionInput, SessionLogStore,
     session_log_test_support::{AT_MS, assistant_message, event, store_with_session, user_message},
 };
 
@@ -151,8 +151,20 @@ async fn a_read_as_of_n_shows_each_items_body_at_n_and_hides_items_saved_after_n
 }
 
 #[tokio::test]
-async fn a_replaced_history_reports_itself_replaced() {
+async fn a_replaced_history_reports_itself_replaced_only_to_its_own_session() {
     let (_folder, mut store, key) = store_with_session("replaced").await;
+    let other = SessionLogKey::new("other");
+    store
+        .ensure_session(
+            &SessionLogSessionInput {
+                session_key: other.clone(),
+                agent_kind: None,
+                agent_session_id: None,
+            },
+            AT_MS,
+        )
+        .await
+        .expect("other session");
     commit(
         &mut store,
         &key,
@@ -172,10 +184,21 @@ async fn a_replaced_history_reports_itself_replaced() {
         .await
         .expect("replace");
     assert_eq!(
-        store.history_standing(&first).await.expect("standing"),
+        store
+            .history_standing(&key, &first)
+            .await
+            .expect("standing"),
         Some(HistoryStanding {
             newest_event_number: 1,
             replaced: true,
         })
+    );
+    assert_eq!(
+        store
+            .history_standing(&other, &first)
+            .await
+            .expect("standing"),
+        None,
+        "another session's history reads as unknown, like one never issued"
     );
 }

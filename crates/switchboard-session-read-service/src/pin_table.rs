@@ -106,12 +106,64 @@ impl PinTable {
         PinLookup::Found(Box::new(pinned.clone()))
     }
 
+    /// Takes a pin for a fresh page that has not been answered yet. It counts against the caps
+    /// at once, and is given back when the reservation drops unless the page is delivered.
+    pub(crate) fn reserve(
+        &self,
+        pin_id: PinId,
+        cut: PinnedCut,
+        now: ClockInstant,
+        limits: &ReadLimits,
+    ) -> Result<PinReservation<'_>, PinRefusal> {
+        let pin_id = self.take(pin_id, cut, now, limits)?;
+        Ok(PinReservation {
+            table: self,
+            pin_id,
+            delivered: false,
+        })
+    }
+
+    fn give_back(&self, pin_id: &PinId) {
+        self.pins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(pin_id);
+    }
+
     /// Drops every pin of a closed connection.
     pub(crate) fn release_connection(&self, connection: ConnectionId) {
         self.pins
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|_, pinned| pinned.connection != connection);
+    }
+}
+
+/// A fresh page's pin while its page is being read and released. Unless the page reaches the
+/// reader, the pin is given back when this drops: on a too-large item, a store error, a refused
+/// release, or a call dropped at its deadline.
+pub(crate) struct PinReservation<'table> {
+    table: &'table PinTable,
+    pin_id: PinId,
+    delivered: bool,
+}
+
+impl PinReservation<'_> {
+    pub(crate) fn pin_id(&self) -> &PinId {
+        &self.pin_id
+    }
+
+    /// The page was delivered: the reader holds the pin now.
+    pub(crate) fn delivered(mut self) {
+        self.delivered = true;
+    }
+}
+
+impl Drop for PinReservation<'_> {
+    fn drop(&mut self) {
+        if !self.delivered {
+            self.table.give_back(&self.pin_id);
+        }
     }
 }
 

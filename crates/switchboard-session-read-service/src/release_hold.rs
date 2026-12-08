@@ -31,6 +31,12 @@ impl ReleaseHold {
         }
     }
 
+    /// How many prepared replies are waiting at the barrier now.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        *self.waiting.borrow()
+    }
+
     /// Waits until at least `count` prepared replies are waiting at the barrier.
     pub async fn until_waiting(&self, count: usize) {
         let mut waiting = self.waiting.subscribe();

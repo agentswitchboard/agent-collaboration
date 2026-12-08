@@ -6,7 +6,7 @@ use sqlx::{Row, SqliteConnection};
 use switchboard_session_payloads::Item;
 
 use crate::{
-    SessionLogCodec, SessionLogHistoryId, SessionLogStoreError,
+    SessionLogCodec, SessionLogHistoryId, SessionLogKey, SessionLogStoreError,
     session_rows::{stored_count, stored_flag},
 };
 
@@ -108,15 +108,21 @@ pub(crate) async fn item_as_of(
     row.map(|row| item_row(codec, &row)).transpose()
 }
 
-/// Whether `history_id` exists, its newest saved number, and whether it was replaced.
+/// Whether `history_id` is one of `session_key`'s histories, its newest saved number, and
+/// whether it was replaced. Another session's history reads as unknown.
 pub(crate) async fn history_standing(
     connection: &mut SqliteConnection,
+    session_key: &SessionLogKey,
     history_id: &SessionLogHistoryId,
 ) -> Result<Option<HistoryStanding>, SessionLogStoreError> {
     let row = sqlx::query(
-        "SELECT newest_event_number, replaced FROM session_histories WHERE history_id = ?",
+        "SELECT histories.newest_event_number, histories.replaced \
+         FROM session_histories AS histories \
+         JOIN session_headers AS headers ON headers.session_log_id = histories.session_log_id \
+         WHERE histories.history_id = ? AND headers.session_key = ?",
     )
     .bind(history_id.as_str())
+    .bind(session_key.as_str())
     .fetch_optional(&mut *connection)
     .await
     .map_err(SessionLogStoreError::from_sqlx)?;

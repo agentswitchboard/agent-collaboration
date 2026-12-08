@@ -6,8 +6,8 @@
 //! attachment generation, pins and positions are looked at only after it passes. Before the
 //! session is looked up, the call can end only with the machine-wide endings.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use router_clock::RuntimeClock;
 use switchboard_session_calls::{
@@ -67,27 +67,42 @@ pub(crate) enum Ended {
     Refused,
     /// Ended before the session was looked up.
     BeforeLookup(UnavailableReason),
-    Authorized(AuthorizedSessionEnding),
+    /// Ended after the caller was authorized. The ending tells about the session, so it is
+    /// released only while the authority it was admitted under still holds.
+    Authorized(Box<AuthorizedEnd>),
+}
+
+/// An ending after authorization, with the authority it is released under.
+pub(crate) struct AuthorizedEnd {
+    pub(crate) ending: AuthorizedSessionEnding,
+    pub(crate) fence: ReleaseFence,
 }
 
 impl Ended {
-    pub(crate) fn into_response<Body>(self, machine_id: &MachineId) -> SessionCallResponse<Body> {
-        match self {
-            Self::Refused => SessionCallResponse::Ending {
-                ending: SessionReadEnding::Refused,
-            },
-            Self::BeforeLookup(reason) => SessionCallResponse::PreTargetEnding {
-                ending: MachineReadEnding::Unavailable {
-                    machine_id: machine_id.clone(),
-                    reason,
-                },
-            },
-            Self::Authorized(ending) => SessionCallResponse::Ending {
-                ending: SessionReadEnding::Authorized { ending },
-            },
-        }
+    pub(crate) fn authorized(ending: AuthorizedSessionEnding, fence: ReleaseFence) -> Self {
+        Self::Authorized(Box::new(AuthorizedEnd { ending, fence }))
     }
 }
+
+/// The one refusal: the same bytes for every reason.
+pub(crate) fn refused<Body>() -> SessionCallResponse<Body> {
+    SessionCallResponse::Ending {
+        ending: SessionReadEnding::Refused,
+    }
+}
+
+/// An addressed ending as a reply, before it is released.
+pub(crate) fn authorized_ending<Body>(
+    ending: AuthorizedSessionEnding,
+) -> SessionCallResponse<Body> {
+    SessionCallResponse::Ending {
+        ending: SessionReadEnding::Authorized { ending },
+    }
+}
+
+/// The authority a call was admitted under, once its caller is authorized; a call that ends
+/// later releases its ending under it.
+pub(crate) type AdmittedAuthority = OnceLock<ReleaseFence>;
 
 /// A session a caller may read, admitted in the one order.
 pub(crate) struct AdmittedSession {
@@ -125,13 +140,14 @@ impl ReadCore {
     }
 
     /// Admits a session-targeted call: version, machine, readiness, the session, the caller's
-    /// authority over its workspace, and only then its attachment generation.
+    /// authority over its workspace, and only then its attachment generation. The authority
+    /// is recorded in `admitted_under` as soon as the caller is authorized.
     pub(crate) async fn admit(
         &self,
         principal: &VerifiedReadPrincipal,
         address: &SessionReadAddress,
         version: ReadContractVersion,
-        authorized: &AtomicBool,
+        admitted_under: &AdmittedAuthority,
     ) -> Result<AdmittedSession, Ended> {
         if !serves(version) || address.machine_id != self.machine_id {
             return Err(Ended::Refused);
@@ -150,18 +166,19 @@ impl ReadCore {
         };
         let fence = authorize_session(principal, head.workspace_id.as_ref(), &self.gate)
             .ok_or(Ended::Refused)?;
-        authorized.store(true, Ordering::Release);
+        let _first_admission = admitted_under.set(fence.clone());
         if address.attachment_generation != entry.attachment_generation {
-            return Err(Ended::Authorized(AuthorizedSessionEnding::StartAgain {
-                address: address.clone(),
-                reason: StartAgainReason::AttachmentChanged,
-            }));
+            return Err(Ended::authorized(
+                AuthorizedSessionEnding::StartAgain {
+                    address: address.clone(),
+                    reason: StartAgainReason::AttachmentChanged,
+                },
+                fence,
+            ));
         }
-        let wire_history = head
-            .history_id
-            .as_str()
-            .parse()
-            .map_err(|_| Ended::Authorized(store_unavailable(address)))?;
+        let Ok(wire_history) = head.history_id.as_str().parse() else {
+            return Err(Ended::authorized(store_unavailable(address), fence));
+        };
         Ok(AdmittedSession {
             entry,
             head,
@@ -170,28 +187,54 @@ impl ReadCore {
         })
     }
 
+    /// A call's ending as its reply. An ending after authorization is released through the
+    /// gate like any reply: once the authority it was admitted under advanced, it is the one
+    /// refusal instead.
+    pub(crate) async fn ending_reply<Body>(&self, ended: Ended) -> SessionCallResponse<Body> {
+        match ended {
+            Ended::Refused => refused(),
+            Ended::BeforeLookup(reason) => SessionCallResponse::PreTargetEnding {
+                ending: MachineReadEnding::Unavailable {
+                    machine_id: self.machine_id.clone(),
+                    reason,
+                },
+            },
+            Ended::Authorized(end) => {
+                let AuthorizedEnd { ending, fence } = *end;
+                self.gate
+                    .release(&fence, authorized_ending(ending))
+                    .await
+                    .unwrap_or_else(|_| refused())
+            }
+        }
+    }
+
     /// Runs one unary call under the call deadline. A call that runs out of time ends
-    /// cancelled or timed out: addressed once the caller was authorized, machine-wide before.
+    /// cancelled or timed out: addressed once the caller was authorized, and then only while
+    /// that authority still holds; machine-wide before.
     pub(crate) async fn within_deadline<Body>(
         &self,
         address: &SessionReadAddress,
         call: impl Future<Output = SessionCallResponse<Body>>,
-        authorized: &AtomicBool,
+        admitted_under: &AdmittedAuthority,
     ) -> SessionCallResponse<Body> {
         match router_clock::timeout(self.clock.as_ref(), self.limits.call_deadline, call).await {
             Ok(response) => response,
-            Err(router_clock::WaitElapsed) if authorized.load(Ordering::Acquire) => {
-                SessionCallResponse::Ending {
-                    ending: SessionReadEnding::Authorized {
-                        ending: AuthorizedSessionEnding::CancelledOrTimedOut {
+            Err(router_clock::WaitElapsed) => match admitted_under.get() {
+                // Decided at the deadline and handed over at once: no test holds it.
+                Some(fence) => self
+                    .gate
+                    .release_now(
+                        fence,
+                        authorized_ending(AuthorizedSessionEnding::CancelledOrTimedOut {
                             address: address.clone(),
-                        },
+                        }),
+                    )
+                    .unwrap_or_else(|_| refused()),
+                None => SessionCallResponse::PreTargetEnding {
+                    ending: MachineReadEnding::CancelledOrTimedOut {
+                        machine_id: self.machine_id.clone(),
                     },
-                }
-            }
-            Err(router_clock::WaitElapsed) => SessionCallResponse::PreTargetEnding {
-                ending: MachineReadEnding::CancelledOrTimedOut {
-                    machine_id: self.machine_id.clone(),
                 },
             },
         }

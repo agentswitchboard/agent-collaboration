@@ -94,13 +94,20 @@ impl SessionLogWriter {
             .await?)
     }
 
-    /// Whether `history_id` exists, its newest number, and whether it was replaced.
+    /// Whether `history_id` is one of `session`'s histories, its newest number, and whether it
+    /// was replaced. Another session's history reads as unknown.
     pub async fn history_standing(
         &self,
+        session: &SessionLogKey,
         history_id: &SessionLogHistoryId,
     ) -> Result<Option<HistoryStanding>, SessionLogReadError> {
         self.check_ready()?;
-        Ok(self.store.lock().await.history_standing(history_id).await?)
+        Ok(self
+            .store
+            .lock()
+            .await
+            .history_standing(session, history_id)
+            .await?)
     }
 
     /// Search hits within `scope`, filtered by the scope before `limit` is applied.

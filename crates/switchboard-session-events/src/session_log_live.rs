@@ -143,10 +143,19 @@ impl SessionLive {
         self.parts.clear();
     }
 
-    fn apply_saved(&mut self, event: StoredSessionLogEvent) {
-        if self.history_id.as_ref() != Some(&event.history_id) {
-            self.start_history(event.history_id.clone());
+    /// Binds the live state to the session's history. The first binding keeps what was held
+    /// before it, such as text told before the first save or join (D39); a history other than
+    /// the bound one starts over.
+    fn bind_history(&mut self, history_id: &SessionLogHistoryId) {
+        match &self.history_id {
+            None => self.history_id = Some(history_id.clone()),
+            Some(bound) if bound == history_id => {}
+            Some(_) => self.start_history(history_id.clone()),
         }
+    }
+
+    fn apply_saved(&mut self, event: StoredSessionLogEvent) {
+        self.bind_history(&event.history_id);
         let opened = match &event.record.payload {
             SessionLogEventPayload::ItemOpened { item } => Some(item.id.clone()),
             _ => None,
@@ -320,9 +329,7 @@ impl SessionLogWriter {
         let live = sessions
             .entry(session.clone())
             .or_insert_with(SessionLive::new);
-        if live.history_id.as_ref() != Some(&head.history_id) {
-            live.start_history(head.history_id.clone());
-        }
+        live.bind_history(&head.history_id);
         let cut = SessionLiveCut {
             history_id: head.history_id,
             durable_head: head.newest_event_number,

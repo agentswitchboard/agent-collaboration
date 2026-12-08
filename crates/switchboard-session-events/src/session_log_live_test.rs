@@ -234,6 +234,60 @@ async fn text_of_an_item_whose_opening_event_is_not_saved_is_held_until_it_is() 
 }
 
 #[tokio::test]
+async fn text_held_before_any_reader_or_save_reaches_a_later_join_once() {
+    let rig = rig().await;
+    // Nothing has joined or saved yet: the session's live state has no history bound.
+    rig.begin("reply", 1).expect("part");
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 0, "early "))
+        .expect("held");
+    rig.save(SessionLogEventPayload::ItemOpened {
+        item: reply("reply", 1, ""),
+    })
+    .await;
+    let mut cut = rig
+        .writer
+        .capture_head_and_subscribe(&rig.session)
+        .await
+        .expect("join")
+        .expect("session");
+    rig.writer
+        .append_live_text(&rig.session, rig.addition("reply", 1, 6, "words"))
+        .expect("the held part is still open");
+
+    assert_eq!(cut.durable_head, 1);
+    assert_eq!(
+        cut.open_parts
+            .iter()
+            .map(|part| part.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["early "],
+        "the held prefix survives the first save and reaches the join once"
+    );
+    assert_eq!(
+        cut.changes.try_recv().expect("addition"),
+        SessionLiveChange::TextAdded(rig.addition("reply", 1, 6, "words"))
+    );
+    assert!(matches!(cut.changes.try_recv(), Err(TryRecvError::Empty)));
+
+    // A real replacement still starts the live state over.
+    rig.writer
+        .replace_history(&rig.session, false)
+        .await
+        .expect("replace");
+    let after = rig
+        .writer
+        .capture_head_and_subscribe(&rig.session)
+        .await
+        .expect("join")
+        .expect("session");
+    assert!(
+        after.open_parts.is_empty(),
+        "a replaced history keeps none of the old one's parts"
+    );
+}
+
+#[tokio::test]
 async fn a_join_mid_part_gets_the_text_so_far_and_only_later_additions() {
     let rig = rig().await;
     rig.save(SessionLogEventPayload::ItemOpened {
