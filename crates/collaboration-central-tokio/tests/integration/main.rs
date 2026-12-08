@@ -15,6 +15,9 @@ mod engine_alarm_schema;
 mod request_pause_seam;
 #[cfg(test)]
 #[cfg(feature = "test-support")]
+mod runtime_crypto_ports;
+#[cfg(test)]
+#[cfg(feature = "test-support")]
 mod storage_support;
 #[cfg(test)]
 #[cfg(feature = "test-support")]

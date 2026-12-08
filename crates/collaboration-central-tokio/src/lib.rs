@@ -7,6 +7,11 @@ mod object_storage;
 mod organization_signin_link;
 #[cfg(unix)]
 pub use organization_signin_link::{OrganizationSignInLink, OrganizationSignInLinkError};
+mod runtime_crypto;
+pub use runtime_crypto::{
+    NativeHmacSha512, NativeHmacSha512Key, NativeKek, NativeMlDsa65, NativeMlDsa65SigningKey,
+    NativeSeedKeyWrap,
+};
 mod sign_in_crypto;
 mod sign_in_trust;
 #[cfg(feature = "test-support")]

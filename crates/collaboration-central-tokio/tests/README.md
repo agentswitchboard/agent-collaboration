@@ -26,6 +26,13 @@ O1), with a test-only `widgets` schema from `collaboration-central-core`'s
 
 Run: `cargo nextest run -p collaboration-central-tokio --features test-support`.
 
+- `runtime_crypto_ports` (pq/DEL-01): the aws-lc-rs ML-DSA-65, AES-256-GCM seed
+  wrap and HMAC-SHA512 adapters run `collaboration-central-conformance`'s
+  `crypto-port-vectors` suites. Every expected answer is pinned and independent of
+  aws-lc-rs (Node WebCrypto, the spike's workerd signatures, RFC 4231); each case id
+  must appear exactly once and pass. SPKI and seed-form PKCS#8 come from a separate
+  synthetic aws-lc-rs key pair, never from the adapter's handle.
+
 - `alarm_publication_order`: holds an older real commit before alarm publication,
   then forces a newer batch to queue or expose the forbidden commit order. It covers
   set/set, clear/set and set/clear, with alarm readback compared to stored rows.

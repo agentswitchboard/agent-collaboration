@@ -66,6 +66,11 @@ pub enum KeyWrapFailure {
     Crypto,
 }
 
+/// Seals and opens seeds. Only the host draws a production nonce.
+#[cfg_attr(
+    not(feature = "test-support"),
+    doc = "\n\nA build without `test-support` has no caller-chosen-nonce seal:\n\n```compile_fail\nuse fleet_runtime_ports::Aes256GcmKeyWrapFixedNonce;\n```"
+)]
 pub trait Aes256GcmKeyWrap: Clone + Send + Sync + 'static {
     /// A host-held KEK with no accessor for its bytes.
     type Kek: Send + Sync + 'static;
