@@ -252,9 +252,6 @@ impl DurablePublisher {
         let context = self.context();
         let registration = Arc::clone(&self.registration);
         async move {
-            if let Some(writer) = &context.writer {
-                registration.bind_once(writer, &context.session).await;
-            }
             let durable = match save {
                 Ok(None) => Ok(None),
                 Ok(Some((receipt, records))) => match receipt.await {
@@ -303,7 +300,15 @@ impl DurablePublisher {
             };
             let offered = context.offer(publication).await;
             let _next = turn.done.send(());
-            context.settle_commit(stamp, durable_end, offered).await
+            let outcome = context.settle_commit(stamp, durable_end, offered).await;
+            // Central's registration is bound to the session's log header (D43) only after the
+            // batch has reached its readers and released the next batch: that write takes the
+            // log's store, and a batch that saves nothing (a settings change before any turn)
+            // must not wait on it to be seen.
+            if let Some(writer) = &context.writer {
+                registration.bind_once(writer, &context.session).await;
+            }
+            outcome
         }
     }
 

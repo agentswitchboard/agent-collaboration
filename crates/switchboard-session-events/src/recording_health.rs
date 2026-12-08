@@ -137,6 +137,12 @@ impl HealthState {
         RecordingHealth::Current
     }
 
+    /// Every save handed to the writer is answered and no force is in flight.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.unanswered_work.is_empty() && self.force_in_flight_since.is_none()
+    }
+
     /// `session` handed the writer work whose oldest change was taken at `oldest_change_at`.
     pub(crate) fn work_queued(&mut self, session: &SessionLogKey, oldest_change_at: ClockInstant) {
         *self

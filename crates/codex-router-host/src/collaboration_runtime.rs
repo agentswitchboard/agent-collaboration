@@ -241,6 +241,25 @@ impl CollaborationRuntime {
         hub.attach(session).await
     }
 
+    /// Test support: waits until this Host's session log has answered every save handed to it
+    /// and has no force in flight. Tests that step the injected clock wait for this before a
+    /// step, as real time would have let those saves finish; a save still waiting when the
+    /// clock jumps would read as overdue and rightly hold the next turn (R48).
+    #[cfg(all(feature = "runtime-test-support", feature = "test-support"))]
+    pub async fn until_session_log_idle_for_test(&self) {
+        let Some(session_log) = self
+            .provider_test_hub
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .and_then(|hub| hub.session_log().cloned())
+        else {
+            return;
+        };
+        while !session_log.is_idle() {
+            tokio::task::yield_now().await;
+        }
+    }
+
     /// Delivery routes share the provider and native resources of this Host run.
     pub fn session_delivery(&self) -> Option<&collaboration_runtime::SessionDeliveryRouter> {
         self.session_delivery_router.as_deref()

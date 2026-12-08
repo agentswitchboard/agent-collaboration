@@ -262,6 +262,16 @@ impl SessionLogWriter {
         })
     }
 
+    /// Test support: every save handed to the writer is answered and no force is in flight.
+    /// A test that steps the injected clock waits for this before a step, as real time would
+    /// have let those saves finish; otherwise work queued before the step reads as having
+    /// waited the whole step.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn is_idle(&self) -> bool {
+        self.health_state().is_idle()
+    }
+
     fn health_state(&self) -> std::sync::MutexGuard<'_, HealthState> {
         self.health.lock().unwrap_or_else(PoisonError::into_inner)
     }
