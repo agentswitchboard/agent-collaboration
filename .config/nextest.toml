@@ -217,6 +217,13 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 filter = "package(=switchboard-machine-enrollment) & test(/^sign_in_client::tests::/)"
 slow-timeout = { period = "30s", terminate-after = 2 }
 
+# V22 awaits already-committed follow frames without moving the injected clock,
+# so a missing frame must not hang under the default local profile (AGENTS.md "Time").
+# The ci profile keeps its five-minute ceiling for slower Linux runners.
+[[profile.default.overrides]]
+filter = "package(=switchboard-session-read-service) & binary(=integration) & test(/^v22_pages_against_live_writer::/)"
+slow-timeout = { period = "60s", terminate-after = 2 }
+
 # Only the Worker CI step relaxes the broad Worker serial reservation, using
 # reviewed isolation: per-child mkdtemp state and port 0 (workerd-storage.ts:199),
 # per-fixture plans/JWKS listeners, and read-only bundles built before the suite.
