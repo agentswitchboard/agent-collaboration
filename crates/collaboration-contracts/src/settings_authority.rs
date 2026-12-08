@@ -1,7 +1,10 @@
-//! Running-session settings authority policy (D76) and full-access mode guard.
+//! Running-session settings authority policy (D76), the full-access mode
+//! guard, and when the Mac owner's `session_full_access` approval (D119, P1)
+//! stands in for the Owner.
 //!
 //! Pure domain rules shared between MCP transport adapters, service dispatch,
-//! and Host provider supervisors.
+//! and Host provider supervisors. The Host only carries out a decision made
+//! here: it uses an approval at Central when told to, and nothing else.
 
 use collaboration_protocol::{
     ProviderIdentity, ProviderKind, ProviderSettingName, ProviderSettingsFailure,
@@ -9,12 +12,41 @@ use collaboration_protocol::{
 };
 use message_board::HumanId;
 
-/// Why an unauthenticated start in full-access mode is refused before anything reaches the agent.
-pub const FULL_ACCESS_REFUSAL: &str = "full access is refused until the Router can prove the request comes from you (session authentication, Feature 2)";
+/// Why a start in full-access mode without the Mac owner's approval is
+/// refused before anything reaches the agent.
+pub const FULL_ACCESS_REFUSAL: &str = "full access needs the Mac owner's approval: run `codex-router session request-full-access`, have the owner approve it in Switchboard, then pass its approval id";
 
-/// Why a non-Owner (Parent or Delegate) mode change into full access is refused (D76).
-pub const OWNER_ONLY_FULL_ACCESS_REFUSAL: &str =
-    "full access is Owner-only; Parent and Delegate sessions may only change safe settings";
+/// Why a non-Owner (Parent or Delegate) mode change into full access without
+/// an approval is refused (D76, D119).
+pub const OWNER_ONLY_FULL_ACCESS_REFUSAL: &str = "full access needs the Owner or the Mac owner's approval; without one, Parent and Delegate sessions may only change safe settings";
+
+/// Whether a running-session settings call presents the Mac owner's
+/// `session_full_access` approval id.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FullAccessApproval {
+    NotPresented,
+    Presented,
+}
+
+/// What the caller may do with an authorized running-session setting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsDecision {
+    /// Apply the setting now.
+    Apply(SettingsAuthorityRole),
+    /// A full-access mode under the Mac owner's approval: use the approval
+    /// once at Central for exactly this session, mode and workspace first,
+    /// and apply only if Central confirms it was used.
+    ApplyAfterApprovalUsed(SettingsAuthorityRole),
+}
+
+impl SettingsDecision {
+    #[must_use]
+    pub const fn role(self) -> SettingsAuthorityRole {
+        match self {
+            Self::Apply(role) | Self::ApplyAfterApprovalUsed(role) => role,
+        }
+    }
+}
 
 /// Transport-level caller authentication backing a running-session settings call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,9 +78,16 @@ pub enum SettingsAuthorityRole {
 /// its `--dangerously-skip-permissions` is a launch flag the Router never passes.
 #[must_use]
 pub fn is_full_access_mode(provider: ProviderKind, mode: &str) -> bool {
+    full_access_mode(provider) == Some(mode)
+}
+
+/// The one mode of `provider` that switches every check off, if it offers one:
+/// what a `session_full_access` approval for that agent names.
+#[must_use]
+pub const fn full_access_mode(provider: ProviderKind) -> Option<&'static str> {
     match provider {
-        ProviderKind::ClaudeCode => mode == "bypassPermissions",
-        ProviderKind::Cursor | ProviderKind::Antigravity => false,
+        ProviderKind::ClaudeCode => Some("bypassPermissions"),
+        ProviderKind::Cursor | ProviderKind::Antigravity => None,
     }
 }
 
@@ -60,7 +99,13 @@ pub fn is_full_access_mode(provider: ProviderKind, mode: &str) -> bool {
 ///   humans (even if named in `created_by` or `approver`) are refused with `WrongActor`.
 /// - `ProviderIdentity::Session(caller)` is authorized as `ParentOrDelegate` when `actor` is
 ///   `created_by`, `approver`, or the `target` session itself.
-/// - Any non-Owner request to enter a provider full-access mode (`bypassPermissions`) is
+/// - A request to enter a provider full-access mode (`bypassPermissions`) that
+///   presents the Mac owner's approval is decided `ApplyAfterApprovalUsed`
+///   for any authorized actor: the approval, not the caller's tier, carries
+///   the owner's say, so the caller must use it at Central first (D119, P1).
+///   The actor is authorized before that, so a caller who may not change the
+///   session never spends the owner's approval.
+/// - Any non-Owner request to enter a full-access mode without an approval is
 ///   refused with `WrongActor` before anything reaches the agent.
 #[expect(
     clippy::too_many_arguments,
@@ -79,7 +124,8 @@ pub fn authorize_running_session_setting(
     approver: &ProviderIdentity,
     actor: &ProviderIdentity,
     setting: Option<(ProviderSettingName, &str)>,
-) -> Result<SettingsAuthorityRole, ProviderSettingsFailure> {
+    approval: FullAccessApproval,
+) -> Result<SettingsDecision, ProviderSettingsFailure> {
     let role = match actor {
         ProviderIdentity::Human { human_id } => {
             if transport == SettingsTransportAuthority::OwnerSocket
@@ -113,19 +159,26 @@ pub fn authorize_running_session_setting(
         }
     };
 
-    if let Some((ProviderSettingName::Mode, value)) = setting
-        && role != SettingsAuthorityRole::Owner
-        && provider.is_some_and(|kind| is_full_access_mode(kind, value))
-    {
-        return Err(wrong_actor_failure(
-            target,
-            OWNER_ONLY_FULL_ACCESS_REFUSAL,
-            Some(ProviderSettingName::Mode),
-            Some(value.to_owned()),
-        ));
+    let Some((ProviderSettingName::Mode, value)) = setting else {
+        return Ok(SettingsDecision::Apply(role));
+    };
+    if !provider.is_some_and(|kind| is_full_access_mode(kind, value)) {
+        return Ok(SettingsDecision::Apply(role));
     }
-
-    Ok(role)
+    match (approval, role) {
+        (FullAccessApproval::Presented, _) => Ok(SettingsDecision::ApplyAfterApprovalUsed(role)),
+        (FullAccessApproval::NotPresented, SettingsAuthorityRole::Owner) => {
+            Ok(SettingsDecision::Apply(role))
+        }
+        (FullAccessApproval::NotPresented, SettingsAuthorityRole::ParentOrDelegate) => {
+            Err(wrong_actor_failure(
+                target,
+                OWNER_ONLY_FULL_ACCESS_REFUSAL,
+                Some(ProviderSettingName::Mode),
+                Some(value.to_owned()),
+            ))
+        }
+    }
 }
 
 fn wrong_actor_failure(

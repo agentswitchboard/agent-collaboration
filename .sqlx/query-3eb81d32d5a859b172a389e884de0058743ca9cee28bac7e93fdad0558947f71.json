@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_overrides WHERE ?1 IS NULL OR (scope_kind,scope_id,harness_kind)>(?1,?2,?3) ORDER BY scope_kind,scope_id,harness_kind LIMIT ?4\n",
+  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind=? AND scope_id=? AND harness_kind=? AND model_key=?\n",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "override_id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "scope_kind"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "scope_id"
           }
         }
@@ -42,62 +42,73 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "harness_kind"
           }
         }
       },
       {
-        "name": "enabled",
+        "name": "model_key",
         "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "model_key"
+          }
+        }
+      },
+      {
+        "name": "enabled",
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "enabled"
           }
         }
       },
       {
         "name": "every_minutes",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "every_minutes"
           }
         }
       },
       {
         "name": "for_hours",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "for_hours"
           }
         }
       },
       {
         "name": "created_at",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "created_at"
           }
         }
       },
       {
         "name": "updated_at",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "updated_at"
           }
         }
@@ -112,11 +123,12 @@
       false,
       false,
       false,
+      false,
       true,
       true,
       false,
       false
     ]
   },
-  "hash": "668cc1f7504f0b48e3fba63f10acf733fbc639fd10de3ade7f5ac3566885c8b4"
+  "hash": "3eb81d32d5a859b172a389e884de0058743ca9cee28bac7e93fdad0558947f71"
 }

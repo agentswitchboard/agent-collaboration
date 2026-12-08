@@ -3,6 +3,7 @@
 //! The creator is admitted first, in R5's order; then the kind and parent;
 //! then the workspace (R48, R49); only then is the address read and the
 //! session machine asked.
+use super::session_admission_approval::{AdmissionApprovalUse, UsableAdmissionApproval};
 use super::{
     SessionCallOutcome, SessionLookupScope, SessionSecretSource, SessionService,
     SessionServiceError,
@@ -43,6 +44,9 @@ enum AdmittedCreator {
     /// A single-use central grant issued for a remote Parent create, carrying
     /// the parent session rechecked inside the registration transaction.
     CentralParentGrant(Box<RegisteredSession>, PendingGrantSettlementRecorder),
+    /// The Mac owner's `session_admission` approval, rechecked in this
+    /// transaction and used only by a register that writes the session.
+    AdmissionApproval(Box<UsableAdmissionApproval>),
 }
 
 impl AdmittedCreator {
@@ -50,6 +54,9 @@ impl AdmittedCreator {
         match self {
             Self::Operator => RecordedSessionCreator::Operator,
             Self::CentralOwnerGrant(person, _) => RecordedSessionCreator::Person(person.clone()),
+            Self::AdmissionApproval(usable) => {
+                RecordedSessionCreator::Person(usable.approver.clone())
+            }
             Self::Session(session) | Self::CentralParentGrant(session, _) => {
                 RecordedSessionCreator::Session(session.launch.session_id.clone())
             }
@@ -66,7 +73,10 @@ impl AdmittedCreator {
                 Err(RegisterSessionRefusal::CreatorNotAllowed {})
             }
             (
-                Self::Operator | Self::Session(_) | Self::CentralOwnerGrant(..),
+                Self::Operator
+                | Self::Session(_)
+                | Self::CentralOwnerGrant(..)
+                | Self::AdmissionApproval(_),
                 SessionKind::Ordinary {},
             ) => Ok(()),
             (
@@ -77,7 +87,8 @@ impl AdmittedCreator {
                 Self::Operator
                 | Self::Session(_)
                 | Self::CentralOwnerGrant(..)
-                | Self::CentralParentGrant(..),
+                | Self::CentralParentGrant(..)
+                | Self::AdmissionApproval(_),
                 SessionKind::Ordinary {} | SessionKind::Delegate { .. },
             ) => Err(RegisterSessionRefusal::ParentNotValid {}),
         }
@@ -170,7 +181,9 @@ where
             ) => Some(parent.launch.workspace_id.clone()),
             (
                 SessionKind::Delegate { .. },
-                AdmittedCreator::Operator | AdmittedCreator::CentralOwnerGrant(..),
+                AdmittedCreator::Operator
+                | AdmittedCreator::CentralOwnerGrant(..)
+                | AdmittedCreator::AdmissionApproval(_),
             )
             | (SessionKind::Ordinary {}, _) => None,
         };
@@ -218,6 +231,16 @@ where
         let grant_commit = match (&reply, creator) {
             (RegisterFleetSessionReply::Registered { .. }, AdmittedCreator::Session(creator)) => {
                 self.confirm_secret(*creator, context).await?;
+                None
+            }
+            // A recovery leaves its already used approval as it is.
+            (
+                RegisterFleetSessionReply::Registered { .. },
+                AdmittedCreator::AdmissionApproval(usable),
+            ) if usable.usage == AdmissionApprovalUse::Consume => {
+                let event_id = context.ids.next_id().to_string();
+                self.consume_admission_approval(&usable, &event_id, context.now)
+                    .await?;
                 None
             }
             (
@@ -363,6 +386,22 @@ where
                 return self
                     .admit_central_grant(connection, caller, request, grant, now, grants)
                     .await;
+            }
+            SessionCreator::SessionAdmissionApproval { approval_id } => {
+                let organization = connection.organization_id();
+                return Ok(
+                    match self
+                        .usable_admission_approval(organization, caller, request, approval_id, now)
+                        .await?
+                    {
+                        Ok(usable) => CreatorAdmission::Admitted(
+                            AdmittedCreator::AdmissionApproval(Box::new(usable)),
+                        ),
+                        Err(reason) => {
+                            CreatorAdmission::Answer(RegisterFleetSessionReply::Refused { reason })
+                        }
+                    },
+                );
             }
         };
         match self
@@ -520,56 +559,5 @@ where
                 ))
             }
         }
-    }
-
-    /// An ordinary session names its workspace; `parent_workspace` is set only
-    /// for a delegate. A delegate works in its parent's workspace unless it
-    /// names another, which needs the machine's allowance and the two
-    /// workspaces working together (R49).
-    async fn resolve_workspace(
-        &mut self,
-        caller: &SessionLookupScope,
-        parent_workspace: Option<WorkspaceId>,
-        requested: Option<WorkspaceId>,
-    ) -> Result<Result<WorkspaceId, RegisterSessionRefusal>, StoreFailure> {
-        let (workspace, needs_collaboration) = match (requested, parent_workspace) {
-            (None, None) => return Ok(Err(RegisterSessionRefusal::WorkspaceRequired {})),
-            (Some(requested), None) => (requested, None),
-            (None, Some(parent)) => (parent, None),
-            (Some(requested), Some(parent)) => {
-                let crosses = (requested != parent).then_some(parent);
-                (requested, crosses)
-            }
-        };
-        let refusal = match read_session_workspace_standing(
-            self.repository.tx,
-            &caller.machine_id,
-            &workspace,
-        )
-        .await?
-        {
-            SessionWorkspaceStanding::Allowed => None,
-            SessionWorkspaceStanding::Missing => Some(RegisterSessionRefusal::WorkspaceNotFound {}),
-            SessionWorkspaceStanding::NotActive => {
-                Some(RegisterSessionRefusal::WorkspaceNotActive {})
-            }
-            SessionWorkspaceStanding::NotAllowed => {
-                Some(RegisterSessionRefusal::WorkspaceNotAllowed {})
-            }
-        };
-        if let Some(refusal) = refusal {
-            return Ok(Err(refusal));
-        }
-        if let Some(parent) = needs_collaboration
-            && !self
-                .repository
-                .workspaces_collaborate(&parent, &workspace)
-                .await?
-        {
-            return Ok(Err(
-                RegisterSessionRefusal::WorkspaceCollaborationRequired {},
-            ));
-        }
-        Ok(Ok(workspace))
     }
 }

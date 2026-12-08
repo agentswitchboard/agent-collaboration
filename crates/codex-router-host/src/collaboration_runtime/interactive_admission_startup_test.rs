@@ -41,11 +41,11 @@ use crate::{
 /// A Claude Code terminal chat: this Mac knows it from its live peer record.
 const CLAUDE_CHAT: &str = "claude-terminal-chat";
 /// A directly opened Cursor chat: no source on this Mac knows it.
-const CURSOR_CHAT: &str = "direct-cursor-chat";
+pub(super) const CURSOR_CHAT: &str = "direct-cursor-chat";
 /// After every flush mark the direct message below may need.
 const DUE: &str = "2030-03-17T19:00:00Z";
 
-async fn enroll(
+pub(super) async fn enroll(
     central: &MachineLinkFixture,
     parent: &Path,
     clock: Arc<ManualClock>,
@@ -73,7 +73,7 @@ async fn enroll(
     .await
 }
 
-async fn start_runtime(
+pub(super) async fn start_runtime(
     root: &Path,
     enrolled: &Arc<EnrolledFixtureMac>,
     link: &DialAddress,
@@ -112,6 +112,7 @@ async fn admit_over_operator_socket(
     runtime: &CollaborationRuntime,
     session_id: &str,
     harness: &str,
+    approval_id: Option<&str>,
 ) -> HostTerminalResponse {
     let paths = HostCoordinationPaths::for_router_root(root);
     let instance = HostInstance::acquire(paths.clone()).unwrap();
@@ -119,6 +120,7 @@ async fn admit_over_operator_socket(
         session_id: session_id.to_owned(),
         workspace_id: SESSION_WORKSPACE.to_owned(),
         harness: Some(harness.to_owned()),
+        approval_id: approval_id.map(str::to_owned),
     };
     let operator = async {
         let mut stream = tokio::net::UnixStream::connect(paths.operator_socket())
@@ -158,6 +160,38 @@ fn admitted(terminal: &HostTerminalResponse) -> AdmittedSessionSummary {
         terminal.message()
     );
     terminal.admitted_session().unwrap().clone()
+}
+
+/// The token files under the Router root's `mcp-tokens` directory.
+pub(super) fn token_files(root: &Path) -> usize {
+    std::fs::read_dir(root.join("mcp-tokens")).map_or(0, Iterator::count)
+}
+
+/// D119 P1: a first admit over `host.sock` only raises the Mac owner's approval and
+/// writes no token; once the owner approves at Central, admitting with that approval
+/// id registers the chat.
+async fn admit_with_owner_approval(
+    central: &MachineLinkFixture,
+    root: &Path,
+    runtime: &CollaborationRuntime,
+    session_id: &str,
+    harness: &str,
+) -> AdmittedSessionSummary {
+    let tokens_before = token_files(root);
+    let raised = admit_over_operator_socket(root, runtime, session_id, harness, None).await;
+    assert_eq!(raised.classification(), TerminalClassification::Succeeded);
+    assert!(raised.admitted_session().is_none(), "{}", raised.message());
+    let pending = raised.pending_session_admission().unwrap().clone();
+    assert_eq!(pending.session_id, session_id);
+    assert_eq!(
+        token_files(root),
+        tokens_before,
+        "a pending chat gets no token"
+    );
+    let approval = pending.approval_id.as_str();
+    central.approve_session_as_owner(approval).await.unwrap();
+    let id = Some(approval);
+    admitted(&admit_over_operator_socket(root, runtime, session_id, harness, id).await)
 }
 
 fn wake_to_self(caller: &str, machine: &workspace_ids::MachineId) -> WakeSendArguments {
@@ -355,11 +389,27 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
         ))
     );
 
-    // Act: admit both chats through `host.sock`.
-    let claude =
-        admitted(&admit_over_operator_socket(&root, &runtime, CLAUDE_CHAT, "claude").await);
-    let cursor =
-        admitted(&admit_over_operator_socket(&root, &runtime, CURSOR_CHAT, "cursor").await);
+    // An admit without the owner's approval only raises it: the chat stays unadmitted.
+    central.seat_owner_for_session_approvals().await.unwrap();
+    let raised = admit_over_operator_socket(&root, &runtime, CLAUDE_CHAT, "claude", None).await;
+    let raised = raised.pending_session_admission().unwrap().clone();
+    assert_eq!(token_files(&root), 0);
+    assert_eq!(
+        unproven
+            .wake_send(wake_to_self(CLAUDE_CHAT, &machine))
+            .await
+            .unwrap(),
+        WakeToolResult::Refused(WakeToolRefusal::SessionNotAdmitted)
+    );
+    // An unapproved approval id registers nothing.
+    let id = Some(raised.approval_id.as_str());
+    let unapproved = admit_over_operator_socket(&root, &runtime, CLAUDE_CHAT, "claude", id).await;
+    assert_eq!(unapproved.classification(), TerminalClassification::Failed);
+    assert_eq!(token_files(&root), 0);
+
+    // Act: admit both chats through `host.sock` with their owner's approval.
+    let claude = admit_with_owner_approval(&central, &root, &runtime, CLAUDE_CHAT, "claude").await;
+    let cursor = admit_with_owner_approval(&central, &root, &runtime, CURSOR_CHAT, "cursor").await;
 
     // Assert: each chat reaches Central with its own bearer token.
     assert!(!claude.already_admitted && !cursor.already_admitted);
@@ -450,7 +500,8 @@ async fn direct_chats_admitted_over_the_operator_socket_reach_central_and_surviv
     // Re-admission confirms the stored credential without Central.
     drop(cursor_client);
     central.close().await.unwrap();
-    let again = admitted(&admit_over_operator_socket(&root, &runtime, CURSOR_CHAT, "cursor").await);
+    let again =
+        admitted(&admit_over_operator_socket(&root, &runtime, CURSOR_CHAT, "cursor", None).await);
     assert!(again.already_admitted);
     assert_eq!(again.central_session_id, cursor.central_session_id);
     runtime.shutdown().await.unwrap();
@@ -499,8 +550,9 @@ async fn cold_offline_startup_reloads_persisted_tokens_and_confirms_without_conn
     .unwrap();
     let runtime =
         start_host_with_providers(&root, Some(online_startup), clock.clone(), vec![cursor]).await;
+    central.seat_owner_for_session_approvals().await.unwrap();
     let admitted_cursor =
-        admitted(&admit_over_operator_socket(&root, &runtime, CURSOR_CHAT, "cursor").await);
+        admit_with_owner_approval(&central, &root, &runtime, CURSOR_CHAT, "cursor").await;
     runtime.shutdown().await.unwrap();
     central.close().await.unwrap();
 
@@ -525,8 +577,9 @@ async fn cold_offline_startup_reloads_persisted_tokens_and_confirms_without_conn
         impersonated.to_string().contains("authenticationRequired"),
         "cold offline startup must reload bearer requirement: {impersonated}"
     );
-    let confirmed =
-        admitted(&admit_over_operator_socket(&root, &offline_runtime, CURSOR_CHAT, "cursor").await);
+    let confirmed = admitted(
+        &admit_over_operator_socket(&root, &offline_runtime, CURSOR_CHAT, "cursor", None).await,
+    );
     assert!(confirmed.already_admitted);
     assert_eq!(
         confirmed.central_session_id,

@@ -258,6 +258,13 @@ pub(super) async fn start_message_services(
             .iter()
             .map(Arc::downgrade)
             .collect();
+    // Every runtime shares one ledger (see `compose_provider_cache_warms`), so a
+    // session's self-toggle names the model its owner confirmed.
+    let toggle_models = inventories
+        .provider_cache_warms
+        .first()
+        .map(|warm| warm.model_ledger())
+        .unwrap_or_default();
     let keep_warm = KeepWarmCoordinator::new(system.central_calls(), proof_provider, clock.clone())
         .with_change_hook(Arc::new(move |notice| {
             for weak in &warm_hooks {
@@ -265,6 +272,12 @@ pub(super) async fn start_message_services(
                     warm.notify_policy_changed(notice);
                 }
             }
+        }))
+        .with_session_model_source(Arc::new(move |caller| {
+            toggle_models
+                .model_for_local_session(caller.address().session_id.as_str())
+                .as_ref()
+                .and_then(crate::provider_cache_warm::wire_model)
         }));
     if let Some(store) = provider_store_for_warm {
         let runtime_client =

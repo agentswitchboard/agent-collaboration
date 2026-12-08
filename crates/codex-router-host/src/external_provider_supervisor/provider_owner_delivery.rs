@@ -18,6 +18,7 @@ use crate::{
         NoticePlacement, NoticeRun, NoticeWriterTake, notice_waits_for_session,
     },
 };
+use acp_client_runtime::session_owner_task::SubmissionFence;
 use collaboration_contracts::AttemptEvidenceSink;
 use collaboration_protocol::MessageDelivery;
 use provider_session_machines::harness_lifecycle::TransportRun;
@@ -44,6 +45,16 @@ enum DeliveryAdmission {
     QueueOnRun(SessionQueuePlan),
     Warm(WarmRun),
     Notice(NoticeRun),
+}
+
+/// An early refusal of a warm prompt, before the owner's own check when it takes
+/// the prompt from its mailbox: its fence tripped, or the owner (read from its
+/// own snapshot) no longer confirms the model the prompt was authorized for.
+fn warm_refused_by(
+    warm: &SubmissionFence,
+    snapshot: &provider_session_machines::session_owner::SessionSnapshot,
+) -> bool {
+    warm.cancelled.is_cancelled() || !warm.model.admits(snapshot.confirmed_model())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -154,11 +165,14 @@ impl ExternalProviderSupervisor {
             .await
     }
 
+    /// A warm prompt, admitted only while `fence` is uncancelled and the session's
+    /// owner still confirms the model `model` authorized.
     pub(crate) async fn submit_warm_owner_prompt(
         &self,
         request: ProviderPromptContentsRequest,
         run: WarmRun,
         fence: tokio_util::sync::CancellationToken,
+        model: collaboration_runtime::provider_cache_warm::WarmModelFence,
     ) -> Result<crate::session_owner_calls::InputAcceptance, Box<super::ConversationOperationFailure>>
     {
         self.submit_owner_delivery_with_notice(
@@ -167,7 +181,10 @@ impl ExternalProviderSupervisor {
             None,
             None,
             None,
-            Some(fence),
+            Some(SubmissionFence {
+                cancelled: fence,
+                model,
+            }),
         )
         .await
         .or_else(|error| error.into_answer().map_err(Box::new))
@@ -221,7 +238,7 @@ impl ExternalProviderSupervisor {
         evidence: Option<(&dyn AttemptEvidenceSink, ProviderDeliveryEvidence)>,
         notice: Option<NoticeWriterTake>,
         on_handoff: Option<&(dyn Fn() + Send + Sync)>,
-        warm_fence: Option<tokio_util::sync::CancellationToken>,
+        warm: Option<SubmissionFence>,
     ) -> Result<crate::session_owner_calls::InputAcceptance, ObservedRunSubmissionError> {
         use crate::session_owner_calls::InputAcceptance;
 
@@ -290,9 +307,9 @@ impl ExternalProviderSupervisor {
         if let DeliveryAdmission::Warm(run) = admission
             && (snapshot.owner != run.owner
                 || generation != run.generation
-                || warm_fence
+                || warm
                     .as_ref()
-                    .is_some_and(tokio_util::sync::CancellationToken::is_cancelled))
+                    .is_some_and(|warm| warm_refused_by(warm, &snapshot)))
         {
             return Ok(InputAcceptance::Unsent { reason: None });
         }
@@ -427,9 +444,9 @@ impl ExternalProviderSupervisor {
                     ),
                     snapshot: None,
                 })
-            } else if warm_fence
+            } else if warm
                 .as_ref()
-                .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+                .is_some_and(|warm| warm_refused_by(warm, &owner.snapshots().borrow()))
                 || (can_queue
                     && owner
                         .defer_queued_admission(
@@ -469,7 +486,7 @@ impl ExternalProviderSupervisor {
                         command,
                         writer,
                         cold_restore,
-                        warm_fence,
+                        warm,
                     )
                     .await
             };

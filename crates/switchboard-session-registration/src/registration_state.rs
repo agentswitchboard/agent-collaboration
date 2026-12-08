@@ -60,6 +60,9 @@ impl RegistrationFailure {
             Self::Refused(Refusal::WorkspaceCollaborationRequired {}) => {
                 "the delegate workspace requires bilateral collaboration with its parent workspace"
             }
+            Self::Refused(Refusal::AdmissionApprovalNotUsable {}) => {
+                "the session admission approval is not approved, already used, expired, or for another chat"
+            }
             Self::Store => "the Mac could not save the session registration",
             Self::PossiblySent => {
                 "Central may have received the session registration; the session is unavailable"

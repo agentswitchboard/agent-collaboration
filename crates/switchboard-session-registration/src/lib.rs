@@ -39,6 +39,7 @@ mod approval_session_record;
 #[path = "provider_registration_calls.rs"]
 mod calls;
 pub mod create_admission_policy;
+mod full_access_approval;
 mod interactive_session_admission;
 mod interactive_session_credentials;
 #[path = "provider_live_save_resolution.rs"]
@@ -49,18 +50,22 @@ mod recovery;
 mod registration_state;
 mod remote_create_registration;
 mod remote_create_submit;
+mod session_approval_status;
 mod wake_link_refusal;
 mod wake_session_proof;
 
 pub use approval_session_record::ApprovalSessionRecord;
+pub use full_access_approval::{FullAccessApprovalRefusal, FullAccessRequest};
 pub use interactive_session_admission::{
     AdmittedSessionSummary, BearerAdoption, BearerFileRefusal, BearerReloadReport,
     BearerlessCallsEnded, InteractiveAdmission, InteractiveAdmissionInput,
-    InteractiveAdmissionRefusal, InteractiveSessionAdmissionService, InteractiveSessionBearers,
+    InteractiveAdmissionOutcome, InteractiveAdmissionRefusal, InteractiveSessionAdmissionService,
+    InteractiveSessionBearers, PendingSessionAdmissionSummary,
 };
 pub use interactive_session_credentials::{
-    AdmittedInteractiveSession, InteractiveAdmissionDisposition, InteractiveAdmissionFailure,
-    InteractiveAdmissionRequest, InteractiveHarness, InteractiveSessionCredentials,
+    AdmissionApprovalRefused, AdmittedInteractiveSession, InteractiveAdmissionDisposition,
+    InteractiveAdmissionFailure, InteractiveAdmissionRequest, InteractiveAdmissionStep,
+    InteractiveHarness, InteractiveSessionCredentials, PendingInteractiveAdmission,
     StoredInteractiveSessions, UnknownInteractiveHarness,
 };
 use local_approval_records::LocalApprovalRecordCache;
@@ -70,6 +75,10 @@ pub use remote_create_registration::{
     LookupRemoteCreateRuntime, RemoteCreateRefusal, RemoteCreateRuntimeTarget,
     RunAdmittedRemoteCreate, remote_create_execution_failed, remote_create_executor,
     remote_create_full_access_forbidden,
+};
+pub use session_approval_status::{
+    FullAccessApprovalInput, FullAccessTargetInput, SessionApprovalAction,
+    SessionApprovalCallRefusal, SessionApprovalStanding, SessionApprovalSummary,
 };
 pub use wake_session_proof::WakeSessionProof;
 
@@ -238,6 +247,25 @@ impl ProviderSessionRegistration {
         self.admit_exact_start(request, authority)
     }
 
+    /// Use the approved full-access approval once at Central for `request`,
+    /// executing in `workspace_id` (D119, P1).
+    pub async fn consume_full_access(
+        &self,
+        approval_id: &workspace_ids::SessionApprovalId,
+        workspace_id: &workspace_ids::WorkspaceId,
+        request: FullAccessRequest<'_>,
+    ) -> Result<(), FullAccessApprovalRefusal> {
+        let deadline = self.clock.monotonic_now().after(CALL_BUDGET);
+        full_access_approval::consume_full_access(
+            &self.calls,
+            deadline,
+            approval_id,
+            workspace_id,
+            request,
+        )
+        .await
+    }
+
     pub async fn prepare_start(
         &self,
         admitted: AdmittedProviderStart,
@@ -279,24 +307,30 @@ impl ProviderSessionRegistration {
                 .map_err(|_| RegistrationFailure::Store)?,
             workspace_id: workspace,
         };
+        let registration_creator = match (&creator, &session_kind) {
+            (SessionCreator::RouterOperator {}, _)
+            | (SessionCreator::CentralGrant { .. }, StoredSessionKind::Ordinary {}) => {
+                ProviderRegistrationCreator::RouterOperator
+            }
+            (SessionCreator::Session { session_id, .. }, _) => {
+                ProviderRegistrationCreator::Session {
+                    central_session_id: session_id.clone(),
+                }
+            }
+            (SessionCreator::CentralGrant { .. }, StoredSessionKind::Delegate { parent }) => {
+                ProviderRegistrationCreator::Session {
+                    central_session_id: parent.clone(),
+                }
+            }
+            // Only a directly opened chat is admitted by approval; a
+            // Host-launched provider session never registers that way.
+            (SessionCreator::SessionAdmissionApproval { .. }, _) => {
+                return Err(RegistrationFailure::Authority);
+            }
+        };
         let launch = ProviderRegistrationLaunch {
             agent_program,
-            creator: match (&creator, &session_kind) {
-                (SessionCreator::RouterOperator {}, _)
-                | (SessionCreator::CentralGrant { .. }, StoredSessionKind::Ordinary {}) => {
-                    ProviderRegistrationCreator::RouterOperator
-                }
-                (SessionCreator::Session { session_id, .. }, _) => {
-                    ProviderRegistrationCreator::Session {
-                        central_session_id: session_id.clone(),
-                    }
-                }
-                (SessionCreator::CentralGrant { .. }, StoredSessionKind::Delegate { parent }) => {
-                    ProviderRegistrationCreator::Session {
-                        central_session_id: parent.clone(),
-                    }
-                }
-            },
+            creator: registration_creator,
             session_kind,
         };
         Ok((
@@ -522,6 +556,12 @@ pub struct PreparedRegistration {
 }
 
 impl PreparedRegistration {
+    /// The workspace this start registers and runs in.
+    #[must_use]
+    pub fn workspace_id(&self) -> &workspace_ids::WorkspaceId {
+        &self.attachment.workspace_id
+    }
+
     pub fn with_record(
         self,
         record: impl FnOnce(SessionRef, i64) -> ProviderSessionRecord + Send + 'static,

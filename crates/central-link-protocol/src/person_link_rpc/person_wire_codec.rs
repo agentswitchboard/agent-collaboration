@@ -55,7 +55,7 @@ macro_rules! person_wire_record {
         }
     };
 }
-pub(super) use person_wire_record;
+pub(crate) use person_wire_record;
 
 macro_rules! person_wire_union {
     (
@@ -132,4 +132,4 @@ macro_rules! person_wire_union {
         }
     };
 }
-pub(super) use person_wire_union;
+pub(crate) use person_wire_union;

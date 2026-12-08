@@ -5,6 +5,8 @@ use central_engine_test_support::sqlite::{database, key};
 use fleet_identity_protocol::OrganizationId;
 use sqlx::{Sqlite, SqliteConnection};
 
+#[path = "keep_warm_amendment_service_test.rs"]
+mod amendment;
 #[path = "keep_warm_chronology_test.rs"]
 mod chronology;
 
@@ -75,6 +77,7 @@ fn subject(harness: HarnessKind) -> KeepWarmSubject {
         machine: key(3).parse().unwrap(),
         session: key(4).try_into().unwrap(),
         harness,
+        model: None,
     }
 }
 
@@ -92,6 +95,7 @@ async fn set(
             KeepWarmChange {
                 scope,
                 harness,
+                model: None,
                 policy,
             },
             &mut Context {
@@ -141,7 +145,11 @@ async fn setting_twice_keeps_the_override_id_and_creation_time() {
     assert_eq!(second.policy, KeepWarmPolicy::Disabled);
     let mut tx = lent(&mut connection);
     let stored = KeepWarmRepository { tx: &mut tx }
-        .find(&machine, &HarnessKind::Claude)
+        .find(KeepWarmKey {
+            scope: &machine,
+            harness: &HarnessKind::Claude,
+            model: None,
+        })
         .await
         .unwrap();
     assert_eq!(stored, Some(second));
@@ -154,7 +162,7 @@ async fn the_narrowest_stored_override_wins_and_clearing_it_falls_back() {
     let claude = subject(HarnessKind::Claude);
     let default = resolve(&mut connection, &claude).await;
     assert_eq!(default.source, KeepWarmSource::CompiledDefault);
-    assert_eq!(default.policy, warm(55, 8));
+    assert_eq!(default.policy, warm(55, 4));
 
     set(
         &mut connection,
@@ -200,18 +208,19 @@ async fn the_narrowest_stored_override_wins_and_clearing_it_falls_back() {
         resolved.source,
         KeepWarmSource::Override {
             scope: session_off.scope.clone(),
-            override_id: session_off.override_id.clone()
+            override_id: session_off.override_id.clone(),
+            model: None,
         }
     );
 
     let mut tx = lent(&mut connection);
     let mut service = KeepWarmService::in_transaction(&mut tx);
     let cleared = service
-        .clear_override(&session_off.scope, &HarnessKind::Claude)
+        .clear_override(&session_off.scope, &HarnessKind::Claude, None)
         .await
         .unwrap();
     let again = service
-        .clear_override(&session_off.scope, &HarnessKind::Claude)
+        .clear_override(&session_off.scope, &HarnessKind::Claude, None)
         .await
         .unwrap();
     assert_eq!(
@@ -283,6 +292,7 @@ async fn another_organization_and_a_non_v7_id_change_nothing() {
     let foreign = KeepWarmChange {
         scope: KeepWarmScope::Organization(other.clone()),
         harness: HarnessKind::Claude,
+        model: None,
         policy: KeepWarmPolicy::Disabled,
     };
     assert_eq!(
@@ -306,6 +316,7 @@ async fn another_organization_and_a_non_v7_id_change_nothing() {
     let local = KeepWarmChange {
         scope: subject(HarnessKind::Claude).scope(KeepWarmScopeKind::Machine),
         harness: HarnessKind::Claude,
+        model: None,
         policy: KeepWarmPolicy::Disabled,
     };
     assert_eq!(

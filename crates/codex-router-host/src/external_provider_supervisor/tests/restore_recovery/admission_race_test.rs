@@ -233,5 +233,6 @@ pub(super) fn create_request(
         }),
         work_roots: vec![],
         target_machine_id: None,
+        full_access_approval_id: None,
     }
 }

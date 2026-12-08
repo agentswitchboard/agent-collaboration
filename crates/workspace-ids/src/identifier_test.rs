@@ -62,6 +62,11 @@ fn membership_and_join_request_ids_require_canonical_uuid_v7() {
 }
 
 #[test]
+fn session_approval_id_requires_canonical_uuid_v7() {
+    assert_canonical_approval_id::<super::SessionApprovalId>("SessionApprovalId");
+}
+
+#[test]
 fn bot_session_id_requires_canonical_uuid_v7() {
     assert_canonical_approval_id::<BotSessionId>("BotSessionId");
 }

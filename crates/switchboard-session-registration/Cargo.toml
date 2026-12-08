@@ -11,6 +11,7 @@ test-support = []
 
 [dependencies]
 central-link-protocol.workspace = true
+chrono.workspace = true
 codex-router-secret-store = { path = "../codex-router-secret-store", version = "0.1.4" }
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
 fleet-identity-protocol = { path = "../fleet-identity-protocol", version = "0.1.156" }
@@ -23,6 +24,7 @@ switchboard-session-store.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 tokio-util.workspace = true
+uuid.workspace = true
 workspace-ids.workspace = true
 
 [lints]

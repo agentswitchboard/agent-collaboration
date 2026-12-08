@@ -5,8 +5,12 @@ use super::super::{
     LastLiveTurn, OwnerInput, RunAttempt, SessionGeneration, SessionLifecycle, SessionPublication,
     SessionTurn,
 };
-use super::{OwnerAddress, OwnerIncarnation, PermissionModeReason, RestoreResult, SettingEvidence};
+use super::{
+    ObservedSetting, OwnerAddress, OwnerIncarnation, PermissionModeReason, RestoreResult,
+    SettingEvidence,
+};
 use crate::session_lifecycle_machine::LoadAttempt;
+use crate::session_setting_machine::SettingValueId;
 use crate::{ProviderSettingKind, ProviderSettingsCatalog};
 use session_event_model::{
     CapabilityReport, SessionEvent, SessionSettings, SessionState, SkillView,
@@ -80,6 +84,49 @@ impl SessionSnapshot {
                 session_event_model::TurnOutcome::Ended { .. }
             ))
         .then_some(ended)
+    }
+
+    /// The model this owner confirms (or last confirmed): the model the session runs.
+    #[must_use]
+    pub fn confirmed_model(&self) -> Option<&SettingValueId> {
+        confirmed_model(&self.settings)
+    }
+}
+
+/// The model these owner settings confirm, or last confirmed.
+#[must_use]
+pub fn confirmed_model(
+    settings: &BTreeMap<ProviderSettingKind, SettingEvidence>,
+) -> Option<&SettingValueId> {
+    settings
+        .get(&ProviderSettingKind::Model)
+        .and_then(|evidence| match &evidence.value {
+            ObservedSetting::Confirmed(value) | ObservedSetting::LastConfirmed(value) => {
+                Some(value)
+            }
+            ObservedSetting::Unknown => None,
+        })
+}
+
+/// The model a submission was authorized for. The owner admits it only while
+/// it still confirms that model, checked when the owner takes the submission
+/// from its mailbox.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ModelAuthorization {
+    /// Decided without regard to the model (warming on a local cadence).
+    AnyModel,
+    /// Authorized for this model (`None`: no model was known).
+    Authorized(Option<SettingValueId>),
+}
+
+impl ModelAuthorization {
+    /// Whether an owner confirming `confirmed` may admit the submission.
+    #[must_use]
+    pub fn admits(&self, confirmed: Option<&SettingValueId>) -> bool {
+        match self {
+            Self::AnyModel => true,
+            Self::Authorized(authorized) => authorized.as_ref() == confirmed,
+        }
     }
 }
 

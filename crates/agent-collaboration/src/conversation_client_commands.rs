@@ -247,6 +247,7 @@ pub(super) fn run_create(args: CreateArguments) -> i32 {
             created_by: creator,
             approver,
             root_message_id,
+            full_access_approval_id: None,
         };
         let validated = if args.target_machine_id.is_some() {
             ConversationClient::validate_remote_create_input(&request, &creator_service_id, timeout)
@@ -430,6 +431,7 @@ pub(super) fn run_new_prompt(args: PromptArguments) -> i32 {
             fast: args.fast,
             fork: None,
             root_message_id,
+            full_access_approval_id: None,
         };
         let timeout = Duration::from_secs(args.timeout_seconds);
         if let Err(error) = ConversationClient::validate_create_input(&create, timeout) {

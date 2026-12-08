@@ -506,6 +506,7 @@ async fn parent_ended_before_target_register_fences_in_flight_remote_create_gran
                     }),
                     work_roots: Vec::new(),
                     target_machine_id: Some(mac_b_machine_id),
+                    full_access_approval_id: None,
                 },
                 parent_creator,
                 None,

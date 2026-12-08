@@ -71,6 +71,7 @@ where
                                     }
                                     apply_keep_warm_command(
                                         loan,
+                                        &session_id,
                                         operation,
                                         time,
                                         inputs.ids.as_ref(),
@@ -78,15 +79,17 @@ where
                                     .await
                                     .map_err(SessionApplyFailure::Store)
                                 }
-                                KeepWarmCallRequest::ResolveForRegisteredSession { session_id } => {
-                                    apply_keep_warm_for_registered_session(
-                                        loan,
-                                        machine.machine_id(),
-                                        session_id,
-                                    )
-                                    .await
-                                    .map_err(SessionApplyFailure::Store)
-                                }
+                                KeepWarmCallRequest::ResolveForRegisteredSession {
+                                    session_id,
+                                    model,
+                                } => apply_keep_warm_for_registered_session(
+                                    loan,
+                                    machine.machine_id(),
+                                    session_id,
+                                    model,
+                                )
+                                .await
+                                .map_err(SessionApplyFailure::Store),
                             }
                         })
                         .await

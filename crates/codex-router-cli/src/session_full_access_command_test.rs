@@ -1,0 +1,199 @@
+//! `codex-router session request-full-access` (D119 P1, D122): it raises
+//! exactly the named create or elevation through the Host, prints the owner's
+//! Switchboard link, and with `--wait` reports the decision without ever
+//! using the approval itself.
+use codex_router_host::{
+    FullAccessTargetRequest, OperatorRequest, SessionApprovalAction, SessionApprovalStanding,
+};
+
+use super::{FullAccessRequestArguments, run_request_full_access};
+use crate::session_command_contract::SessionCommandError;
+use crate::session_test_host::{
+    APPROVAL, WORKSPACE, answer_approval, approval, manual_clock, serve_script, with_clock_driven,
+};
+
+const FULL_ACCESS: SessionApprovalAction = SessionApprovalAction::SessionFullAccess;
+const CENTRAL_SESSION: &str = "019f0000-0000-7000-8000-000000000b01";
+
+fn parse(raw: &[&str]) -> Result<Option<FullAccessRequestArguments>, SessionCommandError> {
+    FullAccessRequestArguments::parse(raw.iter().map(|flag| (*flag).to_owned()).collect())
+}
+
+fn create_arguments(wait: bool, root: &std::path::Path) -> FullAccessRequestArguments {
+    FullAccessRequestArguments {
+        workspace_id: WORKSPACE.to_owned(),
+        harness: "claude".to_owned(),
+        target: FullAccessTargetRequest::Create {
+            operation_id: "create-op-1".to_owned(),
+        },
+        note: None,
+        wait,
+        router_root: Some(root.to_owned()),
+        json: false,
+    }
+}
+
+#[test]
+fn it_parses_one_create_or_one_elevation_and_nothing_else() {
+    let create = parse(&[
+        "--workspace",
+        WORKSPACE,
+        "--create",
+        "create-op-1",
+        "--wait",
+    ])
+    .unwrap()
+    .expect("a full-access request");
+    assert_eq!(
+        create.target,
+        FullAccessTargetRequest::Create {
+            operation_id: "create-op-1".to_owned()
+        }
+    );
+    assert_eq!(create.harness, "claude");
+    assert!(create.wait);
+    let elevate = parse(&[
+        "--workspace",
+        WORKSPACE,
+        "--elevate",
+        CENTRAL_SESSION,
+        "--session",
+        "chat-1",
+        "--note",
+        "release",
+    ])
+    .unwrap()
+    .expect("a full-access request");
+    assert!(parse(&["--help"]).unwrap().is_none());
+    assert_eq!(
+        elevate.target,
+        FullAccessTargetRequest::Elevate {
+            central_session_id: CENTRAL_SESSION.to_owned(),
+            session_id: "chat-1".to_owned(),
+        }
+    );
+    assert_eq!(elevate.note.as_deref(), Some("release"));
+    for refused in [
+        &["--create", "create-op-1"][..],
+        &["--workspace", WORKSPACE][..],
+        &["--workspace", WORKSPACE, "--elevate", CENTRAL_SESSION][..],
+        &[
+            "--workspace",
+            WORKSPACE,
+            "--create",
+            "op",
+            "--elevate",
+            CENTRAL_SESSION,
+            "--session",
+            "chat-1",
+        ][..],
+        &[
+            "--workspace",
+            WORKSPACE,
+            "--create",
+            "op",
+            "--session",
+            "chat-1",
+        ][..],
+        &["--workspace", WORKSPACE, "--create", "op", "--bogus"][..],
+    ] {
+        assert!(
+            matches!(parse(refused), Err(SessionCommandError::Usage(_))),
+            "{refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_request_prints_the_owners_link_and_the_id_to_pass() {
+    let root = tempfile::Builder::new()
+        .prefix("full-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let server = serve_script(
+        root.path(),
+        vec![answer_approval(approval(
+            FULL_ACCESS,
+            SessionApprovalStanding::Pending,
+        ))],
+    );
+    let mut stdout = Vec::new();
+    run_request_full_access(
+        create_arguments(false, root.path()),
+        &manual_clock(),
+        &mut stdout,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        server.await.unwrap(),
+        vec![OperatorRequest::RequestFullAccess {
+            workspace_id: WORKSPACE.to_owned(),
+            harness: "claude".to_owned(),
+            target: FullAccessTargetRequest::Create {
+                operation_id: "create-op-1".to_owned(),
+            },
+            note: None,
+        }]
+    );
+    let printed = String::from_utf8(stdout).unwrap();
+    assert!(
+        printed.contains(&format!(
+            "  approve in Switchboard: https://auth.getagentswitchboard.com/approvals/{APPROVAL}\n"
+        )),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!(
+            "pass fullAccessApprovalId {APPROVAL} on that exact conversation_create"
+        )),
+        "{printed}"
+    );
+}
+
+#[tokio::test]
+async fn wait_reports_approval_or_refuses_a_decline_without_using_it() {
+    for (decision, approved) in [
+        (SessionApprovalStanding::Approved, true),
+        (SessionApprovalStanding::Declined, false),
+        (SessionApprovalStanding::Expired, false),
+    ] {
+        let root = tempfile::Builder::new()
+            .prefix("full-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let server = serve_script(
+            root.path(),
+            vec![
+                answer_approval(approval(FULL_ACCESS, SessionApprovalStanding::Pending)),
+                answer_approval(approval(FULL_ACCESS, SessionApprovalStanding::Pending)),
+                answer_approval(approval(FULL_ACCESS, decision)),
+            ],
+        );
+        let clock = manual_clock();
+        let mut stdout = Vec::new();
+        let answered = with_clock_driven(
+            &clock,
+            run_request_full_access(create_arguments(true, root.path()), &clock, &mut stdout),
+        )
+        .await;
+        let received = server.await.unwrap();
+        // One raise, then only reads: the CLI never uses the approval.
+        assert!(matches!(
+            received[0],
+            OperatorRequest::RequestFullAccess { .. }
+        ));
+        assert!(received[1..].iter().all(|request| matches!(
+            request,
+            OperatorRequest::CheckSessionApproval { approval_id } if approval_id == APPROVAL
+        )));
+        assert_eq!(received.len(), 3);
+        let printed = String::from_utf8(stdout).unwrap();
+        assert_eq!(answered.is_ok(), approved, "{decision:?}");
+        assert_eq!(
+            printed.contains(&format!("Approved. Pass fullAccessApprovalId {APPROVAL}")),
+            approved,
+            "{printed}"
+        );
+    }
+}

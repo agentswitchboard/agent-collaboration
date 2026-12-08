@@ -254,6 +254,7 @@ fn build_local_create_request(
         }),
         work_roots,
         target_machine_id: None,
+        full_access_approval_id: None,
     })
 }
 

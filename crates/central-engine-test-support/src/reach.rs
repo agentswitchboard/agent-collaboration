@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 #[path = "reach_test.rs"]
 mod tests;
 
+/// `Debug` prints every label's count: the campaign's reachability receipt.
+#[derive(Debug)]
 pub struct ReachTracker {
     counts: BTreeMap<&'static str, usize>,
 }

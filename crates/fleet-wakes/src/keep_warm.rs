@@ -1,7 +1,11 @@
 //! Central's prompt-cache keep-warm policy (initiative/D99). Each harness has a
 //! compiled default; a sparse override for the organization, one workspace, one
 //! machine or one session replaces it, and the narrowest override that covers a
-//! session wins. Resolution is pure: the store only finds the candidates.
+//! session wins. At the organization, workspace and machine a model-specific
+//! override takes precedence over that scope's harness-wide one. The session's
+//! own toggle then pauses an enabled policy, and never enables a disabled one.
+//! Resolution is pure: the store only finds the candidates.
+use crate::keep_warm_model::KeepWarmModelKey;
 use central_engine_model::EngineTime;
 use fleet_identity_protocol::{HarnessKind, OrganizationId};
 use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
@@ -11,10 +15,18 @@ pub const KEEP_WARM_EVERY_MINUTES: std::ops::RangeInclusive<u16> = 1..=1_440;
 /// How long after the last real turn warming may continue: at most a week.
 pub const KEEP_WARM_FOR_HOURS: std::ops::RangeInclusive<u16> = 1..=168;
 
-/// Claude keeps its prompt cache warm by default, as the Mac Host does today.
+/// Claude keeps its prompt cache warm by default: just inside its one-hour
+/// cache lifetime, for four hours after the last real turn.
 const CLAUDE_DEFAULT: KeepWarmCadence = KeepWarmCadence {
     every_minutes: 55,
-    for_hours: 8,
+    for_hours: 4,
+};
+
+/// Antigravity keeps its prompt cache warm by default inside its shorter
+/// cache lifetime, for four hours after the last real turn.
+const ANTIGRAVITY_DEFAULT: KeepWarmCadence = KeepWarmCadence {
+    every_minutes: 25,
+    for_hours: 4,
 };
 
 /// One warming prompt every `every_minutes` to an idle session, for
@@ -64,14 +76,15 @@ pub enum KeepWarmPolicy {
     Enabled(KeepWarmCadence),
 }
 
-/// The policy Central compiles in for each harness.
+/// The policy Central compiles in for each harness. Cursor's cache depends on
+/// the model it runs and Codex's on its provider, so both start disabled and
+/// are turned on by an owner override.
 #[must_use]
 pub fn compiled_keep_warm_default(harness: &HarnessKind) -> KeepWarmPolicy {
     match harness {
         HarnessKind::Claude => KeepWarmPolicy::Enabled(CLAUDE_DEFAULT),
-        HarnessKind::Codex | HarnessKind::Cursor | HarnessKind::Antigravity => {
-            KeepWarmPolicy::Disabled
-        }
+        HarnessKind::Antigravity => KeepWarmPolicy::Enabled(ANTIGRAVITY_DEFAULT),
+        HarnessKind::Codex | HarnessKind::Cursor => KeepWarmPolicy::Disabled,
     }
 }
 
@@ -163,19 +176,22 @@ impl std::str::FromStr for KeepWarmOverrideId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeepWarmIdRefusal;
 
-/// One stored override: a scope and harness, and the policy that replaces
-/// the broader one there.
+/// One stored override: a scope, harness and optionally one model, and the
+/// policy that replaces the broader one there. A model-specific override
+/// exists only at the organization, a workspace or a machine.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeepWarmOverride {
     pub override_id: KeepWarmOverrideId,
     pub scope: KeepWarmScope,
     pub harness: HarnessKind,
+    pub model: Option<KeepWarmModelKey>,
     pub policy: KeepWarmPolicy,
     pub created_at: EngineTime,
     pub updated_at: EngineTime,
 }
 
-/// The session a policy is resolved for, with everything it runs inside.
+/// The session a policy is resolved for, with everything it runs inside and
+/// the model it runs, when the caller knows it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeepWarmSubject {
     pub organization: OrganizationId,
@@ -183,6 +199,7 @@ pub struct KeepWarmSubject {
     pub machine: MachineId,
     pub session: CentralSessionId,
     pub harness: HarnessKind,
+    pub model: Option<KeepWarmModelKey>,
 }
 
 impl KeepWarmSubject {
@@ -199,8 +216,15 @@ impl KeepWarmSubject {
         }
     }
 
+    /// The override applies to this subject: same harness, the subject's own
+    /// entity at that scope, and either every model or the subject's model.
     fn covered_by(&self, candidate: &KeepWarmOverride) -> bool {
-        candidate.harness == self.harness && candidate.scope == self.scope(candidate.scope.kind())
+        candidate.harness == self.harness
+            && candidate.scope == self.scope(candidate.scope.kind())
+            && candidate
+                .model
+                .as_ref()
+                .is_none_or(|model| self.model.as_ref() == Some(model))
     }
 }
 
@@ -211,77 +235,113 @@ pub enum KeepWarmSource {
     Override {
         scope: KeepWarmScope,
         override_id: KeepWarmOverrideId,
+        model: Option<KeepWarmModelKey>,
+    },
+    /// The session turned itself off. `inherited` is the cadence the owner's
+    /// policy or the compiled default gives it, which turning on restores.
+    SessionToggleOff {
+        inherited: KeepWarmCadence,
     },
 }
 
-/// The policy that applies to one session, and why.
+/// The policy that applies to one session, why, and the session's own toggle.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EffectiveKeepWarm {
     pub policy: KeepWarmPolicy,
     pub source: KeepWarmSource,
+    pub session_toggle_enabled: bool,
 }
 
-/// Two overrides claim the same scope and harness, which the store's unique
-/// key forbids: the candidates are corrupt.
+/// Two overrides claim the same scope, harness and model, which the store's
+/// unique keys forbid: the candidates are corrupt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KeepWarmConflict(pub KeepWarmScopeKind);
+pub struct KeepWarmConflict {
+    pub scope: KeepWarmScopeKind,
+    pub model_specific: bool,
+}
 
-/// The narrowest override covering the subject, or its harness's compiled
-/// default. Candidates for another harness or another entity are ignored.
+/// The policy the owner's overrides or the compiled default give the subject,
+/// then capped by the session's own toggle: a session turned off is disabled
+/// whatever it inherits, and a session turned on gets exactly what it inherits.
 pub fn resolve_keep_warm(
     subject: &KeepWarmSubject,
     candidates: &[KeepWarmOverride],
+    session_toggle_enabled: bool,
 ) -> Result<EffectiveKeepWarm, KeepWarmConflict> {
-    let mut covering = CoveringOverrides::default();
-    for candidate in candidates
-        .iter()
-        .filter(|candidate| subject.covered_by(candidate))
-    {
-        let kind = candidate.scope.kind();
-        if covering.slot(kind).replace(candidate).is_some() {
-            return Err(KeepWarmConflict(kind));
-        }
-    }
-    Ok(match covering.narrowest() {
-        Some(chosen) => EffectiveKeepWarm {
-            policy: chosen.policy,
-            source: KeepWarmSource::Override {
-                scope: chosen.scope.clone(),
-                override_id: chosen.override_id.clone(),
-            },
+    let (inherited, source) = resolve_inherited(subject, candidates)?;
+    Ok(match (inherited, session_toggle_enabled) {
+        (KeepWarmPolicy::Enabled(cadence), false) => EffectiveKeepWarm {
+            policy: KeepWarmPolicy::Disabled,
+            source: KeepWarmSource::SessionToggleOff { inherited: cadence },
+            session_toggle_enabled,
         },
-        None => EffectiveKeepWarm {
-            policy: compiled_keep_warm_default(&subject.harness),
-            source: KeepWarmSource::CompiledDefault,
+        (KeepWarmPolicy::Enabled(_) | KeepWarmPolicy::Disabled, _) => EffectiveKeepWarm {
+            policy: inherited,
+            source,
+            session_toggle_enabled,
         },
     })
 }
 
-/// The one override covering a subject at each scope width, if any.
-#[derive(Default)]
-struct CoveringOverrides<'a> {
-    organization: Option<&'a KeepWarmOverride>,
-    workspace: Option<&'a KeepWarmOverride>,
-    machine: Option<&'a KeepWarmOverride>,
-    session: Option<&'a KeepWarmOverride>,
-}
-
-impl<'a> CoveringOverrides<'a> {
-    fn slot(&mut self, kind: KeepWarmScopeKind) -> &mut Option<&'a KeepWarmOverride> {
-        match kind {
-            KeepWarmScopeKind::Organization => &mut self.organization,
-            KeepWarmScopeKind::Workspace => &mut self.workspace,
-            KeepWarmScopeKind::Machine => &mut self.machine,
-            KeepWarmScopeKind::Session => &mut self.session,
+/// The narrowest override covering the subject, or its harness's compiled
+/// default. Candidates for another harness, entity or model are ignored.
+fn resolve_inherited(
+    subject: &KeepWarmSubject,
+    candidates: &[KeepWarmOverride],
+) -> Result<(KeepWarmPolicy, KeepWarmSource), KeepWarmConflict> {
+    let mut covering: [Option<&KeepWarmOverride>; PRECEDENCE_SLOTS] = [None; PRECEDENCE_SLOTS];
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| subject.covered_by(candidate))
+    {
+        // `precedence` ranks every scope width below PRECEDENCE_SLOTS.
+        if let Some(slot) = covering.get_mut(precedence(candidate))
+            && slot.replace(candidate).is_some()
+        {
+            return Err(KeepWarmConflict {
+                scope: candidate.scope.kind(),
+                model_specific: candidate.model.is_some(),
+            });
         }
     }
+    Ok(match covering.into_iter().flatten().next() {
+        Some(chosen) => (
+            chosen.policy,
+            KeepWarmSource::Override {
+                scope: chosen.scope.clone(),
+                override_id: chosen.override_id.clone(),
+                model: chosen.model.clone(),
+            },
+        ),
+        None => (
+            compiled_keep_warm_default(&subject.harness),
+            KeepWarmSource::CompiledDefault,
+        ),
+    })
+}
 
-    fn narrowest(self) -> Option<&'a KeepWarmOverride> {
-        self.session
-            .or(self.machine)
-            .or(self.workspace)
-            .or(self.organization)
-    }
+/// One slot per scope width, model-specific and harness-wide.
+const PRECEDENCE_SLOTS: usize = 8;
+
+/// Where an override ranks, narrowest first: session, then machine (model),
+/// machine, workspace (model), workspace, organization (model), organization.
+fn precedence(candidate: &KeepWarmOverride) -> usize {
+    let width = match candidate.scope.kind() {
+        KeepWarmScopeKind::Session => 0,
+        KeepWarmScopeKind::Machine => 1,
+        KeepWarmScopeKind::Workspace => 2,
+        KeepWarmScopeKind::Organization => 3,
+    };
+    width * 2 + usize::from(candidate.model.is_none())
+}
+
+/// One session's own keep-warm switch as stored. A session with no row is on.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeepWarmSessionToggle {
+    pub session: CentralSessionId,
+    pub enabled: bool,
+    pub created_at: EngineTime,
+    pub updated_at: EngineTime,
 }
 
 #[cfg(test)]

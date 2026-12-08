@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT approved_by_person_id\nFROM login_machine_approvals\nWHERE approval_id = ?1 AND machine_id = ?2 AND state = 'enrolled'\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "approved_by_person_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "login_machine_approvals",
+            "name": "approved_by_person_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6ef5029a08f83e1bd526c597f4423e333aaf2decd4c776ef9a3706a27b0d14de"
+}

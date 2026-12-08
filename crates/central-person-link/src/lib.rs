@@ -76,7 +76,7 @@ use central_link_protocol::{
     owner_decision_rpc::OwnerDecisionRequest,
     person_link_rpc::{
         CreateOrganizationWorkspace, ListOrganizationMachines, ListOrganizationWorkspaces,
-        LookupOrganizationWorkspace, ReadOrganizationChangeRecords,
+        LookupOrganizationWorkspace, PersonSessionApprovalOp, ReadOrganizationChangeRecords,
         RevokeOrganizationMachineEnrollment, SetMachineWorkspaceAllowance,
         UpdateOrgWorkspaceSettings, WorkspaceJoinRequestOp, WorkspaceMembershipRequest,
     },
@@ -140,6 +140,10 @@ pub enum PersonFrame {
     UpdateOrgWorkspaceSettings {
         correlation: CorrelationId,
         request: Envelope<OrganizationId, UpdateOrgWorkspaceSettings>,
+    },
+    PersonSessionApproval {
+        correlation: CorrelationId,
+        request: Envelope<OrganizationId, PersonSessionApprovalOp>,
     },
     Approval {
         correlation: CorrelationId,
@@ -294,6 +298,16 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                     request,
                 }
             }
+            // Mac-owner standing, membership and second factor are decided
+            // with the floors, so the person gets typed refusals.
+            CentralCall::PersonSessionApproval(request)
+                if &request.target == connection.organization() =>
+            {
+                PersonFrame::PersonSessionApproval {
+                    correlation: correlation_id,
+                    request,
+                }
+            }
             CentralCall::ListPersonApprovals(request) => approval(
                 connection,
                 correlation_id,
@@ -375,6 +389,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::WorkspaceMembership(_)
             | CentralCall::WorkspaceJoinRequest(_)
             | CentralCall::UpdateOrgWorkspaceSettings(_)
+            | CentralCall::PersonSessionApproval(_)
+            | CentralCall::SessionActionApproval(_)
             | CentralCall::AuthorizeSessionReattachment(_)
             | CentralCall::RegisterRun(_)
             | CentralCall::Raise(_)

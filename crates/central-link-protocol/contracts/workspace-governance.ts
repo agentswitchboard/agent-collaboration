@@ -11,10 +11,23 @@ export type CallerWorkspaceMembership = "activeManager" | "activeOperator" |
 /**  Not a member, with a pending request to join that has not expired. */
 "joinPending" | "notMember";
 
+/**  The never-reused Central identity of one provider session incarnation. */
+export type CentralSessionId = string;
+
 export type Description = string;
+
+export type EnrollmentId = RecordId;
 
 /**  An explicit change to one optional field. */
 export type FieldPatch<T> = { patch: "unchanged" } | { patch: "set"; value: T } | { patch: "clear" };
+
+/**
+ *  One endpoint, operation or mode name inside a full-access target: 1 to 128
+ *  UTF-8 bytes without control characters.
+ */
+export type FullAccessTargetText = string;
+
+export type HarnessKind = "codex" | "claude" | "cursor" | "antigravity";
 
 /**
  *  A requester's optional message to the workspace's managers: 1 to 500
@@ -53,6 +66,9 @@ export type JoinRequestResolution =
 
 /**  Where one Ask-to-Join request stands. Every state but `Pending` is terminal. */
 export type JoinRequestState = "pending" | "approved" | "declined" | "withdrawn" | "expired" | "superseded";
+
+/**  The Router install's durable identity, shared with central. */
+export type MachineId = string;
 
 /**  How the current membership incarnation began. */
 export type MembershipAddedVia =
@@ -160,12 +176,157 @@ export type OrganizationWorkspaceState = "active" | "archiving" | "archived";
 /**  One person known to Sign-in; Central never mints it. */
 export type PersonId = string;
 
+/**  One call a Mac owner makes about their machines' session approvals. */
+export type PersonSessionApprovalOp = PersonSessionApprovalOp_Serialize | PersonSessionApprovalOp_Deserialize;
+
+/**  One call a Mac owner makes about their machines' session approvals. */
+export type PersonSessionApprovalOp_Deserialize =
+/**  The caller's machines' approvals, in `approvalId` order. */
+{ operation: "listMyMachineSessionApprovals"; workspaceId: WorkspaceId | null; kind: SessionApprovalKind | null; after: SessionApprovalCursor | null; limit: PersonWorkspacePageLimit } |
+/**  Approve or decline a pending approval (2FA within 900 s). */
+{ operation: "decideSessionApproval"; operationId: RequestId; approvalId: SessionApprovalId; decision: JoinRequestDecision } |
+/**  Withdraw a pending approval on one of the caller's machines. */
+{ operation: "withdrawSessionApproval"; operationId: RequestId; approvalId: SessionApprovalId };
+
+/**  One call a Mac owner makes about their machines' session approvals. */
+export type PersonSessionApprovalOp_Serialize =
+/**  The caller's machines' approvals, in `approvalId` order. */
+{ operation: "listMyMachineSessionApprovals"; workspaceId: WorkspaceId | null; kind: SessionApprovalKind | null; after: SessionApprovalCursor | null; limit: PersonWorkspacePageLimit } |
+/**  Approve or decline a pending approval (2FA within 900 s). */
+{ operation: "decideSessionApproval"; operationId: RequestId; approvalId: SessionApprovalId; decision: JoinRequestDecision } |
+/**  Withdraw a pending approval on one of the caller's machines. */
+{ operation: "withdrawSessionApproval"; operationId: RequestId; approvalId: SessionApprovalId };
+
+/**  Why Central refused a Mac owner's session approval call. */
+export type PersonSessionApprovalRefusal = { kind: "notPermitted" } | { kind: "secondFactorRequired"; withinSeconds: number } |
+/**  The caller is not the enrolled owner of the approval's machine. */
+{ kind: "notMachineOwner" } |
+/**
+ *  The caller is not an active member with `UseMachines` in the
+ *  approval's workspace.
+ */
+{ kind: "notMember" } | { kind: "workspaceArchived" } | { kind: "approvalNotFound" } | { kind: "approvalAlreadyTerminal" } | { kind: "invalidCursor" } | { kind: "operationConflict" };
+
+/**
+ *  The answer to one `PersonSessionApprovalOp`. A retry within 24 hours
+ *  answers with the original receipt.
+ */
+export type PersonSessionApprovalReply = PersonSessionApprovalReply_Serialize | PersonSessionApprovalReply_Deserialize;
+
+/**
+ *  The answer to one `PersonSessionApprovalOp`. A retry within 24 hours
+ *  answers with the original receipt.
+ */
+export type PersonSessionApprovalReply_Deserialize = { result: "page"; approvals: SessionActionApprovalRecord_Deserialize[]; next: SessionApprovalCursor | null } | { result: "decided"; approval: SessionActionApprovalRecord_Deserialize } | { result: "withdrawn"; approvalId: SessionApprovalId } | { result: "refused"; reason: PersonSessionApprovalRefusal };
+
+/**
+ *  The answer to one `PersonSessionApprovalOp`. A retry within 24 hours
+ *  answers with the original receipt.
+ */
+export type PersonSessionApprovalReply_Serialize = { result: "page"; approvals: SessionActionApprovalRecord_Serialize[]; next: SessionApprovalCursor | null } | { result: "decided"; approval: SessionActionApprovalRecord_Serialize } | { result: "withdrawn"; approvalId: SessionApprovalId } | { result: "refused"; reason: PersonSessionApprovalRefusal };
+
 export type PersonWorkspacePageLimit = number;
+
+export type RecordId = string;
 
 /**  One idempotent caller-supplied request or operation identifier. */
 export type RequestId = string;
 
 export type ResourceName = string;
+
+/**  One session approval as the Mac owner and the Mac see it. */
+export type SessionActionApprovalRecord = SessionActionApprovalRecord_Serialize | SessionActionApprovalRecord_Deserialize;
+
+/**  One session approval as the Mac owner and the Mac see it. */
+export type SessionActionApprovalRecord_Deserialize = {
+	approvalId: SessionApprovalId,
+	workspaceId: WorkspaceId,
+	machineId: MachineId,
+	enrollmentId: EnrollmentId,
+	/**  The Mac's enrolled owner, who alone may decide it. */
+	ownerPersonId: PersonId,
+	subject: SessionApprovalSubject_Deserialize,
+	state: JoinRequestState,
+	resolutionReason: JoinRequestResolution | null,
+	decidedByPersonId: PersonId | null,
+	decidedAt: string | null,
+	/**  Set once, when the Mac used the approval. */
+	consumedAt: string | null,
+	expiresAt: string,
+	createdAt: string,
+	updatedAt: string,
+};
+
+/**  One session approval as the Mac owner and the Mac see it. */
+export type SessionActionApprovalRecord_Serialize = {
+	approvalId: SessionApprovalId,
+	workspaceId: WorkspaceId,
+	machineId: MachineId,
+	enrollmentId: EnrollmentId,
+	/**  The Mac's enrolled owner, who alone may decide it. */
+	ownerPersonId: PersonId,
+	subject: SessionApprovalSubject_Serialize,
+	state: JoinRequestState,
+	resolutionReason: JoinRequestResolution | null,
+	decidedByPersonId: PersonId | null,
+	decidedAt: string | null,
+	/**  Set once, when the Mac used the approval. */
+	consumedAt: string | null,
+	expiresAt: string,
+	createdAt: string,
+	updatedAt: string,
+};
+
+/**
+ *  Where a `ListMyMachineSessionApprovals` walk continues; it must name
+ *  the caller.
+ */
+export type SessionApprovalCursor = {
+	ownerPersonId: PersonId,
+	approvalId: SessionApprovalId,
+};
+
+/**
+ *  One session admission or full-access durable action approval: its
+ *  approval id (`initiative/D119`).
+ */
+export type SessionApprovalId = string;
+
+/**  Which kind of session approval a row is. */
+export type SessionApprovalKind = "sessionAdmission" | "sessionFullAccess";
+
+/**  What one session approval would allow, by kind. */
+export type SessionApprovalSubject = SessionApprovalSubject_Serialize | SessionApprovalSubject_Deserialize;
+
+/**  What one session approval would allow, by kind. */
+export type SessionApprovalSubject_Deserialize =
+/**  Admit the Mac's directly opened chat `agent_session_id` to Central. */
+{ kind: "sessionAdmission"; agentSessionId: SessionId; harness: HarnessKind } |
+/**  Run the named target once in full access. */
+{ kind: "sessionFullAccess"; target: SessionFullAccessTarget; requestedBySessionId: CentralSessionId | null; note: JoinNote | null };
+
+/**  What one session approval would allow, by kind. */
+export type SessionApprovalSubject_Serialize =
+/**  Admit the Mac's directly opened chat `agent_session_id` to Central. */
+{ kind: "sessionAdmission"; agentSessionId: SessionId; harness: HarnessKind } |
+/**  Run the named target once in full access. */
+{ kind: "sessionFullAccess"; target: SessionFullAccessTarget; requestedBySessionId: CentralSessionId | null; note: JoinNote | null };
+
+/**  Exactly what one full-access approval lets the Mac do once. */
+export type SessionFullAccessTarget =
+/**
+ *  Start a new session on one Host endpoint, for one create operation,
+ *  in one full-access mode.
+ */
+{ kind: "createSession"; endpointId: FullAccessTargetText; operationId: FullAccessTargetText; mode: FullAccessTargetText } |
+/**  Move one running registered session into one full-access mode. */
+{ kind: "elevateSession"; centralSessionId: CentralSessionId; agentSessionId: SessionId; mode: FullAccessTargetText };
+
+/**
+ *  One agent conversation, as its provider (Claude Code, Codex) minted it:
+ *  stored as given, 1 to 4096 UTF-8 bytes without NUL.
+ */
+export type SessionId = string;
 
 /**
  *  One org settings update (2FA within 900 s). `name` and `targetState`

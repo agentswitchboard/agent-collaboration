@@ -143,6 +143,10 @@ workspace_identifiers!(
     /// action approval (`initiative/D119`).
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     JoinRequestId,
+    /// One session admission or full-access durable action approval: its
+    /// approval id (`initiative/D119`).
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    SessionApprovalId,
     /// One Router-minted saved history of a session; a destructive replacement makes a new one.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     HistoryId,

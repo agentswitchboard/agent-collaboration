@@ -9,6 +9,9 @@ mod join_requests;
 mod membership_requests;
 mod org_settings_requests;
 mod replay;
+mod session_approval_decisions;
+mod session_approval_lifecycle;
+mod session_approval_requests;
 
 use crate::WorkspaceRuntime;
 use crate::workspace_governance_store::membership_store;
@@ -160,6 +163,34 @@ mod test_support {
             let _turn = self.execution.take_central_turn().await;
             let now = self.execution.now()?;
             self.execute_workspace_join_request_held(caller, op, now)
+                .await
+        }
+
+        /// One Mac owner session approval call under the organization turn.
+        pub async fn execute_person_session_approval(
+            &self,
+            caller: &GovernanceCaller,
+            op: central_link_protocol::person_link_rpc::PersonSessionApprovalOp,
+        ) -> Result<central_link_protocol::person_link_rpc::PersonSessionApprovalReply, StoreFailure>
+        {
+            let _turn = self.execution.take_central_turn().await;
+            let now = self.execution.now()?;
+            self.execute_person_session_approval_held(caller, op, now)
+                .await
+        }
+
+        /// One machine session approval call under the organization turn.
+        pub async fn execute_session_action_approval(
+            &self,
+            machine: &crate::ValidatedMachineConnection,
+            op: central_link_protocol::session_action_approval_rpc::SessionActionApprovalOp,
+        ) -> Result<
+            central_link_protocol::session_action_approval_rpc::SessionActionApprovalReply,
+            StoreFailure,
+        > {
+            let _turn = self.execution.take_central_turn().await;
+            let now = self.execution.now()?;
+            self.execute_session_action_approval_held(machine, op, now)
                 .await
         }
 

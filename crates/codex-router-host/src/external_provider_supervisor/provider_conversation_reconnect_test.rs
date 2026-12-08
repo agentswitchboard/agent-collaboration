@@ -500,6 +500,7 @@ pub(super) async fn start_admitted_fixture(
         work_roots: Vec::new(),
 
         target_machine_id: None,
+        full_access_approval_id: None,
     };
     let admitted_start = host
         .supervisor

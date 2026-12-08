@@ -25,13 +25,14 @@ pub struct ProviderConfigurationEntry {
     pub enabled: bool,
     pub executable: Option<PathBuf>,
     pub arguments: Vec<String>,
-    /// Claude only: keep its prompt cache warm while a session is idle (D1 R16).
-    /// Absent means the Claude default; the Cursor entry must not carry it.
+    /// Keep this provider's prompt cache warm while a session is idle (D1 R16).
+    /// Absent means the default. Any entry may carry it; Central's policy
+    /// decides what applies to a managed session.
     #[serde(default, rename = "cacheWarm", skip_serializing_if = "Option::is_none")]
     pub cache_warm: Option<CacheWarmSetting>,
 }
 
-/// How the Host keeps Claude's prompt cache warm: one short prompt every
+/// How the Host keeps a provider's prompt cache warm: one short prompt every
 /// `every_minutes` to an idle session, for `for_hours` after its last real turn.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -41,21 +42,43 @@ pub struct CacheWarmSetting {
     pub for_hours: u32,
 }
 
+impl CacheWarmSetting {
+    /// Claude's default, matching Central's compiled 55m / 4h.
+    pub const CLAUDE_DEFAULT: Self = Self {
+        enabled: true,
+        every_minutes: 55,
+        for_hours: 4,
+    };
+
+    /// Antigravity's default, matching Central's compiled 25m / 4h.
+    pub const ANTIGRAVITY_DEFAULT: Self = Self {
+        enabled: true,
+        every_minutes: 25,
+        for_hours: 4,
+    };
+}
+
+/// Claude's default; Antigravity's is [`CacheWarmSetting::ANTIGRAVITY_DEFAULT`]
+/// and Cursor has none (off unless its entry says otherwise).
 impl Default for CacheWarmSetting {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            every_minutes: 55,
-            for_hours: 8,
-        }
+        Self::CLAUDE_DEFAULT
     }
 }
 
 impl ProviderConfigurationEntry {
-    /// The setting this Claude entry runs with: what it says, or the default.
+    /// The setting this Claude entry runs with: what it says, or Claude's default.
     #[must_use]
     pub fn effective_cache_warm(&self) -> CacheWarmSetting {
-        self.cache_warm.unwrap_or_default()
+        self.cache_warm.unwrap_or(CacheWarmSetting::CLAUDE_DEFAULT)
+    }
+
+    /// The setting this Antigravity entry runs with: what it says, or
+    /// Antigravity's default.
+    #[must_use]
+    pub fn effective_antigravity_cache_warm(&self) -> CacheWarmSetting {
+        self.cache_warm
+            .unwrap_or(CacheWarmSetting::ANTIGRAVITY_DEFAULT)
     }
 }
 
@@ -139,23 +162,6 @@ impl ProviderConfigurationEntries {
         if self.version != 1 {
             return Err(format!("unsupported version {} (expected 1)", self.version));
         }
-        if self.providers.cursor.cache_warm.is_some() {
-            return Err(
-                "\"cacheWarm\" is not allowed on the cursor entry: only Claude keeps a prompt cache warm"
-                    .to_owned(),
-            );
-        }
-        if self
-            .providers
-            .antigravity
-            .as_ref()
-            .is_some_and(|entry| entry.cache_warm.is_some())
-        {
-            return Err(
-                "\"cacheWarm\" is not allowed on the antigravity entry: only Claude keeps a prompt cache warm"
-                    .to_owned(),
-            );
-        }
         if let Some(root) = self
             .work_roots
             .iter()
@@ -174,12 +180,23 @@ impl ProviderConfigurationEntries {
                 "\"extraWorkRoots\" entry {root:?} must be an absolute path, start with \"~/\", or start with \"$TMPDIR\""
             ));
         }
-        if let Some(setting) = &self.providers.claude.cache_warm {
-            if setting.every_minutes == 0 {
-                return Err("claude \"cacheWarm\" \"everyMinutes\" must be at least 1".to_owned());
-            }
-            if setting.for_hours == 0 {
-                return Err("claude \"cacheWarm\" \"forHours\" must be at least 1".to_owned());
+        let entries = [
+            ("claude", Some(&self.providers.claude)),
+            ("cursor", Some(&self.providers.cursor)),
+            ("antigravity", self.providers.antigravity.as_ref()),
+        ];
+        for (name, entry) in entries {
+            if let Some(setting) = entry.and_then(|entry| entry.cache_warm.as_ref()) {
+                if setting.every_minutes == 0 {
+                    return Err(format!(
+                        "{name} \"cacheWarm\" \"everyMinutes\" must be at least 1"
+                    ));
+                }
+                if setting.for_hours == 0 {
+                    return Err(format!(
+                        "{name} \"cacheWarm\" \"forHours\" must be at least 1"
+                    ));
+                }
             }
         }
         Ok(self)

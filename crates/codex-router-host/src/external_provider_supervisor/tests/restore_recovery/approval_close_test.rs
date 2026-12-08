@@ -290,6 +290,7 @@ async fn production_close_preserves_approval_on_refusal_and_stops_on_confirmed_c
         work_roots: Vec::new(),
 
         target_machine_id: None,
+        full_access_approval_id: None,
     };
     let admitted = supervisor
         .inner
